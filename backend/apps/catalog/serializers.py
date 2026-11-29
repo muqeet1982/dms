@@ -169,6 +169,18 @@ class ProductVariantSerializer(VariantSkuMixin, serializers.ModelSerializer):
 
 
 class ProductSerializer(serializers.ModelSerializer):
+    # the FBR section is optional (owner, 29 Nov 2026: "fbr e-invoicing optional ... this field may not be null when add
+    # product"): a new product's untouched FBR boxes arrive as null, and null here means blank
+    FBR_TEXT = ("fbr_hs_code", "fbr_uom", "fbr_trans_type_id", "fbr_sale_type", "fbr_rate_id", "fbr_rate_desc", "fbr_sro_schedule", "fbr_sro_item")
+
+    def to_internal_value(self, data):
+        blank = [k for k in self.FBR_TEXT if k in data and data.get(k) is None]
+        if blank:
+            data = data.copy()
+            for k in blank:
+                data[k] = ""
+        return super().to_internal_value(data)
+
     def _pct(self, value, label):
         if value is not None and not (0 <= value <= 100):
             raise serializers.ValidationError(f"{label} must be a percentage between 0 and 100.")
