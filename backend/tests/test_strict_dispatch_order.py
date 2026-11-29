@@ -102,7 +102,7 @@ def test_a_delivery_on_no_trip_makes_one_with_its_driver(api, tenant):
     note = _note(tenant, o)
     r = api.post(f"/api/v1/delivery-notes/{note.pk}/deliver", {"receiver_name": "Shop"}, format="json")
     assert r.status_code == 422 and r.data["type"] == "trip_required", r.content
-    assert set(r.data["errors"]) == {"driver", "delivery_rep"}
+    assert set(r.data["errors"]) == {"driver"}, "the driver is the delivery person (owner, 29 Nov 2026)"
 
     driver = _driver(tenant)
     r = api.post(f"/api/v1/delivery-notes/{note.pk}/deliver", {"receiver_name": "Shop", "driver": str(driver.pk), "delivery_rep": str(tenant.owner.id)}, format="json")

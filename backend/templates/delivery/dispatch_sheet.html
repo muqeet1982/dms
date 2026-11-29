@@ -63,10 +63,11 @@ thead{display:table-header-group}
 </div>
 
 <table class="grid"><tr>
-  <td><span class="k">Driver</span>{{ trip.driver.name|default:"—" }}<br><span class="muted">{{ trip.driver.phone }}</span></td>
+  {# the driver is the delivery person (owner, 29 Nov 2026); an older trip that named someone else still shows him #}
+  <td><span class="k">Delivery person</span>{{ trip.driver.name|default:trip.delivery_rep.full_name|default:"—" }}<br><span class="muted">{{ trip.driver.phone }}</span></td>
   <td><span class="k">Vehicle</span>{{ trip.vehicle.reg_no|default:"—" }}<br><span class="muted">{{ trip.vehicle.make_model }}</span></td>
   <td><span class="k">Sales person</span>{{ trip.rep.name|default:"—" }}</td>
-  <td><span class="k">Delivery person</span>{{ trip.delivery_rep.full_name|default:"—" }}</td>
+  {% if trip.driver and trip.delivery_rep and trip.delivery_rep.full_name and trip.delivery_rep.id != trip.driver.user_id %}<td><span class="k">With</span>{{ trip.delivery_rep.full_name }}</td>{% endif %}
 </tr></table>
 
 <div class="strip">
@@ -138,7 +139,7 @@ thead{display:table-header-group}
     <td><span class="k">Cash returned</span>{% if trip.cash_collected %}{{ cash_collected|num }}{% else %}&nbsp;{% endif %}</td>
   </tr></table>
   <div class="bigsigns">
-    <div>Driver{% if trip.driver %} — {{ trip.driver.name }}{% endif %}</div>
+    <div>Delivery person{% if trip.driver %} — {{ trip.driver.name }}{% endif %}</div>
     <div>Loader</div>
     <div>Storekeeper on return</div>
   </div>

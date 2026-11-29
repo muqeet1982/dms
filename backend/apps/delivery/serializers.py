@@ -210,6 +210,7 @@ class DeliveryTripSerializer(serializers.ModelSerializer):
         model = DeliveryTrip
         fields = ["id", "number", "version", "warehouse", "warehouse_name", "date", "driver", "driver_name", "driver_phone", "vehicle", "vehicle_reg", "rep", "rep_name", "delivery_rep", "delivery_rep_name", "loader", "loader_name", "helper", "helper_name", "picklist", "picklist_number", "route", "route_name", "customer_names", "status", "stops_count", "cash_collected", "started_at", "completed_at", "closed_at", "closed_by_name", "odometer_start", "odometer_end", "fuel_amount", "expense_amount", "loaded_value", "reconciliation", "notes", "start_gps", "warehouse_gps", "route_source", "route_planned_at", "route_polyline", "planned_km", "planned_minutes", "actual_km", "actual_km_source", "total_minutes", "delivery_notes", "order_ids", "orders_value", "created_at"]
         read_only_fields = ["id", "number", "version", "status", "stops_count", "cash_collected", "started_at", "completed_at", "closed_at", "odometer_start", "odometer_end", "fuel_amount", "expense_amount", "loaded_value", "reconciliation", "created_at"]
+        extra_kwargs = {"warehouse": {"required": False}}   # the company's default warehouse (owner, 29 Nov 2026)
 
     def get_orders_value(self, obj):
         return str(sum((d.order.total for d in obj.delivery_notes.all()), 0))

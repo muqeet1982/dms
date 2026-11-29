@@ -10,7 +10,7 @@
   <tr>
     <td style="width:33%;border:1px solid #d7dbe3;border-radius:4px;padding:8px;vertical-align:top">
       <div style="font-size:8.5px;text-transform:uppercase;letter-spacing:.3px;color:#6B7280">Delivered by</div>
-      <div style="font-weight:bold;margin:2px 0 26px">{% if dn.trip.delivery_rep %}{{ dn.trip.delivery_rep.full_name }}{% elif dn.delivered_by %}{{ dn.delivered_by.full_name }}{% else %}&nbsp;{% endif %}</div>
+      <div style="font-weight:bold;margin:2px 0 26px">{% firstof dn.trip.driver.name dn.trip.delivery_rep.full_name dn.delivered_by.full_name "&nbsp;"|safe %}</div>
       <div style="border-top:1px solid #9aa3b2;padding-top:3px;font-size:8px;color:#6B7280">Signature</div>
     </td>
     <td style="width:34%;border:1px solid #d7dbe3;border-radius:4px;padding:8px;vertical-align:top">

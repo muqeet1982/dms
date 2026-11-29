@@ -33,11 +33,11 @@ export function TripsPage() {
   const stats = useQuery({ queryKey: ["trip-stats"], queryFn: () => api.get("/api/v1/trips/stats") });
   const { can } = usePerms();
   const cols: Column<any>[] = [
-    { key: "number", header: "Trip #", sortKey: "number", render: (t) => <span className="fw-semibold text-dark">{t.number}</span> }, { key: "date", header: "Date", sortKey: "date", render: (t) => date(t.date) }, { key: "driver_name", header: "Driver / vehicle", render: (t) => <>{t.driver_name || "—"}<div className="text-muted fs-11">{t.vehicle_reg}</div></> }, { key: "rep_name", header: "Rep" }, { key: "customer_names", header: "Customer", render: (t) => (t.customer_names || []).join(", ") || "—" },
+    { key: "number", header: "Trip #", sortKey: "number", render: (t) => <span className="fw-semibold text-dark">{t.number}</span> }, { key: "date", header: "Date", sortKey: "date", render: (t) => date(t.date) }, { key: "driver_name", header: "Delivery person / vehicle", render: (t) => <>{t.driver_name || "—"}<div className="text-muted fs-11">{t.vehicle_reg}</div></> }, { key: "rep_name", header: "Sales person" }, { key: "customer_names", header: "Customer", render: (t) => (t.customer_names || []).join(", ") || "—" },
     { key: "stops", header: "Stops", fields: ["stops_count"], render: (t) => `${t.delivered_count}/${t.stops_count}` }, { key: "loaded_value", header: "Loaded value", num: true, render: (t) => money(t.loaded_value, 0) }, { key: "cash_collected", header: "Cash", num: true, render: (t) => money(t.cash_collected, 0) }, { key: "status", header: "Status", render: (t) => <StatusBadge status={t.status} /> },
   ];
   return <ListPage page="trips" title="Delivery trips" crumbs={[{ label: "Dispatch" }, { label: "Trips" }]} endpoint="/api/v1/trips" columns={cols} rowLink={(t) => `/app/delivery/trips/${t.id}`} createTo="/app/delivery/trips/new" createLabel="New trip" defaultOrdering="-date"
-    filters={[{ name: "status", label: "Status", type: "select", options: ["planned", "loading", "out_for_delivery", "completed", "closed", "cancelled"].map((s) => ({ value: s, label: s.replace(/_/g, " ") })) }, { name: "driver", label: "Driver", type: "entity", endpoint: "/api/v1/drivers", mapOption: (d) => ({ id: d.id, label: d.name }) }, { name: "active", label: "Active only", type: "toggle" }, { name: "date_from", label: "From", type: "date" }, { name: "date_to", label: "To", type: "date" }]}
+    filters={[{ name: "status", label: "Status", type: "select", options: ["planned", "loading", "out_for_delivery", "completed", "closed", "cancelled"].map((s) => ({ value: s, label: s.replace(/_/g, " ") })) }, { name: "driver", label: "Delivery person", type: "entity", endpoint: "/api/v1/drivers", mapOption: (d) => ({ id: d.id, label: d.name }) }, { name: "active", label: "Active only", type: "toggle" }, { name: "date_from", label: "From", type: "date" }, { name: "date_to", label: "To", type: "date" }]}
     stats={stats.data && <div className="row g-3 mb-3"><div className="col-6 col-md-3"><StatCard label="Out for delivery" value={stats.data.out_for_delivery} icon="ti-truck-delivery" color="purple" /></div><div className="col-6 col-md-3"><StatCard label="Planned / loading" value={stats.data.planned} icon="ti-clipboard-list" color="info" /></div><div className="col-6 col-md-3"><StatCard label="To close" value={stats.data.to_close} icon="ti-lock" color="warning" /></div><div className="col-6 col-md-3"><StatCard label="Cash on trips" value={money(stats.data.cash_on_trips, 0)} icon="ti-cash" color="success" /></div></div>} />;
 }
 
@@ -45,29 +45,30 @@ export function TripFormPage() {
   const nav = useNavigate();
   const [sp] = useSearchParams();
   const warehouses = useWarehouses();
-  const [form, setForm] = useState<any>({ warehouse: sp.get("warehouse") || "", date: new Date().toISOString().slice(0, 10), driver: null, vehicle: null, rep: null, delivery_rep: null, loader: null, helper: null, route: null, notes: "" });
+  const [form, setForm] = useState<any>({ warehouse: sp.get("warehouse") || "", date: new Date().toISOString().slice(0, 10), driver: null, vehicle: null, rep: null, route: null, notes: "" });
   const [selected, setSelected] = useState<string[]>(sp.get("order") ? [sp.get("order")!] : []);
-  const orders = useQuery({ queryKey: ["dispatchable-orders", form.warehouse], queryFn: () => api.list("/api/v1/sales-orders", { ready_for_trip: 1, warehouse: form.warehouse || undefined, page_size: 200, ordering: "requested_delivery_date" }) });
+  // the company's default warehouse unless another is chosen (owner, 29 Nov 2026)
+  const shipFrom = warehouses.rows.filter((w: any) => w.type !== "van");
+  const wh = form.warehouse || (shipFrom.find((w: any) => w.is_default) || (shipFrom.length === 1 ? shipFrom[0] : null))?.id || "";
+  const orders = useQuery({ queryKey: ["dispatchable-orders", wh], queryFn: () => api.list("/api/v1/sales-orders", { ready_for_trip: 1, warehouse: wh || undefined, page_size: 200, ordering: "requested_delivery_date" }) });
   const rows = (orders.data?.results || []).filter((o: any) => !o.trip);
   const value = rows.filter((o: any) => selected.includes(o.id)).reduce((s: number, o: any) => s + Number(o.total), 0);
   return (
     <>
       <PageHeader title="New delivery trip" crumbs={[{ label: "Trips", to: "/app/delivery/trips" }, { label: "New" }]} />
       <div className="card mb-3"><div className="card-body"><div className="row">
-        <Field label="Warehouse *" col="col-md-3"><select className="form-select" value={form.warehouse} onChange={(e) => { setForm({ ...form, warehouse: e.target.value }); setSelected([]); }}><option value="">Select…</option>{warehouses.rows.filter((w: any) => w.type !== "van").map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</select></Field>
+        <Field label="Warehouse *" col="col-md-3"><select className="form-select" value={wh} onChange={(e) => { setForm({ ...form, warehouse: e.target.value }); setSelected([]); }}><option value="">Select…</option>{shipFrom.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</select></Field>
         <Field label="Date" col="col-md-2"><DateInput className="form-control" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} /></Field>
-        <Field label="Driver *" col="col-md-3"><EntitySelect endpoint="/api/v1/drivers" query={{ is_active: true }} value={form.driver} onChange={(v, raw) => setForm({ ...form, driver: v, vehicle: raw?.default_vehicle || form.vehicle })} mapOption={(d) => ({ id: d.id, label: d.name, sub: d.default_vehicle_reg, raw: d })} /></Field>
+        <Field label="Delivery person *" col="col-md-3"><EntitySelect endpoint="/api/v1/drivers" query={{ is_active: true }} value={form.driver} onChange={(v, raw) => setForm({ ...form, driver: v, vehicle: raw?.default_vehicle || form.vehicle })} mapOption={(d) => ({ id: d.id, label: d.name, sub: d.default_vehicle_reg, raw: d })} /></Field>
         <Field label="Vehicle" col="col-md-2"><EntitySelect endpoint="/api/v1/vehicles" query={{ is_active: true }} value={form.vehicle} onChange={(v) => setForm({ ...form, vehicle: v })} mapOption={(v) => ({ id: v.id, label: v.reg_no, sub: v.make_model })} /></Field>
-        <Field label="Sales rep" col="col-md-2"><EntitySelect endpoint="/api/v1/supplier-reps" query={{ is_active: true }} value={form.rep} onChange={(v) => setForm({ ...form, rep: v })} mapOption={(r) => ({ id: r.id, label: r.name })} placeholder="optional" /></Field>
-        <Field label="Delivery person *" col="col-md-3"><EntitySelect endpoint="/api/v1/people" value={form.delivery_rep} onChange={(v) => setForm({ ...form, delivery_rep: v })} mapOption={(u) => ({ id: u.user_id || u.id, label: u.full_name || u.email, sub: (u.role_names || []).join(", ") || u.email })} placeholder="optional" /></Field>
-        <Field label="Helper / delivery person" col="col-md-3"><EntitySelect endpoint="/api/v1/people" value={form.helper} onChange={(v) => setForm({ ...form, helper: v })} mapOption={(u) => ({ id: u.user_id || u.id, label: u.full_name || u.email, sub: (u.role_names || []).join(", ") || u.email })} placeholder="rides with the driver" /></Field>
+        <Field label="Sales person" col="col-md-2"><EntitySelect endpoint="/api/v1/supplier-reps" query={{ is_active: true }} value={form.rep} onChange={(v) => setForm({ ...form, rep: v })} mapOption={(r) => ({ id: r.id, label: r.name })} placeholder="optional" /></Field>
         <Field label="Route" col="col-md-3"><EntitySelect endpoint="/api/v1/routes" value={form.route} onChange={(v) => setForm({ ...form, route: v })} mapOption={(r) => ({ id: r.id, label: r.name })} placeholder="optional" /></Field>
         <Field label="Notes" col="col-md-6"><input className="form-control" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></Field>
       </div></div></div>
-      <div className="card mb-3"><div className="card-header d-flex justify-content-between"><strong>Orders ready to dispatch {form.warehouse ? "in this warehouse" : "(select a warehouse)"}</strong><span className="fs-13">{selected.length} selected · {money(value)}</span></div>
-        <div className="card-body p-0"><table className="table table-sm mb-0 fs-12"><thead className="table-light"><tr><th><input type="checkbox" className="form-check-input" onChange={(e) => setSelected(e.target.checked ? rows.map((o: any) => o.id) : [])} /></th><th>Order</th><th>Customer</th><th>Status</th><th>Deliver by</th><th>Rep</th><th className="num">Total</th></tr></thead>
+      <div className="card mb-3"><div className="card-header d-flex justify-content-between"><strong>Orders ready to dispatch {wh ? "in this warehouse" : "(select a warehouse)"}</strong><span className="fs-13">{selected.length} selected · {money(value)}</span></div>
+        <div className="card-body p-0"><table className="table table-sm mb-0 fs-12"><thead className="table-light"><tr><th><input type="checkbox" className="form-check-input" onChange={(e) => setSelected(e.target.checked ? rows.map((o: any) => o.id) : [])} /></th><th>Order</th><th>Customer</th><th>Status</th><th>Deliver by</th><th>Sales person</th><th className="num">Total</th></tr></thead>
           <tbody>{rows.map((o: any) => <tr key={o.id}><td><input type="checkbox" className="form-check-input" checked={selected.includes(o.id)} onChange={(e) => setSelected(e.target.checked ? [...selected, o.id] : selected.filter((x) => x !== o.id))} /></td><td>{o.number}</td><td>{o.customer_name}<div className="text-muted fs-11">{o.customer_code}</div></td><td><StatusBadge status={o.status} /></td><td>{date(o.requested_delivery_date)}</td><td>{o.rep_name}</td><td className="num">{money(o.total)}</td></tr>)}{!rows.length && <tr><td colSpan={7} className="text-muted text-center py-3">No orders waiting for dispatch</td></tr>}</tbody></table></div></div>
-      <div className="d-flex gap-2 justify-content-end"><button className="btn btn-light" onClick={() => nav(-1)}>Cancel</button><button className="btn btn-primary" disabled={!form.warehouse || !selected.length} onClick={async () => { if (!form.delivery_rep) { toast.error("Please choose the delivery person for this trip."); return; } try { const r = await api.post("/api/v1/trips", { ...form, order_ids: selected }, true); toast.success("Trip created"); nav(`/app/delivery/trips/${r.id}`); } catch (e: any) { toast.error(e.message); } }}>Create trip with {selected.length} order(s)</button></div>
+      <div className="d-flex gap-2 justify-content-end"><button className="btn btn-light" onClick={() => nav(-1)}>Cancel</button><button className="btn btn-primary" disabled={!wh || !selected.length} onClick={async () => { if (!form.driver) { toast.error("Please choose the delivery person for this trip."); return; } try { const r = await api.post("/api/v1/trips", { ...form, warehouse: wh, order_ids: selected }, true); toast.success("Trip created"); nav(`/app/delivery/trips/${r.id}`); } catch (e: any) { toast.error(e.message); } }}>Create trip with {selected.length} order(s)</button></div>
     </>
   );
 }
@@ -133,8 +134,8 @@ export function TripDetailPage() {
           <button className="btn btn-outline-secondary" onClick={() => savePdf(`/api/v1/trips/${t.id}/dispatch-sheet`, `${t.number}-dispatch-sheet.pdf`)}><i className="ti ti-file-type-pdf me-1" />PDF</button>
         </>} />
       <div className="row g-3 mb-3">
-        <div className="col-6 col-md-3"><StatCard label="Driver" value={t.driver_name || "—"} icon="ti-steering-wheel" color="primary" sub={t.driver_phone} /></div>
-        <div className="col-6 col-md-3"><StatCard label="Vehicle" value={t.vehicle_reg || "—"} icon="ti-truck" color="info" sub={[t.rep_name ? `sales: ${t.rep_name}` : "", t.delivery_rep_name ? `delivery: ${t.delivery_rep_name}` : ""].filter(Boolean).join(" · ")} /></div>
+        <div className="col-6 col-md-3"><StatCard label="Delivery person" value={t.driver_name || "—"} icon="ti-steering-wheel" color="primary" sub={t.driver_phone} /></div>
+        <div className="col-6 col-md-3"><StatCard label="Vehicle" value={t.vehicle_reg || "—"} icon="ti-truck" color="info" sub={t.rep_name ? `sales person: ${t.rep_name}` : ""} /></div>
         <div className="col-6 col-md-3"><StatCard label="Stops" value={`${notes.filter((n: any) => ["delivered", "partially_delivered", "failed", "returned"].includes(n.status)).length} / ${t.stops_count}`} icon="ti-map-pin" color="purple" sub={`orders value ${money(t.orders_value, 0)}`} /></div>
         <div className="col-6 col-md-3"><StatCard label="Cash collected" value={money(t.cash_collected, 0)} icon="ti-cash" color="success" sub={t.loaded_value ? `loaded value ${money(t.loaded_value, 0)}` : ""} /></div>
       </div>
@@ -177,14 +178,13 @@ export function TripDetailPage() {
 export const deliveryNeedsTrip = () => (useAuth.getState().me as any)?.tenant?.settings?.delivery_needs_trip !== false;
 export type Crew = { driver: string | null; vehicle: string | null; delivery_rep: string | null };
 export const NO_CREW: Crew = { driver: null, vehicle: null, delivery_rep: null };
-export const crewMissing = (c: Crew) => (!c.driver ? "Please choose the driver." : !c.delivery_rep ? "Please choose the delivery person." : null);
+export const crewMissing = (c: Crew) => (!c.driver ? "Please choose the delivery person." : null);
 
 export function TripCrewFields({ crew, setCrew, col = "col-md-4" }: { crew: Crew; setCrew: (c: Crew) => void; col?: string }) {
   return (
     <div className="row">
-      <Field label="Driver *" col={col}><EntitySelect endpoint="/api/v1/drivers" query={{ is_active: true }} value={crew.driver} onChange={(v, raw) => setCrew({ ...crew, driver: v, vehicle: raw?.default_vehicle || crew.vehicle })} mapOption={(d) => ({ id: d.id, label: d.name, sub: d.default_vehicle_reg, raw: d })} /></Field>
+      <Field label="Delivery person *" col={col}><EntitySelect endpoint="/api/v1/drivers" query={{ is_active: true }} value={crew.driver} onChange={(v, raw) => setCrew({ ...crew, driver: v, vehicle: raw?.default_vehicle || crew.vehicle })} mapOption={(d) => ({ id: d.id, label: d.name, sub: d.default_vehicle_reg, raw: d })} /></Field>
       <Field label="Vehicle" col={col}><EntitySelect endpoint="/api/v1/vehicles" query={{ is_active: true }} value={crew.vehicle} onChange={(v) => setCrew({ ...crew, vehicle: v })} mapOption={(v) => ({ id: v.id, label: v.reg_no, sub: v.make_model })} /></Field>
-      <Field label="Delivery person *" col={col}><EntitySelect endpoint="/api/v1/people" value={crew.delivery_rep} onChange={(v) => setCrew({ ...crew, delivery_rep: v })} mapOption={(u) => ({ id: u.user_id || u.id, label: u.full_name || u.email, sub: (u.role_names || []).join(", ") || u.email })} /></Field>
     </div>
   );
 }

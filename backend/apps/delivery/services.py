@@ -494,8 +494,8 @@ class DeliveryService:
         tenant = get_current_tenant()
         # a delivery is recorded on a trip (owner, 11 Nov 2026): 20 TDN deliveries that afternoon had no vehicle on record
         if tenant.setting("delivery_needs_trip") and not dn.trip_id:
-            raise DomainError(f"{dn.number} is on no trip. Choose the driver and the delivery person, and the trip is made with the delivery.",
-                              code="trip_required", errors={"driver": ["Required."], "delivery_rep": ["Required."]})
+            raise DomainError(f"{dn.number} is on no trip. Choose the delivery person, and the trip is made with the delivery.",
+                              code="trip_required", errors={"driver": ["Required."]})
         two_step = tenant.setting("two_step_dispatch") and dn.trip_id
         if not dn.stock_out_done:
             van = dn.trip.vehicle.van_warehouse if (two_step and dn.trip and dn.trip.vehicle_id and hasattr(dn.trip.vehicle, "van_warehouse")) else None
@@ -941,9 +941,9 @@ class DeliveryService:
         delivery names (owner, 11 Nov 2026). Nothing to do when it has a trip or the company does not ask for one."""
         if dn.trip_id or not get_current_tenant().setting("delivery_needs_trip"):
             return None
-        if driver is None or delivery_rep is None:
-            raise DomainError(f"{dn.number} is on no trip. Choose the driver and the delivery person, and the trip is made with the delivery.",
-                              code="trip_required", errors={k: ["Required."] for k, v in (("driver", driver), ("delivery_rep", delivery_rep)) if v is None})
+        if driver is None:   # the driver is the delivery person (owner, 29 Nov 2026)
+            raise DomainError(f"{dn.number} is on no trip. Choose the delivery person, and the trip is made with the delivery.",
+                              code="trip_required", errors={"driver": ["Required."]})
         trip = TripService.create(warehouse=dn.warehouse, driver=driver, vehicle=vehicle, delivery_rep=delivery_rep, orders=[dn.order], prefer=dn,
                                   notes=f"Made when {dn.number} was delivered")
         AuditService.log("trip.made_at_delivery", trip, after={"note": dn.number, "driver": driver.name, "vehicle": trip.vehicle.reg_no if trip.vehicle_id else None})

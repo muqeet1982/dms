@@ -29,12 +29,27 @@ def trip_for_delivery(request, dn):
     d = request.data
     if (d.get("driver") or d.get("delivery_rep")) and not has_tenant_perm(request, "delivery.add_trip"):
         raise DomainError(f"You can record deliveries but not make trips: ask someone who can to put {dn.order.number} on a trip.", code="forbidden", status_code=403)
-    return DeliveryService.trip_on_the_spot(
-        dn,
-        driver=Driver.objects.filter(pk=d.get("driver") or None).first(),
-        vehicle=Vehicle.objects.filter(pk=d.get("vehicle") or None).first(),
-        delivery_rep=User.objects.filter(pk=d.get("delivery_rep") or None, memberships__tenant=request.tenant).first(),
-    )
+    driver, delivery_rep = crew_of(Driver.objects.filter(pk=d.get("driver") or None).first(),
+                                   User.objects.filter(pk=d.get("delivery_rep") or None, memberships__tenant=request.tenant).first())
+    return DeliveryService.trip_on_the_spot(dn, driver=driver, vehicle=Vehicle.objects.filter(pk=d.get("vehicle") or None).first(), delivery_rep=delivery_rep)
+
+
+def crew_of(driver=None, delivery_rep=None):
+    """(driver, delivery person) of a trip: the driver IS the delivery person (owner, 29 Nov 2026), so his app login is
+    the trip's delivery person; an older caller naming only the delivery person gets the driver record of that login."""
+    if delivery_rep is None and driver is not None and driver.user_id:
+        delivery_rep = driver.user
+    if driver is None and delivery_rep is not None:
+        driver = Driver.objects.filter(user=delivery_rep, is_active=True).first()
+    return driver, delivery_rep
+
+
+def default_warehouse():
+    """The warehouse a new trip leaves from when none is chosen: the company's default, else its only one."""
+    from apps.inventory.models import Warehouse
+
+    usable = Warehouse.objects.filter(is_active=True).exclude(type__in=("van", "quarantine"))
+    return usable.filter(is_default=True).first() or (usable.first() if usable.count() == 1 else None)
 
 
 def _money(value):
@@ -270,15 +285,18 @@ class PickListViewSet(DocumentViewSet):
 
         pl = self.get_object()
         d = request.data
-        # every trip names who delivers it (owner, 27 Oct 2026: "Delivery Person field mandatory")
-        if not User.objects.filter(pk=d.get("delivery_rep") or None, memberships__tenant=request.tenant).exists():
-            raise DomainError("Choose the delivery person for this trip — it is required.", code="delivery_person_required", errors={"delivery_rep": ["Required."]})
+        # every trip names who delivers it (owner, 27 Oct 2026: "Delivery Person field mandatory") — the driver, whose
+        # login is the trip's delivery person (owner, 29 Nov 2026)
+        driver, delivery_rep = crew_of(Driver.objects.filter(pk=d.get("driver") or None).first(),
+                                       User.objects.filter(pk=d.get("delivery_rep") or None, memberships__tenant=request.tenant).first())
+        if driver is None and delivery_rep is None:
+            raise DomainError("Choose the delivery person for this trip — it is required.", code="delivery_person_required", errors={"driver": ["Required."]})
         trip = TripService.from_picklist(
             pl,
-            driver=Driver.objects.filter(pk=d.get("driver")).first(),
+            driver=driver,
             vehicle=Vehicle.objects.filter(pk=d.get("vehicle")).first(),
             rep=SupplierRep.objects.filter(pk=d.get("rep")).first(),
-            delivery_rep=User.objects.filter(pk=d.get("delivery_rep"), memberships__tenant=request.tenant).first(),
+            delivery_rep=delivery_rep,
             loader=User.objects.filter(pk=d.get("loader"), memberships__tenant=request.tenant).first(),
             helper=User.objects.filter(pk=d.get("helper"), memberships__tenant=request.tenant).first(),
             route=Route.objects.filter(pk=d.get("route")).first(),
@@ -339,10 +357,16 @@ class TripViewSet(DocumentViewSet):
 
     def perform_create(self, serializer):
         d = serializer.validated_data
-        if not d.get("delivery_rep"):
-            raise DomainError("Choose the delivery person for this trip — it is required.", code="delivery_person_required", errors={"delivery_rep": ["Required."]})
+        # the driver is the delivery person (owner, 29 Nov 2026: "change driver field to Delivery Person ... no need for
+        # optional delivery person field as driver was the delivery person"): his app login is the trip's delivery person
+        driver, delivery_rep = crew_of(d.get("driver"), d.get("delivery_rep"))
+        if driver is None and delivery_rep is None:
+            raise DomainError("Choose the delivery person for this trip — it is required.", code="delivery_person_required", errors={"driver": ["Required."]})
+        warehouse = d.get("warehouse") or default_warehouse()
+        if warehouse is None:
+            raise DomainError("Choose the warehouse.", errors={"warehouse": ["Required."]})
         orders = list(SalesOrder.objects.filter(id__in=d.pop("order_ids", [])))
-        serializer.instance = TripService.create(warehouse=d["warehouse"], date=d.get("date"), driver=d.get("driver"), vehicle=d.get("vehicle"), rep=d.get("rep"), delivery_rep=d.get("delivery_rep"), loader=d.get("loader"), helper=d.get("helper"), route=d.get("route"), orders=orders, notes=d.get("notes", ""), picklist=d.get("picklist"))
+        serializer.instance = TripService.create(warehouse=warehouse, date=d.get("date"), driver=driver, vehicle=d.get("vehicle"), rep=d.get("rep"), delivery_rep=delivery_rep, loader=d.get("loader"), helper=d.get("helper"), route=d.get("route"), orders=orders, notes=d.get("notes", ""), picklist=d.get("picklist"))
 
     def perform_update(self, serializer):
         trip = serializer.instance
@@ -353,8 +377,14 @@ class TripViewSet(DocumentViewSet):
         changed = {f for f in crew if f in serializer.validated_data and getattr(trip, f"{f}_id") != getattr(serializer.validated_data.get(f), "pk", None)}
         if changed and not has_tenant_perm(self.request, extra_perm("trips", "assign_driver")):
             raise DomainError("You can edit this dispatch, but not change its driver, vehicle or crew.", code="forbidden", status_code=403)
-        if "delivery_rep" in serializer.validated_data and not serializer.validated_data.get("delivery_rep"):
-            raise DomainError("Choose the delivery person for this trip — it is required.", code="delivery_person_required", errors={"delivery_rep": ["Required."]})
+        v = serializer.validated_data
+        if "driver" in v and "delivery_rep" not in v and v.get("driver") is not None and v["driver"].pk != trip.driver_id:
+            # a new delivery person: his login follows, unless the trip named someone else on purpose
+            old_login = trip.driver.user_id if trip.driver_id else None
+            if trip.delivery_rep_id is None or trip.delivery_rep_id == old_login:
+                v["delivery_rep"] = v["driver"].user
+        if "driver" in v and v.get("driver") is None and not (v.get("delivery_rep") or trip.delivery_rep_id):
+            raise DomainError("Choose the delivery person for this trip — it is required.", code="delivery_person_required", errors={"driver": ["Required."]})
         serializer.validated_data.pop("order_ids", None)
         super().perform_update(serializer)
 
