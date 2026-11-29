@@ -1246,19 +1246,21 @@ def rider_performance(date_from=None, date_to=None, rider=None, **_):
     """
     from django.db.models import Count
 
+    from apps.delivery.fuel import trip_fuel
     from apps.delivery.models import DeliveryNote, DeliveryTrip
     from apps.delivery.routing import actuals, rode
 
     qs = _window(DeliveryTrip.objects.exclude(status="cancelled"), "date", date_from, date_to).select_related("delivery_rep", "driver").prefetch_related("delivery_notes__customer")
     # stops sent to another day have left their trip: counted against the trip they left (owner, 29 Nov 2026)
     moved = dict(DeliveryNote.objects.filter(moved_from__in=qs).values_list("moved_from").annotate(n=Count("id")))
+    rates = {}
     if rider:
         qs = qs.filter(delivery_rep_id=rider)
     out = {}
     for t in qs:
         # the driver is the delivery person (owner, 29 Nov 2026)
         who = (t.driver.name if t.driver_id else "") or (t.delivery_rep.full_name if t.delivery_rep_id else "") or "(none)"
-        r = out.setdefault((t.date, who), {"date": t.date, "rider": who, "trips": 0, "stops": 0, "delivered": 0, "refused": 0, "shop_closed": 0, "sent_later": 0, "moved": 0,
+        r = out.setdefault((t.date, who), {"date": t.date, "rider": who, "trips": 0, "stops": 0, "delivered": 0, "refused": 0, "shop_closed": 0, "sent_later": 0, "moved": 0, "fuel_cost": Z,
                                             "planned_km": 0.0, "actual_km": 0.0, "minutes": 0, "stop_minutes": [], "cash_collected": Z})
         r["trips"] += 1
         notes = [n for n in t.delivery_notes.all() if n.status != "cancelled"]
@@ -1270,6 +1272,7 @@ def rider_performance(date_from=None, date_to=None, rider=None, **_):
         r["moved"] += moved.get(t.pk, 0)
         r["cash_collected"] += sum((n.cash_collected or Z for n in notes), Z)
         r["planned_km"] += float(t.planned_km or 0)
+        r["fuel_cost"] += trip_fuel(t, rates)["cost"] or Z
         km = t.actual_km if t.actual_km is not None else actuals(t)["km"]
         r["actual_km"] += float(km or 0)
         if t.started_at and t.completed_at and t.completed_at >= t.started_at and rode(t):
@@ -1284,21 +1287,74 @@ def rider_performance(date_from=None, date_to=None, rider=None, **_):
         r.pop("minutes", None)
         r["avg_minutes_per_stop"] = round(sum(mins) / len(mins)) if mins else ""
         r["cash_collected"] = str(r["cash_collected"])
+        r["fuel_cost"] = _q2(r["fuel_cost"]) if r["fuel_cost"] else ""
         rows.append(r)
-    cols = ["date", "rider", "trips", "stops", "delivered", "refused", "shop_closed", "sent_later", "moved", "planned_km", "actual_km", "hours", "avg_minutes_per_stop", "cash_collected"]
+    cols = ["date", "rider", "trips", "stops", "delivered", "refused", "shop_closed", "sent_later", "moved", "planned_km", "actual_km", "fuel_cost", "hours", "avg_minutes_per_stop", "cash_collected"]
     total = lambda k: sum((Decimal(str(r[k])) for r in rows if r[k] != ""), Z)  # noqa: E731
     return {
         "columns": cols, "rows": rows,
-        "column_labels": {"rider": "Delivery Person", "shop_closed": "Shop Closed", "sent_later": "Sent Later", "moved": "Moved To Another Day", "planned_km": "Planned Km", "actual_km": "Actual Km", "avg_minutes_per_stop": "Minutes Per Stop", "cash_collected": "Cash Collected"},
+        "column_labels": {"rider": "Delivery Person", "shop_closed": "Shop Closed", "sent_later": "Sent Later", "moved": "Moved To Another Day", "fuel_cost": "Fuel Cost", "planned_km": "Planned Km", "actual_km": "Actual Km", "avg_minutes_per_stop": "Minutes Per Stop", "cash_collected": "Cash Collected"},
         "text_columns": ["rider"],
         "totals": {"trips": int(total("trips")), "stops": int(total("stops")), "delivered": int(total("delivered")), "refused": int(total("refused")), "shop_closed": int(total("shop_closed")),
-                   "sent_later": int(total("sent_later")), "moved": int(total("moved")),
+                   "sent_later": int(total("sent_later")), "moved": int(total("moved")), "fuel_cost": _q2(total("fuel_cost")),
                    "planned_km": _q2(total("planned_km")), "actual_km": _q2(total("actual_km")), "hours": _q2(total("hours")), "cash_collected": str(total("cash_collected"))},
     }
 
 
 def _q2(v):
     return Decimal(str(v)).quantize(Decimal("0.01"))
+
+
+def _hm(minutes):
+    m = int(round(minutes))
+    return f"{m // 60} h {m % 60:02d} min" if m >= 60 else f"{m} min"
+
+
+def trip_cost(date_from=None, date_to=None, rider=None, vehicle=None, **_):
+    """
+    Trip Km, Time & Fuel Cost (owner, 29 Nov 2026: "report of the km and time and how much fuel cost for the trip and time
+    for the trip"): per trip — km (odometer, else measured through the stops, else planned), when it left and finished,
+    the time on the road, the price of a km on its date (Dispatch → Fuel Price), the fuel cost, and the fuel paid when the
+    trip was closed. Times only for a trip run from the phone (routing.rode).
+    """
+    from django.utils import timezone as tz
+
+    from apps.delivery.fuel import trip_fuel, trip_minutes
+    from apps.delivery.models import DeliveryTrip
+
+    qs = _window(DeliveryTrip.objects.exclude(status="cancelled"), "date", date_from, date_to).select_related("driver", "vehicle", "delivery_rep").prefetch_related("delivery_notes")
+    if rider:
+        qs = qs.filter(delivery_rep_id=rider)
+    if vehicle:
+        qs = qs.filter(vehicle_id=vehicle)
+    rows, rates = [], {}
+    for t in qs.order_by("-date", "-number"):
+        notes = [n for n in t.delivery_notes.all() if n.status != "cancelled"]
+        f, mins = trip_fuel(t, rates), trip_minutes(t)
+        clock = lambda at: tz.localtime(at).strftime("%H:%M") if (at and mins is not None) else ""  # noqa: E731
+        rows.append({
+            "date": t.date, "trip": t.number, "delivery_person": (t.driver.name if t.driver_id else "") or (t.delivery_rep.full_name if t.delivery_rep_id else ""),
+            "vehicle": t.vehicle.reg_no if t.vehicle_id else "", "status": t.get_status_display(), "stops": len(notes),
+            "delivered": sum(1 for n in notes if n.status in ("delivered", "partially_delivered")),
+            "km": f["km"] if f["km"] is not None else "", "km_from": f["km_source"].title() if f["km_source"] else "",
+            "planned_km": t.planned_km if t.planned_km is not None else "",
+            "started": clock(t.started_at), "finished": clock(t.completed_at),
+            "time_on_road": _hm(mins) if mins is not None else "", "minutes": mins if mins is not None else "",
+            "price_per_km": f["rate"] if f["rate"] is not None else "", "fuel_cost": f["cost"] if f["cost"] is not None else "",
+            "fuel_paid": t.fuel_amount if t.fuel_amount else "",
+        })
+    total = lambda k: sum((Decimal(str(r[k])) for r in rows if r[k] != ""), Z)  # noqa: E731
+    mins = int(total("minutes"))
+    return {
+        "columns": ["date", "trip", "delivery_person", "vehicle", "status", "stops", "delivered", "km", "km_from", "planned_km", "started", "finished",
+                    "time_on_road", "minutes", "price_per_km", "fuel_cost", "fuel_paid"],
+        "rows": rows,
+        "column_labels": {"delivery_person": "Delivery Person", "km": "Km", "km_from": "Km From", "planned_km": "Planned Km", "time_on_road": "Time On Road",
+                          "price_per_km": "Price Per Km", "fuel_cost": "Fuel Cost", "fuel_paid": "Fuel Paid At Close"},
+        "text_columns": ["trip", "delivery_person", "vehicle", "status", "km_from", "started", "finished", "time_on_road"],
+        "totals": {"stops": int(total("stops")), "delivered": int(total("delivered")), "km": _q2(total("km")), "planned_km": _q2(total("planned_km")),
+                   "minutes": mins, "time_on_road": _hm(mins) if mins else "", "fuel_cost": _q2(total("fuel_cost")), "fuel_paid": _q2(total("fuel_paid"))},
+    }
 
 
 def vehicle_usage(date_from=None, date_to=None, **_):

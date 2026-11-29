@@ -1,14 +1,42 @@
 from rest_framework import serializers
 
-from .models import DeliveryNote, DeliveryNoteLine, DeliveryTrip, Driver, PickList, PickListLine, Vehicle, VehicleLog
+from .models import DeliveryNote, DeliveryNoteLine, DeliveryTrip, Driver, FuelRate, PickList, PickListLine, Vehicle, VehicleLog
 
 
 class VehicleSerializer(serializers.ModelSerializer):
     trips_count = serializers.IntegerField(read_only=True, default=0)
+    fuel_rate = serializers.SerializerMethodField()
 
     class Meta:
         model = Vehicle
-        fields = ["id", "reg_no", "make_model", "type", "capacity_cartons", "owner_type", "insurance_expiry", "fitness_expiry", "tracker_id", "is_active", "notes", "trips_count", "created_at"]
+        fields = ["id", "reg_no", "make_model", "type", "capacity_cartons", "owner_type", "insurance_expiry", "fitness_expiry", "tracker_id", "fuel_rate", "is_active", "notes", "trips_count", "created_at"]
+
+    def get_fuel_rate(self, obj):
+        """What a km of this vehicle costs in fuel today (its own price, else the one for every vehicle)."""
+        from .fuel import rate_for
+
+        r = rate_for(obj)
+        return str(r.price_per_km) if r is not None else None
+
+
+class FuelRateSerializer(serializers.ModelSerializer):
+    vehicle_reg = serializers.CharField(source="vehicle.reg_no", read_only=True, default="")
+    created_by_name = serializers.CharField(source="created_by.full_name", read_only=True, default="")
+    in_use = serializers.SerializerMethodField()
+
+    def get_in_use(self, obj):
+        """The price trips of today take — the newest one in force for its vehicle (or for every vehicle)."""
+        return obj.pk in (self.context.get("in_use") or ())
+
+    def validate_price_per_km(self, value):
+        if value is None or value <= 0:
+            raise serializers.ValidationError("Enter the price of a km, more than 0.")
+        return value
+
+    class Meta:
+        model = FuelRate
+        fields = ["id", "price_per_km", "effective_from", "vehicle", "vehicle_reg", "note", "created_by_name", "in_use", "created_at"]
+        read_only_fields = ["id", "created_at"]
 
 
 class DriverSerializer(serializers.ModelSerializer):
@@ -200,6 +228,15 @@ class DeliveryTripSerializer(serializers.ModelSerializer):
     def get_total_minutes(self, obj):
         return _trip_minutes(obj, detail=True)
 
+    fuel = serializers.SerializerMethodField()
+
+    def get_fuel(self, obj):
+        """{km, km_source, rate, rate_source, cost} — the trip's fuel cost (owner, 29 Nov 2026)."""
+        from .fuel import trip_fuel
+
+        f = trip_fuel(obj)
+        return {k: (str(v) if v is not None and not isinstance(v, str) else v) for k, v in f.items()}
+
     def get_customer_names(self, obj):
         seen = []
         for dn in obj.delivery_notes.all():
@@ -209,7 +246,7 @@ class DeliveryTripSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = DeliveryTrip
-        fields = ["id", "number", "version", "warehouse", "warehouse_name", "date", "driver", "driver_name", "driver_phone", "vehicle", "vehicle_reg", "rep", "rep_name", "delivery_rep", "delivery_rep_name", "loader", "loader_name", "helper", "helper_name", "picklist", "picklist_number", "route", "route_name", "customer_names", "status", "stops_count", "cash_collected", "started_at", "completed_at", "closed_at", "closed_by_name", "odometer_start", "odometer_end", "fuel_amount", "expense_amount", "loaded_value", "reconciliation", "notes", "start_gps", "warehouse_gps", "route_source", "route_planned_at", "route_polyline", "planned_km", "planned_minutes", "actual_km", "actual_km_source", "total_minutes", "delivery_notes", "order_ids", "orders_value", "created_at"]
+        fields = ["id", "number", "version", "warehouse", "warehouse_name", "date", "driver", "driver_name", "driver_phone", "vehicle", "vehicle_reg", "rep", "rep_name", "delivery_rep", "delivery_rep_name", "loader", "loader_name", "helper", "helper_name", "picklist", "picklist_number", "route", "route_name", "customer_names", "status", "stops_count", "cash_collected", "started_at", "completed_at", "closed_at", "closed_by_name", "odometer_start", "odometer_end", "fuel_amount", "expense_amount", "loaded_value", "reconciliation", "notes", "start_gps", "warehouse_gps", "route_source", "route_planned_at", "route_polyline", "planned_km", "planned_minutes", "actual_km", "actual_km_source", "total_minutes", "fuel", "delivery_notes", "order_ids", "orders_value", "created_at"]
         read_only_fields = ["id", "number", "version", "status", "stops_count", "cash_collected", "started_at", "completed_at", "closed_at", "odometer_start", "odometer_end", "fuel_amount", "expense_amount", "loaded_value", "reconciliation", "created_at"]
         extra_kwargs = {"warehouse": {"required": False}}   # the company's default warehouse (owner, 29 Nov 2026)
 
@@ -228,9 +265,17 @@ class DeliveryTripListSerializer(serializers.ModelSerializer):
     def get_total_minutes(self, obj):
         return _trip_minutes(obj)
 
+    fuel_cost = serializers.SerializerMethodField()
+
+    def get_fuel_cost(self, obj):
+        from .fuel import trip_fuel
+
+        c = trip_fuel(obj, self.context.setdefault("_fuel_rates", {}))["cost"]
+        return str(c) if c is not None else None
+
     class Meta:
         model = DeliveryTrip
-        fields = ["id", "number", "warehouse", "warehouse_name", "date", "driver", "driver_name", "vehicle", "vehicle_reg", "rep", "rep_name", "status", "stops_count", "delivered_count", "cash_collected", "loaded_value", "started_at", "closed_at", "planned_km", "actual_km", "total_minutes", "created_at"]
+        fields = ["id", "number", "warehouse", "warehouse_name", "date", "driver", "driver_name", "vehicle", "vehicle_reg", "rep", "rep_name", "status", "stops_count", "delivered_count", "cash_collected", "loaded_value", "started_at", "closed_at", "planned_km", "actual_km", "total_minutes", "fuel_cost", "created_at"]
 
     def get_delivered_count(self, obj):
         return obj.delivery_notes.filter(status__in=["delivered", "partially_delivered"]).count()

@@ -14,8 +14,8 @@ from apps.core.permissions import IsTenantUser, has_tenant_perm, require_perm
 from apps.core.viewsets import DocumentViewSet, ExportableMixin, TenantModelViewSet, warehouse_scope
 from apps.sales.models import SalesOrder
 
-from .models import DeliveryNote, DeliveryTrip, Driver, PickList, Vehicle, VehicleLog
-from .serializers import DeliveryNoteSerializer, DeliveryTripListSerializer, DeliveryTripSerializer, DriverSerializer, PickListSerializer, VehicleLogSerializer, VehicleSerializer
+from .models import DeliveryNote, DeliveryTrip, Driver, FuelRate, PickList, Vehicle, VehicleLog
+from .serializers import DeliveryNoteSerializer, DeliveryTripListSerializer, DeliveryTripSerializer, DriverSerializer, FuelRateSerializer, PickListSerializer, VehicleLogSerializer, VehicleSerializer
 from .services import DeliveryService, PickListService, TripService
 
 
@@ -162,6 +162,43 @@ class VehicleViewSet(TenantModelViewSet):
     @action(detail=True, methods=["get"])
     def logs(self, request, pk=None):
         return Response(VehicleLogSerializer(VehicleLog.objects.filter(vehicle_id=pk).select_related("trip")[:200], many=True).data)
+
+
+class FuelRateViewSet(TenantModelViewSet):
+    """
+    The price of a km in fuel, from a date (owner, 29 Nov 2026: "enter price per km and it take the latest price and keep
+    record of old as well"). A new price is a new row from its own date; old ones are never edited, only listed (a wrong
+    one may be deleted). Rights: the vehicles page.
+    """
+    serializer_class = FuelRateSerializer
+    perm_map = page_perms("vehicles")
+    pagination_class = None
+    http_method_names = ["get", "post", "delete", "head", "options"]
+
+    def get_queryset(self):
+        return FuelRate.objects.select_related("vehicle", "created_by").order_by("-effective_from", "-created_at")
+
+    def get_serializer_context(self):
+        from .fuel import rate_for
+
+        ctx = super().get_serializer_context()
+        if self.action == "list":
+            today = rate_for(None)
+            mine = {rate_for(v) for v in Vehicle.objects.filter(fuel_rates__isnull=False).distinct()}
+            ctx["in_use"] = {r.pk for r in ({today} | mine) if r is not None}
+        return ctx
+
+    def perform_create(self, serializer):
+        from apps.core.audit import AuditService
+
+        rate = serializer.save(created_by=self.request.user)
+        AuditService.log("fuel_rate.added", rate, after={"price_per_km": str(rate.price_per_km), "from": str(rate.effective_from), "vehicle": rate.vehicle.reg_no if rate.vehicle_id else None})
+
+    def perform_destroy(self, instance):
+        from apps.core.audit import AuditService
+
+        AuditService.log("fuel_rate.deleted", instance, before={"price_per_km": str(instance.price_per_km), "from": str(instance.effective_from)})
+        instance.delete()
 
 
 class DriverViewSet(TenantModelViewSet):
@@ -489,7 +526,7 @@ class TripViewSet(DocumentViewSet):
         out = {"date": str(day), "rider": rider, "rider_name": next((r["name"] for r in riders if r["id"] == rider), ""), "riders": riders,
                "manual": False, "source": "", "planned_at": None, "planned_km": None, "planned_minutes": None, "polyline": "",
                "start_gps": None, "home_gps": None, "trips": [], "next_stop": None, "counts": {}, "stops": [],
-               "problems": list(DeliveryService.PROBLEMS)}
+               "problems": list(DeliveryService.PROBLEMS), "fuel_cost": None, "fuel_price_per_km": None}
         if not rider:
             return out
         trips = day_trips(rider, day)
@@ -528,6 +565,12 @@ class TripViewSet(DocumentViewSet):
             row["state"] = state
             row["trip_status"] = n.trip.status if n.trip_id else ""
         out.update(stops=rows, counts=counts, next_stop=str(nxt.pk) if nxt else None)
+        from .fuel import trip_fuel
+
+        fuel = [trip_fuel(t) for t in trips]
+        costs = [f["cost"] for f in fuel if f["cost"] is not None]
+        out["fuel_cost"] = str(sum(costs)) if costs else None   # the day's km × the price of a km (owner, 29 Nov 2026)
+        out["fuel_price_per_km"] = str(fuel[0]["rate"]) if fuel and fuel[0]["rate"] is not None else None
         return out
 
     @action(detail=False, methods=["get"], url_path="day-route")

@@ -256,6 +256,22 @@ def units_came_back(**line_filters):
     return {r["order_line_id"]: r["q"] for r in rows}
 
 
+class FuelRate(TenantModel):
+    """
+    What a km costs in fuel, from a date (owner, 29 Nov 2026: "enter price per km and it take the latest price and keep
+    record of old as well"). A trip takes the latest price on or before its date — the vehicle's own when one is set for
+    it, else the one for every vehicle — so a new price never rewrites an old trip, and the old prices stay listed.
+    """
+    price_per_km = models.DecimalField(max_digits=8, decimal_places=2)
+    effective_from = models.DateField(db_index=True)
+    vehicle = models.ForeignKey(Vehicle, null=True, blank=True, on_delete=models.CASCADE, related_name="fuel_rates", help_text="Blank = every vehicle")
+    note = models.CharField(max_length=200, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+
+    class Meta:
+        ordering = ["-effective_from", "-created_at"]
+
+
 class VehicleLog(TenantModel):
     vehicle = models.ForeignKey(Vehicle, on_delete=models.CASCADE, related_name="logs")
     trip = models.ForeignKey(DeliveryTrip, null=True, blank=True, on_delete=models.SET_NULL, related_name="vehicle_logs")
