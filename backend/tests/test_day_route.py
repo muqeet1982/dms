@@ -268,3 +268,15 @@ def test_a_trip_with_orders_keeps_its_warehouse(api, tenant, world):
         other = Warehouse.objects.create(code="W2", name="Second")
     r = api.patch(f"/api/v1/trips/{t['id']}", {"warehouse": str(other.pk)}, format="json")
     assert r.status_code in (400, 422) and "warehouse" in r.data["errors"]
+
+
+def test_a_shop_pinned_hundreds_of_km_away_counts_as_no_pin(api, tenant, world):
+    """TDN's LIAQUAT STORE was pinned at 63.0 instead of 74.3 — 1,074 km off; it turned four days into 2,800 km."""
+    from apps.partners.models import Customer
+
+    with tenant_context(tenant, tenant.owner):
+        Customer.objects.filter(pk=world["shops"]["C"].pk).update(gps_lng=D("63.0000000"))
+    _trip(api, world, ["A", "B", "C"])
+    day = _day(api, world)
+    assert _names(day) == ["Shop A", "Shop B", "Shop C"] and day["stops"][2]["planned_km"] is None, "the bad pin goes last, with no leg"
+    assert D(day["planned_km"]) < D("20")

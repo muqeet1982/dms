@@ -66,9 +66,21 @@ def _pt(lat, lng):
     return (float(lat), float(lng)) if lat is not None and lng is not None else None
 
 
+FAR_KM = 150   # a shop pin this far from its warehouse is a slip of the finger, not a shop
+
+
 def pin_of(note):
+    """
+    The shop's pin, for routing. One further than FAR_KM from the warehouse is treated as no pin: TDN's LIAQUAT STORE
+    read 63.0 for 74.3 (1,074 km off), and that one stop turned four days into 2,800 km and made Google refuse the route.
+    """
     c = note.customer
-    return _pt(c.gps_lat, c.gps_lng)
+    p = _pt(c.gps_lat, c.gps_lng)
+    if p is None:
+        return None
+    w = getattr(note, "warehouse", None)
+    home = _pt(getattr(w, "gps_lat", None), getattr(w, "gps_lng", None)) if w is not None else None
+    return None if home and haversine_km(home, p) > FAR_KM else p
 
 
 GOOD_FIX_M = 100   # a phone fix vaguer than this is no fix at all: the shop's pin stands in (mobile AI, 27 Nov 2026)
@@ -326,7 +338,7 @@ def plan_day(trips, rider_id=None, origin=None, *, auto=False, order_ids=None, k
     route = None
     if rider_id:
         route, _ = RiderRoute.objects.get_or_create(rider_id=rider_id, date=trips[0].date)
-    notes = [n for t in trips for n in t.delivery_notes.exclude(status="cancelled").select_related("customer", "trip")]
+    notes = [n for t in trips for n in t.delivery_notes.exclude(status="cancelled").select_related("customer", "trip", "warehouse")]
     done = sorted((n for n in notes if visited(n)), key=visited_at)
     todo = [n for n in notes if not visited(n)]
     started = sorted((t for t in trips if start_point(t)), key=lambda t: t.started_at or t.created_at)
@@ -374,11 +386,14 @@ def plan_day(trips, rider_id=None, origin=None, *, auto=False, order_ids=None, k
         n.save(update_fields=["sequence", "planned_km", "planned_minutes", "updated_at"])
     back = legs[-1] if len(legs) == len(path) + 1 and legs else (0, 0)
     now = timezone.now()
+    # the drive back to the warehouse belongs to the trip whose stop is driven last, so a day's trips add up to the day
+    home_trip = path[-1].trip_id if path else None
     for t in trips:
         mine = [n for n in notes if n.trip_id == t.pk and n.planned_km is not None]
         alone = len(trips) == 1
-        t.planned_km = _q2(sum(float(n.planned_km) for n in mine) + (back[0] if alone else 0)) if mine else None
-        t.planned_minutes = round(sum(n.planned_minutes or 0 for n in mine) + (back[1] if alone else 0)) if mine else None
+        ends = alone or t.pk == home_trip
+        t.planned_km = _q2(sum(float(n.planned_km) for n in mine) + (back[0] if ends else 0)) if mine else None
+        t.planned_minutes = round(sum(n.planned_minutes or 0 for n in mine) + (back[1] if ends else 0)) if mine else None
         t.route_source = source if path else ""
         t.route_polyline = polyline if alone else ""   # a shared day draws its line on the day's route, not on each trip
         t.route_planned_at = now
@@ -392,6 +407,35 @@ def plan_day(trips, rider_id=None, origin=None, *, auto=False, order_ids=None, k
         route.start_lat, route.start_lng = (Decimal(str(round(origin[0], 7))), Decimal(str(round(origin[1], 7)))) if origin else (None, None)
         route.save()
     return route
+
+
+def estimate_past_day(trips, home):
+    """
+    km and minutes for trips that were never planned (before 27 Nov 2026) — owner, 29 Nov 2026: "1 = yes" to working out
+    November's older trips so the month has a fuel cost. The best road route from the warehouse through every pinned stop
+    of the delivery person's day and back, as the planner would have drawn it; the stops' order is NOT changed. Writes
+    planned_km / planned_minutes on the stops and the trips, and route_source. Returns (km, source).
+    """
+    notes = [n for t in trips for n in t.delivery_notes.exclude(status="cancelled").select_related("customer", "warehouse")]
+    pinned = [n for n in notes if pin_of(n)]
+    if not pinned or not home:
+        return None, ""
+    order, legs, _polyline, source = best_order(home, [pin_of(n) for n in pinned], home)
+    path = [pinned[i] for i in order]
+    for n, leg in zip(path, legs):
+        n.planned_km, n.planned_minutes = _q2(leg[0]), round(leg[1])
+        n.save(update_fields=["planned_km", "planned_minutes", "updated_at"])
+    back, home_trip = legs[-1], path[-1].trip_id
+    for t in trips:
+        mine = [n for n in path if n.trip_id == t.pk]
+        if not mine:
+            continue
+        ends = t.pk == home_trip
+        t.planned_km = _q2(sum(float(n.planned_km) for n in mine) + (back[0] if ends else 0))
+        t.planned_minutes = round(sum(n.planned_minutes for n in mine) + (back[1] if ends else 0))
+        t.route_source = source
+        t.save(update_fields=["planned_km", "planned_minutes", "route_source", "updated_at"])
+    return sum(k for k, _ in legs), source
 
 
 def plan_route(trip, origin=None, **kw):
