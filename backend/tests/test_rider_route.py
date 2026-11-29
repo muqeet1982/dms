@@ -208,7 +208,10 @@ def test_the_rider_starts_the_trip_and_the_office_closes_it(api, tenant, no_goog
     assert c.post(f"/api/v1/trips/{trip['id']}/start", {"gps": {"lat": WAREHOUSE[0], "lng": WAREHOUSE[1]}}, format="json").status_code == 200
     assert c.post(f"/api/v1/trips/{trip['id']}/plan-route", {"gps": {"lat": NEAR[0], "lng": NEAR[1]}}, format="json").status_code == 200
     _t, stops = _stops(api, trip["id"])
-    assert c.post(f"/api/v1/delivery-notes/{stops[0]['id']}/deliver", {"receiver_name": "x"}, format="json").status_code == 200
+    # he reports Reached; the office records the delivery after his call (owner, 29 Nov 2026)
+    assert c.post(f"/api/v1/delivery-notes/{stops[0]['id']}/arrive", {"gps": {"lat": NEAR[0], "lng": NEAR[1]}}, format="json").status_code == 200
+    assert c.post(f"/api/v1/delivery-notes/{stops[0]['id']}/deliver", {"receiver_name": "x"}, format="json").status_code == 403
+    assert api.post(f"/api/v1/delivery-notes/{stops[0]['id']}/deliver", {"receiver_name": "x"}, format="json").status_code == 200
     assert c.post(f"/api/v1/trips/{trip['id']}/close", {}, format="json").status_code == 403
     assert api.post(f"/api/v1/trips/{trip['id']}/close", {"override": True}, format="json").status_code == 200
 

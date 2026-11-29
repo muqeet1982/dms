@@ -40,7 +40,9 @@ export function boxPoints(b: { south: number; north: number; west: number; east:
 }
 
 export type MapFence = { id?: string; name: string; colour?: string; shape: Shape; faded?: boolean };
-export type MapPin = { id: string; name: string; lat: number; lng: number; covered?: boolean; sub?: string; selected?: boolean };
+export type MapPin = { id: string; name: string; lat: number; lng: number; covered?: boolean; sub?: string; selected?: boolean;
+  /** A numbered stop on a delivery route: drawn as a coloured disc with this text in it. */
+  label?: string; colour?: string };
 
 // The tile source comes from the platform settings (Admin → Settings). This is only what the first paint uses,
 // before /api/v1/branding has answered — so it has to be a source that always works.
@@ -111,6 +113,11 @@ function shapeLayer(fence: MapFence, colour: string) {
 
 /** A dot for a store: filled when an area covers it, hollow when nothing does, ringed when it is the one selected. */
 function pinMarker(pin: MapPin) {
+  if (pin.label) {
+    const html = `<span style="display:flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;background:${pin.colour || "#F26522"};color:#fff;font:600 12px/1 sans-serif;border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.45)">${pin.label}</span>`;
+    return L.marker([pin.lat, pin.lng], { icon: L.divIcon({ className: "route-pin", html, iconSize: [26, 26], iconAnchor: [13, 13] }), zIndexOffset: pin.selected ? 1000 : 0 })
+      .bindTooltip(`${pin.name}${pin.sub ? ` · ${pin.sub}` : ""}`, { direction: "top" });
+  }
   return L.circleMarker([pin.lat, pin.lng], {
     radius: pin.selected ? 9 : 5,
     color: pin.selected ? "#F26522" : pin.covered ? "#15803d" : "#b91c1c",
@@ -121,11 +128,13 @@ function pinMarker(pin: MapPin) {
 }
 
 export function FenceMap({
-  fences = [], pins = [], editing, onChange, height = 460, fit = true, fitNonce = 0, onMapClick, className = "",
+  fences = [], pins = [], path = [], editing, onChange, height = 460, fit = true, fitNonce = 0, onMapClick, className = "",
   point, onPointChange, onPinClick, onPinMove, cursor,
 }: {
   fences?: MapFence[];
   pins?: MapPin[];
+  /** A route to draw through the pins, in driving order. */
+  path?: { lat: number; lng: number }[];
   /** The shape being edited, if any — drag handles appear for it. */
   editing?: Shape | null;
   onChange?: (shape: Shape) => void;
@@ -183,6 +192,10 @@ export function FenceMap({
       layer.addTo(shown.current);
       bounds.push(layer.getBounds());
     }
+    if (path.length > 1) {
+      const line = L.polyline(path.map((p) => [p.lat, p.lng] as [number, number]), { color: "#2563eb", weight: 4, opacity: 0.65 }).addTo(shown.current);
+      bounds.push(line.getBounds());
+    }
     for (const p of pins) {
       const marker = pinMarker(p).addTo(shown.current);
       if (latest.current.onPinClick) marker.on("click", (e: any) => { L.DomEvent.stopPropagation(e); latest.current.onPinClick!(p.id); });
@@ -197,7 +210,7 @@ export function FenceMap({
       pins.forEach((p) => (box = box.extend([p.lat, p.lng])));
       if (box.isValid()) map.current.fitBounds(box.pad(0.15), { maxZoom: 15 });
     }
-  }, [ready, JSON.stringify(fences), JSON.stringify(pins), fit, Boolean(editing)]);
+  }, [ready, JSON.stringify(fences), JSON.stringify(pins), JSON.stringify(path), fit, Boolean(editing)]);
 
   // frame the shape being edited when the caller asks — on open, on a mode switch, after a place is picked
   useEffect(() => {

@@ -144,7 +144,7 @@ def _driver_scope(request, qs, field="driver"):
     if m.supplier_rep_id:
         return qs.filter(**{f"{at}rep": m.supplier_rep_id})
     # the phone app's delivery mode: may confirm a delivery, may not change an order
-    if m.has_perm("delivery.complete_delivery") and not m.has_perm("sales.change_sales_order"):
+    if (m.has_perm("delivery.complete_delivery") or m.has_perm("delivery.report_arrival")) and not m.has_perm("sales.change_sales_order"):
         return qs.filter(own)
     return qs
 
@@ -325,6 +325,10 @@ class TripViewSet(DocumentViewSet):
         "load": "delivery.change_trip",
         "start": extra_perm("trips", "start"),
         "plan_route": [extra_perm("trips", "start"), "delivery.change_trip"],
+        # the delivery person's day: every stop of his trips that day, in the order to drive them (owner, 29 Nov 2026)
+        "day_route": "delivery.view_trip",
+        "day_route_plan": [extra_perm("trips", "start"), "delivery.change_trip"],
+        "day_route_reorder": "delivery.change_trip",
         "close": extra_perm("trips", "close"),
         "cancel": "delivery.delete_trip",
         "reconciliation": "delivery.view_trip",
@@ -428,6 +432,126 @@ class TripViewSet(DocumentViewSet):
             plan_route(trip, origin=gps_of(request.data))
         return Response(DeliveryTripSerializer(self.get_queryset().get(pk=trip.pk), context={"request": request}).data)
 
+    def _day(self, request, data):
+        """(rider id, date, every rider of that day the caller may see) from `rider` / `date`; today and the caller by default."""
+        from datetime import date as Date
+
+        from .routing import rider_user_id
+
+        raw = str(data.get("date") or "")[:10]
+        try:
+            day = Date.fromisoformat(raw) if raw else timezone.localdate()
+        except ValueError:
+            raise DomainError("The date reads YYYY-MM-DD.", errors={"date": ["YYYY-MM-DD"]})
+        trips = _driver_scope(request, DeliveryTrip.objects.filter(date=day).exclude(status="cancelled").select_related("driver", "delivery_rep"))
+        trips = warehouse_scope(request, trips)
+        riders = {}
+        for t in trips.prefetch_related("delivery_notes"):
+            uid = rider_user_id(t)
+            if not uid:
+                continue
+            r = riders.setdefault(str(uid), {"id": str(uid), "name": "", "trips": 0, "stops": 0, "left": 0})
+            r["name"] = r["name"] or (t.driver.name if t.driver_id else "") or (t.delivery_rep.full_name if t.delivery_rep_id else "") or getattr(t.delivery_rep, "username", "")
+            r["trips"] += 1
+            notes = [n for n in t.delivery_notes.all() if n.status != "cancelled"]
+            r["stops"] += len(notes)
+            r["left"] += sum(1 for n in notes if n.status in ("pending", "loaded", "dispatched") and not n.arrived_at)
+        asked = str(data.get("rider") or "")
+        if asked and asked not in riders:
+            raise DomainError("No trips for that delivery person on that day you can see.", code="not_found", status_code=404)
+        rider = asked or (str(request.user.pk) if str(request.user.pk) in riders else next(iter(sorted(riders.values(), key=lambda r: r["name"])), {}).get("id"))
+        return rider, day, sorted(riders.values(), key=lambda r: r["name"])
+
+    def _day_payload(self, request, rider, day, riders):
+        from .models import DeliveryNote, RiderRoute
+        from .routing import day_trips, visited
+
+        out = {"date": str(day), "rider": rider, "rider_name": next((r["name"] for r in riders if r["id"] == rider), ""), "riders": riders,
+               "manual": False, "source": "", "planned_at": None, "planned_km": None, "planned_minutes": None, "polyline": "",
+               "start_gps": None, "home_gps": None, "trips": [], "next_stop": None, "counts": {}, "stops": [],
+               "problems": list(DeliveryService.PROBLEMS)}
+        if not rider:
+            return out
+        trips = day_trips(rider, day)
+        route = RiderRoute.objects.filter(rider_id=rider, date=day).first()
+        if route is not None:
+            out.update(manual=route.manual, source=route.source, planned_at=route.planned_at, planned_km=route.planned_km, planned_minutes=route.planned_minutes,
+                       polyline=route.polyline, start_gps={"lat": float(route.start_lat), "lng": float(route.start_lng)} if route.start_lat is not None else None)
+        w = trips[0].warehouse if trips else None
+        out["home_gps"] = {"lat": float(w.gps_lat), "lng": float(w.gps_lng)} if w is not None and w.gps_lat is not None and w.gps_lng is not None else None
+        out["trips"] = [{"id": str(t.pk), "number": t.number, "status": t.status, "status_label": t.get_status_display()} for t in trips]
+        notes = list(DeliveryNote.objects.filter(trip__in=trips).exclude(status="cancelled")
+                     .select_related("trip", "order", "order__location", "customer", "warehouse", "delivered_by", "moved_from")
+                     .prefetch_related("lines__variant", "lines__batch", "lines__order_line", "return_credit_notes").order_by("sequence", "created_at"))
+        rows = DeliveryNoteSerializer(notes, many=True, context={"request": request}).data
+        nxt = next((n for n in notes if not visited(n)), None)
+        counts = {"stops": len(notes), "delivered": 0, "not_delivered": 0, "said_delivered": 0, "problem": 0, "reached": 0, "later": 0, "waiting": 0}
+        for n, row in zip(notes, rows):
+            # the office's word first (saved stops), then the delivery person's (his report, waiting for the office)
+            if n.status in ("delivered", "partially_delivered"):
+                state = "delivered"
+            elif n.status in ("failed", "returned"):
+                state = "not_delivered"
+            elif n.rider_result == "delivered":
+                state = "said_delivered"
+            elif n.rider_result == "problem":
+                state = "problem"
+            elif n.arrived_at:
+                state = "reached"
+            elif n is nxt:
+                state = "next"
+            elif n.later_at:
+                state = "later"
+            else:
+                state = "waiting"
+            counts[{"next": "waiting"}.get(state, state)] += 1
+            row["state"] = state
+            row["trip_status"] = n.trip.status if n.trip_id else ""
+        out.update(stops=rows, counts=counts, next_stop=str(nxt.pk) if nxt else None)
+        return out
+
+    @action(detail=False, methods=["get"], url_path="day-route")
+    def day_route(self, request):
+        """
+        `?date=YYYY-MM-DD&rider=<user id>` — one delivery person's day: every stop on all his trips that day, in the order to
+        drive them, with the next one marked (owner, 29 Nov 2026). The rider's phone leaves both out: today, himself.
+        """
+        rider, day, riders = self._day(request, request.query_params)
+        return Response(self._day_payload(request, rider, day, riders))
+
+    @action(detail=False, methods=["post"], url_path="day-route/plan")
+    def day_route_plan(self, request):
+        """`{date, rider, gps}` — the best order again, from `gps` (where he is) or his last stop. The office's hand-set order
+        is dropped by the office pressing it; the rider pressing it only re-measures that order from where he is."""
+        from django.db import transaction
+
+        from .routing import day_trips, gps_of, plan_day
+
+        rider, day, riders = self._day(request, request.data)
+        trips = day_trips(rider, day) if rider else []
+        if not trips:
+            raise DomainError("No trips for that delivery person on that day.", code="not_found", status_code=404)
+        office = has_tenant_perm(request, "delivery.change_trip")
+        with transaction.atomic():
+            plan_day(trips, rider, gps_of(request.data), auto=office, keep_order=not office)
+        return Response(self._day_payload(request, rider, day, riders))
+
+    @action(detail=False, methods=["post"], url_path="day-route/reorder")
+    def day_route_reorder(self, request):
+        """`{date, rider, note_ids: [...]}` — the office's own order of the stops still to visit (owner, 29 Nov 2026: "option to
+        change it from web as well"). It stands until Best route is pressed; a stop added later is fitted in."""
+        from django.db import transaction
+
+        from .routing import day_trips, plan_day
+
+        rider, day, riders = self._day(request, request.data)
+        trips = day_trips(rider, day) if rider else []
+        if not trips:
+            raise DomainError("No trips for that delivery person on that day.", code="not_found", status_code=404)
+        with transaction.atomic():
+            plan_day(trips, rider, None, order_ids=[str(i) for i in request.data.get("note_ids") or []])
+        return Response(self._day_payload(request, rider, day, riders))
+
     @action(detail=True, methods=["get"])
     def reconciliation(self, request, pk=None):
         return Response(TripService.reconciliation(self.get_object()))
@@ -470,7 +594,11 @@ class DeliveryNoteViewSet(ExportableMixin, viewsets.ReadOnlyModelViewSet):
     parser_classes = [JSONParser, MultiPartParser, FormParser]
     perm_map = page_perms("delivery_notes", {
         "deliver": extra_perm("delivery_notes", "complete"),
-        "arrive": extra_perm("delivery_notes", "complete"),
+        # Reached is the delivery person's whole job on the phone (owner, 29 Nov 2026); whoever confirms deliveries may too
+        "arrive": [extra_perm("delivery_notes", "arrive"), extra_perm("delivery_notes", "complete")],
+        "report": [extra_perm("delivery_notes", "arrive"), extra_perm("delivery_notes", "complete")],
+        "later": extra_perm("delivery_notes", "complete"),
+        "move": "delivery.change_trip",
         "deliver_again": extra_perm("delivery_notes", "complete"),
         "return_preview": extra_perm("delivery_notes", "complete"),
         "undo_return": extra_perm("delivery_notes", "complete"),
@@ -491,7 +619,6 @@ class DeliveryNoteViewSet(ExportableMixin, viewsets.ReadOnlyModelViewSet):
         return qs.distinct()
 
     @action(detail=True, methods=["post"])
-    @require_perm("delivery.complete_delivery")
     def arrive(self, request, pk=None):
         """`{gps: {lat, lng}, at}` — the rider reached the shop. The first call wins; minutes at the shop run from it."""
         from django.utils.dateparse import parse_datetime
@@ -500,6 +627,29 @@ class DeliveryNoteViewSet(ExportableMixin, viewsets.ReadOnlyModelViewSet):
 
         at = parse_datetime(str(request.data.get("at") or "")) if request.data.get("at") else None
         dn = DeliveryService.arrive(self.get_object(), gps=gps_of(request.data), at=at)
+        return Response(DeliveryNoteSerializer(self.get_queryset().get(pk=dn.pk), context={"request": request}).data)
+
+    @action(detail=True, methods=["post"])
+    def report(self, request, pk=None):
+        """`{result: "delivered"|"problem", reason, gps, at}` — the delivery person's word from the shop; the office confirms."""
+        from django.utils.dateparse import parse_datetime
+
+        from .routing import gps_of
+
+        at = parse_datetime(str(request.data.get("at") or "")) if request.data.get("at") else None
+        dn = DeliveryService.report(self.get_object(), str(request.data.get("result") or "").strip().lower(), reason=str(request.data.get("reason") or ""), gps=gps_of(request.data), at=at)
+        return Response(DeliveryNoteSerializer(self.get_queryset().get(pk=dn.pk), context={"request": request}).data)
+
+    @action(detail=True, methods=["post"])
+    def later(self, request, pk=None):
+        """`{reason}` — the shop was closed: come back to it after the other stops today (owner, 29 Nov 2026)."""
+        dn = DeliveryService.visit_later(self.get_object(), reason=(request.data.get("reason") or "").strip())
+        return Response(DeliveryNoteSerializer(self.get_queryset().get(pk=dn.pk), context={"request": request}).data)
+
+    @action(detail=True, methods=["post"])
+    def move(self, request, pk=None):
+        """`{date, reason}` — deliver it on another day (tomorrow when no date): onto the same delivery person's trip that day."""
+        dn = TripService.move_to_day(self.get_object(), date=request.data.get("date") or None, reason=(request.data.get("reason") or "").strip())
         return Response(DeliveryNoteSerializer(self.get_queryset().get(pk=dn.pk), context={"request": request}).data)
 
     @action(detail=True, methods=["post"], url_path="deliver-again")

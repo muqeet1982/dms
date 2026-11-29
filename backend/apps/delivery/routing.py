@@ -121,7 +121,7 @@ def google_route(origin, points, dest, optimize=True):
     None when there is no key, too many stops, or Google says no — the caller estimates instead.
     """
     key = getattr(settings, "GOOGLE_ROUTES_API_KEY", "") or getattr(settings, "GOOGLE_MAPS_API_KEY", "")
-    if not key or not points or len(points) > GOOGLE_MAX:
+    if not key or len(points) > GOOGLE_MAX:
         return None
 
     def ll(p):
@@ -149,6 +149,41 @@ def google_route(origin, points, dest, optimize=True):
     return {"order": order, "legs": legs, "polyline": (route.get("polyline") or {}).get("encodedPolyline", "")}
 
 
+def decode_polyline(s):
+    """[(lat, lng), …] from Google's encoded polyline — to join the runs of a route longer than one Google call."""
+    pts, i, lat, lng = [], 0, 0, 0
+    try:
+        while i < len(s):
+            vals = []
+            for _ in (0, 1):
+                shift = result = 0
+                while True:
+                    b = ord(s[i]) - 63
+                    i += 1
+                    result |= (b & 0x1F) << shift
+                    shift += 5
+                    if b < 0x20:
+                        break
+                vals.append(~(result >> 1) if result & 1 else result >> 1)
+            lat, lng = lat + vals[0], lng + vals[1]
+            pts.append((lat / 1e5, lng / 1e5))
+    except IndexError:
+        return pts
+    return pts
+
+
+def visited(note):
+    """
+    Done with, as far as the route goes: the delivery person pressed Reached, or the stop was saved. He only reports Reached
+    and drives on to the next shop; the office records what happened after his phone call (owner, 29 Nov 2026).
+    """
+    return note.status not in OPEN or note.arrived_at is not None
+
+
+def visited_at(note):
+    return note.arrived_at or note.delivered_at or note.created_at
+
+
 def start_point(trip):
     return _pt(trip.start_lat, trip.start_lng)
 
@@ -169,10 +204,9 @@ def provisional(trip):
     return start_point(trip) is None and warehouse_point(trip) is None
 
 
-def _last_ping(trip, within=timedelta(hours=2)):
+def _ping_of(user_id, within=timedelta(hours=2)):
     from apps.partners.models import LocationPing
 
-    user_id = rider_user_id(trip)
     if not user_id:
         return None
     p = LocationPing.objects.filter(user_id=user_id, at__gte=timezone.now() - within).order_by("-at").values_list("lat", "lng").first()
@@ -187,44 +221,184 @@ def _q2(v):
     return Decimal(str(round(v, 2))) if v is not None else None
 
 
-def plan_route(trip, origin=None):
+def day_trips(rider_id, date):
+    """Every trip of one delivery person on one day — what his phone drives as one route."""
+    from django.db.models import Q
+
+    from .models import DeliveryTrip
+
+    return list(DeliveryTrip.objects.filter(date=date).exclude(status="cancelled")
+                .filter(Q(delivery_rep_id=rider_id) | Q(delivery_rep__isnull=True, driver__user_id=rider_id))
+                .select_related("warehouse", "driver").order_by("created_at"))
+
+
+def trips_of_day(trip):
+    """The trips planned together with this one: its delivery person's whole day, or the trip alone when nobody is named."""
+    rider = rider_user_id(trip)
+    trips = day_trips(rider, trip.date) if rider else []
+    return (rider, trips) if any(t.pk == trip.pk for t in trips) else (None, [trip])
+
+
+def _google_runs(origin, points, dest, optimize):
     """
-    Put the stops still to visit in the best order from `origin` (the rider's position), and keep each leg's km and
-    minutes. Stops already visited keep their place at the front. Returns the trip.
+    Google for any number of stops: one call takes 25, so a longer day goes in runs of 25 — roughly ordered first by the
+    straight-line plan, each run ending at the shop the next one starts from. {order, legs, polyline} or None.
     """
-    notes = list(trip.delivery_notes.exclude(status="cancelled").select_related("customer").order_by("sequence", "created_at"))
-    done = sorted((n for n in notes if n.status not in OPEN), key=lambda n: n.arrived_at or n.delivered_at or n.created_at)
-    todo = [n for n in notes if n.status in OPEN]
-    pinned = [(n, pin_of(n)) for n in todo if pin_of(n)]
-    unpinned = [n for n in todo if not pin_of(n)]
-    last_seen = point_of(done[-1]) if done else None
-    origin = origin or last_seen or start_point(trip) or warehouse_point(trip) or _last_ping(trip) or (pinned[0][1] if pinned else None)
-    dest = home_point(trip) or origin
-    points = [p for _, p in pinned]
-    route = google_route(origin, points, dest) if points else None
-    if route:
-        order, legs, polyline, source = route["order"], route["legs"], route["polyline"], "google"
+    n = len(points)
+    if n <= GOOGLE_MAX:
+        return google_route(origin, points, dest, optimize=optimize)
+    rough = straight_order(origin, points, dest) if optimize else list(range(n))
+    order, legs, line, at, k = [], [], [], origin, 0
+    while True:
+        run = rough[k:k + GOOGLE_MAX]
+        k += len(run)
+        joint = rough[k] if k < n else None
+        r = google_route(at, [points[i] for i in run], points[joint] if joint is not None else dest, optimize=optimize)
+        if r is None:
+            return None
+        order += [run[j] for j in r["order"]]
+        legs += r["legs"]
+        part = decode_polyline(r["polyline"])
+        line += part[1:] if line and part else part
+        if joint is None:
+            break
+        order.append(joint)
+        at, k = points[joint], k + 1
+    return {"order": order, "legs": legs, "polyline": encode_polyline(line) if line else ""}
+
+
+def best_order(origin, points, dest):
+    """(order, legs, polyline, source): the shortest way through `points` — Google's road route, else straight lines."""
+    if not points:
+        return [], [], "", ""
+    g = _google_runs(origin, points, dest, optimize=True)
+    if g:
+        return g["order"], g["legs"], g["polyline"], "google"
+    order = straight_order(origin, points, dest)
+    path = [origin, *(points[i] for i in order), dest]
+    return order, [estimate(path[k], path[k + 1]) for k in range(len(path) - 1)], encode_polyline(path), "straight"
+
+
+def measure(origin, points, dest):
+    """(legs, polyline, source) of driving `points` in the order given — for an order the office set by hand."""
+    if not points:
+        return [], "", ""
+    g = _google_runs(origin, points, dest, optimize=False)
+    if g:
+        return g["legs"], g["polyline"], "google"
+    path = [origin, *points, dest]
+    return [estimate(path[k], path[k + 1]) for k in range(len(path) - 1)], encode_polyline(path), "straight"
+
+
+def fit_in(origin, kept, new, dest):
+    """`kept` in its order, each of `new` put where it adds the least distance (a shop with no pin goes last)."""
+    seq = list(kept)
+    for n in new:
+        p = pin_of(n)
+        if p is None:
+            seq.append(n)
+            continue
+        best_k, best_cost = len(seq), None
+        for k in range(len(seq) + 1):
+            a = next((pin_of(x) for x in reversed(seq[:k]) if pin_of(x)), None) or origin
+            b = next((pin_of(x) for x in seq[k:] if pin_of(x)), None) or dest
+            cost = haversine_km(a, p) + haversine_km(p, b) - haversine_km(a, b)
+            if best_cost is None or cost < best_cost - 1e-9:
+                best_k, best_cost = k, cost
+        seq.insert(best_k, n)
+    return seq
+
+
+def plan_day(trips, rider_id=None, origin=None, *, auto=False, order_ids=None, keep_order=False):
+    """
+    Put every stop still to visit on `trips` (one delivery person's day) in the order to drive them, from `origin` (where
+    he is), and keep each leg's km and minutes. Stops already reached or saved keep their place at the front.
+
+    - the best order, unless the office set one by hand (`order_ids`, kept from then on: a stop added later is fitted in
+      where it adds the least, nothing is re-sorted) — `auto` drops the hand-set order again;
+    - a shop with no pin goes after the pinned ones, and a stop the office sent "later" goes after everything;
+    - `keep_order`: measure the stored order from `origin` without re-sorting it (the rider re-planning from his
+      position while the office's order stands).
+    Returns the RiderRoute (None for a trip with nobody named on it).
+    """
+    from .models import RiderRoute
+
+    route = None
+    if rider_id:
+        route, _ = RiderRoute.objects.get_or_create(rider_id=rider_id, date=trips[0].date)
+    notes = [n for t in trips for n in t.delivery_notes.exclude(status="cancelled").select_related("customer", "trip")]
+    done = sorted((n for n in notes if visited(n)), key=visited_at)
+    todo = [n for n in notes if not visited(n)]
+    started = sorted((t for t in trips if start_point(t)), key=lambda t: t.started_at or t.created_at)
+    origin = (origin or (point_of(done[-1]) if done else None) or (start_point(started[0]) if started else None)
+              or warehouse_point(trips[0]) or _ping_of(rider_id) or next((pin_of(n) for n in todo if pin_of(n)), None))
+    dest = home_point(trips[0]) or (start_point(started[0]) if started else None) or origin
+
+    reuse = None   # the best order's own legs, when they are the legs of the final order too
+    if order_ids is not None:
+        if route is not None:
+            route.manual = True
+        rank = {str(i): k for k, i in enumerate(order_ids)}
+        ordered = sorted(todo, key=lambda n: rank.get(str(n.id), len(rank)))
+    elif route is not None and (route.manual or keep_order) and not auto:
+        rank = {str(i): k for k, i in enumerate(route.order or [])}
+        kept = sorted((n for n in todo if str(n.id) in rank), key=lambda n: rank[str(n.id)])
+        ordered = fit_in(origin, kept, [n for n in todo if str(n.id) not in rank], dest) if origin else kept + [n for n in todo if str(n.id) not in rank]
     else:
-        order = straight_order(origin, points, dest) if points else []
-        path = [origin, *(points[i] for i in order), dest]
-        legs = [estimate(path[k], path[k + 1]) for k in range(len(path) - 1)] if points else []
-        polyline, source = (encode_polyline(path) if points else ""), "straight"
+        if route is not None:
+            route.manual = False
+        free = [n for n in todo if pin_of(n) and n.later_at is None]
+        unpinned = [n for n in todo if not pin_of(n) and n.later_at is None]
+        later = sorted((n for n in todo if n.later_at is not None), key=lambda n: n.later_at)
+        order, legs, polyline, source = best_order(origin, [pin_of(n) for n in free], dest) if origin else (list(range(len(free))), [], "", "")
+        ordered = [free[i] for i in order] + unpinned + later
+        if not any(pin_of(n) for n in later):
+            reuse = (legs, polyline, source)
+
+    path = [n for n in ordered if pin_of(n)]
+    if not origin:
+        legs, polyline, source = [], "", ""
+    elif reuse is not None and len(reuse[0]) == len(path) + 1:
+        legs, polyline, source = reuse
+    else:
+        legs, polyline, source = measure(origin, [pin_of(n) for n in path], dest)
+    leg_of = {n.pk: legs[i] for i, n in enumerate(path)} if len(legs) == len(path) + 1 else {}
+
     seq = 1
     for n in done:
         n.sequence, seq = seq, seq + 1
-    for idx, j in enumerate(order):
-        n = pinned[j][0]
-        n.sequence, n.planned_km, n.planned_minutes, seq = seq, _q2(legs[idx][0]), round(legs[idx][1]), seq + 1
-    for n in unpinned:
-        n.sequence, n.planned_km, n.planned_minutes, seq = seq, None, None, seq + 1
-    for n in done + [p[0] for p in pinned] + unpinned:
+        n.save(update_fields=["sequence", "updated_at"])
+    for n in ordered:
+        leg = leg_of.get(n.pk)
+        n.sequence, n.planned_km, n.planned_minutes, seq = seq, _q2(leg[0]) if leg else None, round(leg[1]) if leg else None, seq + 1
         n.save(update_fields=["sequence", "planned_km", "planned_minutes", "updated_at"])
-    back = legs[-1] if legs else (0, 0)
-    planned = [n for n in notes if n.planned_km is not None]
-    trip.planned_km = _q2(sum(float(n.planned_km) for n in planned) + back[0]) if planned else None
-    trip.planned_minutes = round(sum(n.planned_minutes or 0 for n in planned) + back[1]) if planned else None
-    trip.route_source, trip.route_polyline, trip.route_planned_at = (source if points else ""), polyline, timezone.now()
-    trip.save(update_fields=["planned_km", "planned_minutes", "route_source", "route_polyline", "route_planned_at", "updated_at"])
+    back = legs[-1] if len(legs) == len(path) + 1 and legs else (0, 0)
+    now = timezone.now()
+    for t in trips:
+        mine = [n for n in notes if n.trip_id == t.pk and n.planned_km is not None]
+        alone = len(trips) == 1
+        t.planned_km = _q2(sum(float(n.planned_km) for n in mine) + (back[0] if alone else 0)) if mine else None
+        t.planned_minutes = round(sum(n.planned_minutes or 0 for n in mine) + (back[1] if alone else 0)) if mine else None
+        t.route_source = source if path else ""
+        t.route_polyline = polyline if alone else ""   # a shared day draws its line on the day's route, not on each trip
+        t.route_planned_at = now
+        t.save(update_fields=["planned_km", "planned_minutes", "route_source", "route_polyline", "route_planned_at", "updated_at"])
+    if route is not None:
+        planned = [n for n in notes if n.planned_km is not None]
+        route.order = [str(n.pk) for n in done + ordered]
+        route.planned_km = _q2(sum(float(n.planned_km) for n in planned) + back[0]) if planned else None
+        route.planned_minutes = round(sum(n.planned_minutes or 0 for n in planned) + back[1]) if planned else None
+        route.source, route.polyline, route.planned_at = (source if path else ""), polyline, now
+        route.start_lat, route.start_lng = (Decimal(str(round(origin[0], 7))), Decimal(str(round(origin[1], 7)))) if origin else (None, None)
+        route.save()
+    return route
+
+
+def plan_route(trip, origin=None, **kw):
+    """The trip's stops — with every other trip its delivery person has that day — in the order to drive them."""
+    rider, trips = trips_of_day(trip)
+    plan_day(trips, rider, origin, **kw)
+    trip.refresh_from_db()
     return trip
 
 
@@ -258,22 +432,26 @@ def rode(trip):
 
 def actuals(trip, road=False):
     """
-    {legs: {note_id: km}, km, source} for the stops visited so far, in the order they were visited — the GPS trail where
-    the phone sent one, else straight lines (or Google's road through the same stops when `road`), plus the way back.
-    Reads only; `refresh_actuals` keeps the figures.
+    {legs: {note_id: km}, km, source} for the stops visited so far — reached or saved — in the order they were visited,
+    across the delivery person's whole day: the GPS trail where the phone sent one, else straight lines (or Google's road
+    through the same stops when `road`). The way back is added to the trip holding the day's last stop. Reads only;
+    `refresh_actuals` keeps the figures.
     """
     from apps.partners.models import LocationPing
 
-    notes = sorted((n for n in trip.delivery_notes.all() if n.status not in OPEN and n.status != "cancelled" and (n.arrived_at or n.delivered_at)),
-                   key=lambda n: n.arrived_at or n.delivered_at)
-    if not notes or not rode(trip):
+    rider, trips = trips_of_day(trip)
+    all_notes = [n for t in trips for n in t.delivery_notes.all() if n.status != "cancelled"]
+    notes = sorted((n for n in all_notes if visited(n) and (n.arrived_at or n.delivered_at)), key=lambda n: n.arrived_at or n.delivered_at)
+    if not notes or not any(rode(t) for t in trips):
         return {"legs": {}, "km": None, "source": ""}
-    user_id = rider_user_id(trip)
-    end = trip.completed_at or timezone.now()
-    pings = list(LocationPing.objects.filter(user_id=user_id, at__gte=trip.started_at - timedelta(minutes=5), at__lte=end + timedelta(minutes=5))
-                 .order_by("at").values_list("at", "lat", "lng", "accuracy_m")) if user_id and trip.started_at else []
-    start = start_point(trip) or warehouse_point(trip)
-    prev_pt, prev_t, legs, sources = start, trip.started_at, {}, set()
+    user_id = rider or rider_user_id(trip)
+    began = min((t.started_at for t in trips if t.started_at), default=None)
+    end = max((t.completed_at for t in trips if t.completed_at), default=None) if all(t.completed_at for t in trips) else timezone.now()
+    pings = list(LocationPing.objects.filter(user_id=user_id, at__gte=began - timedelta(minutes=5), at__lte=end + timedelta(minutes=5))
+                 .order_by("at").values_list("at", "lat", "lng", "accuracy_m")) if user_id and began else []
+    started = sorted((t for t in trips if start_point(t)), key=lambda t: t.started_at or t.created_at)
+    start = (start_point(started[0]) if started else None) or warehouse_point(trips[0])
+    prev_pt, prev_t, legs, sources = start, began, {}, set()
     for n in notes:
         pt, t = point_of(n), n.arrived_at or n.delivered_at
         seg = [p for p in pings if prev_t and prev_t <= p[0] <= t]
@@ -286,23 +464,24 @@ def actuals(trip, road=False):
         sources.add(src)
         prev_pt, prev_t = pt or prev_pt, t
     last = point_of(notes[-1])
-    home = home_point(trip) or start
+    home = home_point(trips[0]) or start
     back = estimate(last, home)[0] if (home and last) else 0.0
     if road and "gps" not in sources:
         stops = [point_of(n) for n in notes]
         if all(stops):
             # from the start through every stop and back; with no start, from the first stop to the last
-            route = google_route(start, stops, home or start, optimize=False) if start else google_route(stops[0], stops[1:-1], stops[-1], optimize=False)
+            route = _google_runs(start, stops, home or start, optimize=False) if start else _google_runs(stops[0], stops[1:-1], stops[-1], optimize=False)
             if route:
                 ks = [k for k, _ in route["legs"]]
                 for i, n in enumerate(notes):
                     legs[n.id] = (ks[i] if start else (ks[i - 1] if i else None))
                 back = ks[-1] if start else 0.0
                 sources = {"google"}
-    known = [v for v in legs.values() if v is not None]
-    km = sum(known) + back if known else None
+    mine = {n.id for n in all_notes if n.trip_id == trip.pk}
+    known = [v for k, v in legs.items() if v is not None and k in mine]
+    km = sum(known) + (back if notes[-1].trip_id == trip.pk else 0.0) if known else None
     source = "gps" if "gps" in sources else ("google" if "google" in sources else ("straight" if known else ""))
-    return {"legs": legs, "km": km, "source": source}
+    return {"legs": {k: v for k, v in legs.items() if k in mine}, "km": km, "source": source}
 
 
 def refresh_actuals(trip, road=False):
@@ -320,8 +499,9 @@ def refresh_actuals(trip, road=False):
 
 def after_stop(trip, origin=None):
     """
-    After a stop is saved: the visited figures brought up to date, a trip that started without a plan planned from here,
-    and a finished trip measured by road. Never raises — a delivery is never lost to a map.
+    After a stop is reached or saved: the visited figures of the delivery person's day brought up to date, a day that
+    started without a plan planned from here, and a finished day measured by road. Never raises — a delivery is never
+    lost to a map.
     """
     from .models import DeliveryTrip
 
@@ -330,11 +510,14 @@ def after_stop(trip, origin=None):
     try:
         with transaction.atomic():
             trip = DeliveryTrip.objects.get(pk=trip.pk)
-            refresh_actuals(trip)
-            left = trip.delivery_notes.filter(status__in=OPEN).exists()
-            first_done = trip.delivery_notes.exclude(status__in=OPEN).exclude(status="cancelled").count() == 1
+            _rider, trips = trips_of_day(trip)
+            for t in trips:
+                refresh_actuals(t)
+            notes = [n for t in trips for n in t.delivery_notes.exclude(status="cancelled")]
+            left = any(not visited(n) for n in notes)
+            first_done = sum(1 for n in notes if visited(n)) == 1
             # planned when made but with nothing to start from: the first shop reached is the real start
-            if left and (trip.route_planned_at is None or (first_done and provisional(trip))):
+            if left and (any(t.route_planned_at is None for t in trips) or (first_done and all(provisional(t) for t in trips))):
                 plan_route(trip, origin=origin)
     except Exception:  # noqa: BLE001
         log.exception("trip figures for %s", trip.pk)
@@ -342,18 +525,22 @@ def after_stop(trip, origin=None):
     if trip.status == "completed":
         pk = trip.pk
 
-        def measure():
+        def measure_by_road():
             try:
                 with transaction.atomic():
-                    refresh_actuals(DeliveryTrip.objects.get(pk=pk), road=True)
+                    t = DeliveryTrip.objects.get(pk=pk)
+                    _r, day = trips_of_day(t)
+                    if all(x.status in ("completed", "closed") for x in day):
+                        for x in day:
+                            refresh_actuals(x, road=True)
             except Exception:  # noqa: BLE001
                 log.exception("road km for %s", pk)
 
-        transaction.on_commit(measure)
+        transaction.on_commit(measure_by_road)
 
 
 def replan_quietly(trip):
-    """A trip not yet left, its stops changed: planned again from the warehouse. Never stops the change itself."""
+    """A trip not yet left, its stops changed: its delivery person's day planned again. Never stops the change itself."""
     if trip.status not in ("planned", "loading"):
         return
     try:

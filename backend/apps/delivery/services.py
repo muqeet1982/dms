@@ -642,6 +642,76 @@ class DeliveryService:
             dn.arrived_distance_m = round(haversine_km(gps, pin) * 1000, 1) if pin else None
         dn.save(update_fields=["arrived_at", "arrived_lat", "arrived_lng", "arrived_distance_m", "updated_at"])
         AuditService.log("delivery.arrived", dn, after={"at": dn.arrived_at.isoformat(), "distance_m": dn.arrived_distance_m})
+        # Reached is all the delivery person reports (owner, 29 Nov 2026): the van is out, and the route goes on from here
+        if dn.trip_id:
+            TripService.refresh_status(dn.trip)
+            from .routing import after_stop, point_of
+
+            after_stop(dn.trip, origin=point_of(dn))
+        return dn
+
+    PROBLEMS = ("Shop closed", "Customer not there", "Customer refused", "Wrong address", "Other")
+
+    @staticmethod
+    @transaction.atomic
+    def report(dn, result, reason="", gps=None, at=None):
+        """
+        The delivery person's word from the shop (owner, 29 Nov 2026: "reached, report delivery or problem ... and start
+        next"): Delivered, or a Problem and what it was. A report only — the office confirms the delivery, or sends the stop
+        later / to another day, so no stock or invoice moves on a phone tap. Reached comes with it when he skipped that
+        button. He may correct it until the office has saved the stop; after that a resent report changes nothing.
+        """
+        if result not in ("delivered", "problem"):
+            raise DomainError("Report Delivered or Problem.", code="bad_result", errors={"result": ["delivered or problem"]})
+        if dn.status not in ("pending", "loaded", "dispatched") or not dn.trip_id:
+            return dn
+        if result == "problem" and not (reason or "").strip():
+            reason = "Other"
+        if dn.arrived_at is None:
+            DeliveryService.arrive(dn, gps=gps, at=at)
+            dn.refresh_from_db()
+        dn.rider_result, dn.rider_reason, dn.rider_reported_at = result, (reason or "").strip()[:200] if result == "problem" else "", at or timezone.now()
+        dn.save(update_fields=["rider_result", "rider_reason", "rider_reported_at", "updated_at"])
+        AuditService.log("delivery.reported", dn, after={"result": result, "reason": dn.rider_reason})
+        from apps.core.notifications import notify_permission
+
+        who = (dn.trip.driver.name if dn.trip.driver_id else "") or "The delivery person"
+        if result == "problem":
+            notify_permission("delivery.complete_delivery", "delivery.problem", f"Problem at {dn.customer.name}: {dn.rider_reason}",
+                              f"{who} reported a problem on {dn.number} ({dn.order.number}). Open the day's route: come back later, another day, or not delivered.",
+                              {"delivery_note_id": str(dn.pk), "trip_id": str(dn.trip_id)})
+        else:
+            notify_permission("delivery.complete_delivery", "delivery.reported", f"Delivered at {dn.customer.name}",
+                              f"{who} reported {dn.number} ({dn.order.number}) delivered. Confirm it on the day's route.",
+                              {"delivery_note_id": str(dn.pk), "trip_id": str(dn.trip_id)})
+        return dn
+
+    @staticmethod
+    @transaction.atomic
+    def visit_later(dn, reason=""):
+        """
+        Come back to this shop later today (owner, 29 Nov 2026: "if 3rd not available ... skip and do 4th and come back to
+        3rd"): the delivery person phoned in, the office sends the stop to the end of his day. A Reached on it is undone,
+        so it is the next-but-last again on his phone.
+        """
+        if dn.status not in ("pending", "loaded", "dispatched") or not dn.trip_id:
+            raise DomainError(f"{dn.number} is {dn.get_status_display().lower()} — only a stop still to deliver on a trip goes later.", code="not_open")
+        dn.later_at, dn.later_count, dn.route_note = timezone.now(), dn.later_count + 1, (reason or dn.rider_reason or "")[:200]
+        dn.arrived_at = dn.arrived_lat = dn.arrived_lng = dn.arrived_distance_m = None
+        dn.rider_result, dn.rider_reason, dn.rider_reported_at = "", "", None   # he reports again on the second visit
+        dn.save(update_fields=["later_at", "later_count", "route_note", "arrived_at", "arrived_lat", "arrived_lng", "arrived_distance_m",
+                               "rider_result", "rider_reason", "rider_reported_at", "updated_at"])
+        AuditService.log("delivery.later", dn, after={"reason": reason, "times": dn.later_count})
+        from .models import RiderRoute
+        from .routing import plan_route, rider_user_id
+
+        rider = rider_user_id(dn.trip)
+        route = RiderRoute.objects.filter(rider_id=rider, date=dn.trip.date).first() if rider else None
+        if route is not None and route.manual:   # the office's own order stands: this one goes to its end
+            route.order = [i for i in route.order if i != str(dn.pk)] + [str(dn.pk)]
+            route.save(update_fields=["order", "updated_at"])
+        plan_route(dn.trip)
+        dn.refresh_from_db()
         return dn
 
     @staticmethod
@@ -1133,9 +1203,82 @@ class TripService:
 
     @staticmethod
     @transaction.atomic
+    def move_to_day(dn, date=None, reason=""):
+        """
+        Deliver this stop on another day (owner, 29 Nov 2026: "or change delivery for tomorrow"): it leaves its trip for
+        the same delivery person's trip that day — one still at the warehouse, else a new one with the same crew. The goods
+        stay issued and the invoice stays as it is; only the trip changes. Tomorrow when no date is given.
+        """
+        from datetime import date as Date, timedelta
+
+        from apps.sales.services import OrderService
+
+        old = dn.trip
+        if old is None or dn.status not in ("pending", "loaded", "dispatched"):
+            raise DomainError(f"{dn.number} is {dn.get_status_display().lower()} — only a stop still to deliver on a trip moves to another day.", code="not_open")
+        if isinstance(date, str) and date:
+            date = Date.fromisoformat(date[:10])
+        date = date or max(old.date, timezone.localdate()) + timedelta(days=1)
+        if date == old.date:
+            raise DomainError(f"{dn.number} is already on {old.number} for that day.", code="same_day")
+        if date < timezone.localdate():
+            raise DomainError("Choose today or a later day.", code="past_day", errors={"date": ["Today or later."]})
+        if get_current_tenant().setting("two_step_dispatch") and old.status not in ("planned", "loading"):
+            raise DomainError("Moving a stop to another day is not supported with van stock (two-step dispatch) once the trip has left.")
+        order = dn.order
+        target = (DeliveryTrip.objects.filter(date=date, warehouse=old.warehouse, status__in=("planned", "loading"), driver=old.driver, delivery_rep=old.delivery_rep)
+                  .exclude(pk=old.pk).order_by("created_at").first())
+        dn.trip, dn.sequence = None, 0
+        if dn.status == "dispatched":
+            dn.status = "loaded"
+        dn.arrived_at = dn.arrived_lat = dn.arrived_lng = dn.arrived_distance_m = None
+        dn.later_at, dn.planned_km, dn.planned_minutes = None, None, None
+        dn.moved_from, dn.moved_at, dn.route_note = old, timezone.now(), (reason or dn.rider_reason or "")[:200]
+        dn.rider_result, dn.rider_reason, dn.rider_reported_at = "", "", None
+        dn.save()
+        order.trip = None
+        order.save(update_fields=["trip"])
+        if order.status == "dispatched":
+            OrderService._set(order, "issued", "moved_to_another_day", {"from": old.number, "date": str(date)})
+        if target is not None:
+            TripService.assign_orders(target, [order], prefer=dn)
+        else:
+            target = TripService.create(warehouse=old.warehouse, date=date, driver=old.driver, vehicle=old.vehicle, rep=old.rep, delivery_rep=old.delivery_rep,
+                                        helper=old.helper, route=old.route, orders=[order], prefer=dn, notes=f"Moved from {old.number}")
+        old.stops_count = old.delivery_notes.count()
+        old.save(update_fields=["stops_count", "updated_at"])
+        TripService.refresh_status(old)
+        from .routing import replan_quietly
+
+        old.refresh_from_db()
+        if old.status in ("planned", "loading", "out_for_delivery"):
+            try:
+                with transaction.atomic():
+                    from .routing import plan_route
+
+                    plan_route(old)
+            except Exception:  # noqa: BLE001 — the move stands, planned or not
+                logging.getLogger(__name__).exception("route for %s", old.pk)
+        replan_quietly(target)
+        AuditService.log("delivery.moved", dn, after={"from": old.number, "to": target.number, "date": str(date), "reason": reason})
+        dn.refresh_from_db()
+        return dn
+
+    @staticmethod
+    @transaction.atomic
     def reorder_stops(trip, ordered_note_ids):
-        for i, nid in enumerate(ordered_note_ids, start=1):
-            trip.delivery_notes.filter(pk=nid).update(sequence=i)
+        """This trip's stops in the given order, in their places in the delivery person's day — a hand-set order from now on."""
+        from .routing import plan_day, trips_of_day
+
+        rider, trips = trips_of_day(trip)
+        day = sorted((n for t in trips for n in t.delivery_notes.exclude(status="cancelled")), key=lambda n: (n.sequence, n.created_at))
+        mine = [str(n.pk) for n in day if n.trip_id == trip.pk]
+        given = [str(i) for i in ordered_note_ids if str(i) in mine]
+        given += [i for i in mine if i not in given]
+        ids, it = [str(n.pk) for n in day], iter(given)
+        ids = [next(it) if i in mine else i for i in ids]
+        plan_day(trips, rider, None, order_ids=ids)
+        trip.refresh_from_db()
         return trip
 
     @staticmethod
@@ -1225,9 +1368,11 @@ class TripService:
             return
         done = [n for n in notes if n.status in ("delivered", "partially_delivered", "failed", "returned")]
         waiting = [n for n in notes if n.status in ("pending", "loaded", "dispatched")]
-        if trip.status in ("planned", "loading") and done and not get_current_tenant().setting("two_step_dispatch"):
+        # ... or with the first shop the delivery person reports Reached at (owner, 29 Nov 2026)
+        reached = [n for n in waiting if n.arrived_at]
+        if trip.status in ("planned", "loading") and (done or reached) and not get_current_tenant().setting("two_step_dispatch"):
             trip.status = "out_for_delivery"
-            trip.started_at = min((n.delivered_at or timezone.now() for n in done))
+            trip.started_at = min((n.delivered_at or n.arrived_at or timezone.now() for n in done + reached))
             trip.loaded_value = sum(((l.qty_loaded * l.unit_cost).quantize(Q4) for n in notes for l in n.lines.all()), Decimal("0"))
             trip.save(update_fields=["status", "started_at", "loaded_value", "updated_at"])
             for n in waiting:
@@ -1238,7 +1383,7 @@ class TripService:
                     n.order.status = "dispatched"
                     n.order.save(update_fields=["status", "updated_at"])
             AuditService.log("status.started", trip, after={"status": "out_for_delivery", "loaded_value": str(trip.loaded_value), "stops": trip.stops_count,
-                                                            "by": "first delivery", "note": done[0].number})
+                                                            "by": "first delivery" if done else "first shop reached", "note": (done or reached)[0].number})
             emit("trip.started", trip=trip)
         if trip.status == "out_for_delivery" and not waiting:
             trip.status = "completed"

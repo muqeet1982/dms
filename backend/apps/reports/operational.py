@@ -1244,16 +1244,21 @@ def rider_performance(date_from=None, date_to=None, rider=None, **_):
     Times and km count only for a trip run from the phone (routing.rode): one confirmed on the web days later would read
     hundreds of hours on the road.
     """
-    from apps.delivery.models import DeliveryTrip
+    from django.db.models import Count
+
+    from apps.delivery.models import DeliveryNote, DeliveryTrip
     from apps.delivery.routing import actuals, rode
 
     qs = _window(DeliveryTrip.objects.exclude(status="cancelled"), "date", date_from, date_to).select_related("delivery_rep", "driver").prefetch_related("delivery_notes__customer")
+    # stops sent to another day have left their trip: counted against the trip they left (owner, 29 Nov 2026)
+    moved = dict(DeliveryNote.objects.filter(moved_from__in=qs).values_list("moved_from").annotate(n=Count("id")))
     if rider:
         qs = qs.filter(delivery_rep_id=rider)
     out = {}
     for t in qs:
-        who = (t.delivery_rep.full_name if t.delivery_rep_id else "") or (t.driver.name if t.driver_id else "") or "(none)"
-        r = out.setdefault((t.date, who), {"date": t.date, "rider": who, "trips": 0, "stops": 0, "delivered": 0, "refused": 0, "shop_closed": 0,
+        # the driver is the delivery person (owner, 29 Nov 2026)
+        who = (t.driver.name if t.driver_id else "") or (t.delivery_rep.full_name if t.delivery_rep_id else "") or "(none)"
+        r = out.setdefault((t.date, who), {"date": t.date, "rider": who, "trips": 0, "stops": 0, "delivered": 0, "refused": 0, "shop_closed": 0, "sent_later": 0, "moved": 0,
                                             "planned_km": 0.0, "actual_km": 0.0, "minutes": 0, "stop_minutes": [], "cash_collected": Z})
         r["trips"] += 1
         notes = [n for n in t.delivery_notes.all() if n.status != "cancelled"]
@@ -1261,6 +1266,8 @@ def rider_performance(date_from=None, date_to=None, rider=None, **_):
         r["delivered"] += sum(1 for n in notes if n.status in ("delivered", "partially_delivered"))
         r["refused"] += sum(1 for n in notes if n.status == "returned")
         r["shop_closed"] += sum(1 for n in notes if n.status == "failed")
+        r["sent_later"] += sum(n.later_count for n in notes)
+        r["moved"] += moved.get(t.pk, 0)
         r["cash_collected"] += sum((n.cash_collected or Z for n in notes), Z)
         r["planned_km"] += float(t.planned_km or 0)
         km = t.actual_km if t.actual_km is not None else actuals(t)["km"]
@@ -1278,13 +1285,14 @@ def rider_performance(date_from=None, date_to=None, rider=None, **_):
         r["avg_minutes_per_stop"] = round(sum(mins) / len(mins)) if mins else ""
         r["cash_collected"] = str(r["cash_collected"])
         rows.append(r)
-    cols = ["date", "rider", "trips", "stops", "delivered", "refused", "shop_closed", "planned_km", "actual_km", "hours", "avg_minutes_per_stop", "cash_collected"]
+    cols = ["date", "rider", "trips", "stops", "delivered", "refused", "shop_closed", "sent_later", "moved", "planned_km", "actual_km", "hours", "avg_minutes_per_stop", "cash_collected"]
     total = lambda k: sum((Decimal(str(r[k])) for r in rows if r[k] != ""), Z)  # noqa: E731
     return {
         "columns": cols, "rows": rows,
-        "column_labels": {"rider": "Delivery Rider", "shop_closed": "Shop Closed", "planned_km": "Planned Km", "actual_km": "Actual Km", "avg_minutes_per_stop": "Minutes Per Stop", "cash_collected": "Cash Collected"},
+        "column_labels": {"rider": "Delivery Person", "shop_closed": "Shop Closed", "sent_later": "Sent Later", "moved": "Moved To Another Day", "planned_km": "Planned Km", "actual_km": "Actual Km", "avg_minutes_per_stop": "Minutes Per Stop", "cash_collected": "Cash Collected"},
         "text_columns": ["rider"],
         "totals": {"trips": int(total("trips")), "stops": int(total("stops")), "delivered": int(total("delivered")), "refused": int(total("refused")), "shop_closed": int(total("shop_closed")),
+                   "sent_later": int(total("sent_later")), "moved": int(total("moved")),
                    "planned_km": _q2(total("planned_km")), "actual_km": _q2(total("actual_km")), "hours": _q2(total("hours")), "cash_collected": str(total("cash_collected"))},
     }
 

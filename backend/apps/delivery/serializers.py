@@ -100,6 +100,7 @@ class DeliveryNoteSerializer(serializers.ModelSerializer):
     customer_gps = serializers.SerializerMethodField()
     gps = serializers.SerializerMethodField()   # where the driver was when the stop was signed for
     trip_number = serializers.CharField(source="trip.number", read_only=True, default="")
+    moved_from_number = serializers.CharField(source="moved_from.number", read_only=True, default="")
     picklist_number = serializers.CharField(source="picklist.number", read_only=True, default="")
     status_label = serializers.CharField(source="get_status_display", read_only=True)
     invoice_number = serializers.CharField(source="invoice.number", read_only=True, default="")
@@ -135,7 +136,7 @@ class DeliveryNoteSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = DeliveryNote
-        fields = ["credit_note", "can_undo_return", "can_cancel", "id", "number", "trip", "trip_number", "order", "picklist", "picklist_number", "status_label", "remarks", "order_number", "order_total", "customer", "customer_name", "customer_phone", "customer_address", "customer_gps", "warehouse", "sequence", "status", "delivered_at", "delivered_by_name", "receiver_name", "signature_url", "photo_url", "gps_lat", "gps_lng", "gps_accuracy_m", "gps", "arrived_at", "arrived_distance_m", "minutes_at_stop", "planned_km", "planned_minutes", "actual_km", "failure_reason", "cash_collected", "collected_by", "stock_out_done", "invoice_id", "invoice_number", "invoice_status", "invoice_total", "notes", "lines", "created_at"]
+        fields = ["credit_note", "can_undo_return", "can_cancel", "id", "number", "trip", "trip_number", "order", "picklist", "picklist_number", "status_label", "remarks", "order_number", "order_total", "customer", "customer_name", "customer_phone", "customer_address", "customer_gps", "warehouse", "sequence", "status", "delivered_at", "delivered_by_name", "receiver_name", "signature_url", "photo_url", "gps_lat", "gps_lng", "gps_accuracy_m", "gps", "arrived_at", "arrived_distance_m", "minutes_at_stop", "planned_km", "planned_minutes", "actual_km", "rider_result", "rider_reason", "rider_reported_at", "later_at", "later_count", "route_note", "moved_from", "moved_from_number", "moved_at", "failure_reason", "cash_collected", "collected_by", "stock_out_done", "invoice_id", "invoice_number", "invoice_status", "invoice_total", "notes", "lines", "created_at"]
         read_only_fields = fields
 
     def get_gps(self, obj):

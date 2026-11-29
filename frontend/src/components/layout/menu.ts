@@ -23,7 +23,7 @@ export const TENANT_MENU: MenuSection[] = [
   {
     title: "DELIVERY", items: [
       { label: "Dispatch", icon: "ti-truck-delivery", children: [
-        { label: "Load forms", to: "/app/delivery/pick-lists", page: "load_forms" }, { label: "Dispatches (trips)", to: "/app/delivery/trips", page: "trips" }, { label: "Delivery notes", to: "/app/delivery/notes", page: "delivery_notes" },
+        { label: "Load forms", to: "/app/delivery/pick-lists", page: "load_forms" }, { label: "Dispatches (trips)", to: "/app/delivery/trips", page: "trips" }, { label: "Delivery route", to: "/app/delivery/route", page: "trips" }, { label: "Delivery notes", to: "/app/delivery/notes", page: "delivery_notes" },
         { label: "Vehicles", to: "/app/delivery/vehicles", page: "vehicles" }, { label: "Drivers", to: "/app/delivery/drivers", page: "drivers" },
       ] },
     ],

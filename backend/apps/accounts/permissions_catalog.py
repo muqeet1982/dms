@@ -36,7 +36,7 @@ CATALOG = {
         ("view_invoice", "View invoices"), ("add_credit_note", "Add credit notes / sales returns"),
     ]),
     "delivery": ("Delivery", [
-        ("create_delivery", "Create pick lists & trips"), ("assign_driver", "Assign driver/vehicle"), ("start_trip", "Start trips (dispatch)"), ("close_trip", "Close trips (returns back, cash counted)"),
+        ("create_delivery", "Create pick lists & trips"), ("assign_driver", "Assign driver/vehicle"), ("start_trip", "Start trips (dispatch)"), ("close_trip", "Close trips (returns back, cash counted)"), ("report_arrival", "Report Reached at a shop"),
         ("complete_delivery", "Complete deliveries / mark delivered"), ("record_delivery_return", "Record delivery returns"),
         ("view_all_trips", "View all trips"), ("manage_vehicles", "Manage vehicles"), ("manage_drivers", "Manage drivers"),
     ]),
@@ -147,7 +147,8 @@ DEFAULT_ROLES = {
     # delivers the orders on their own trips from the phone app: proof of delivery, refusals and returns at the stop, the
     # trip started and closed, their own GPS for time and distance (owner, 27 Nov 2026: "create a role delivery person but
     # better wording ... with best permission"). Nothing else: no customer list, no invoices, no orders to change.
-    "Delivery Rider": {"type": "internal", "perms": ["delivery.view_trip", "delivery.start_trip", "delivery.view_delivery_note", "delivery.complete_delivery", "delivery.record_delivery_return", "tracking.view_own"]},
+    # the delivery person follows the route and reports Reached; the office records what happened after his call (owner, 29 Nov 2026)
+    "Delivery Rider": {"type": "internal", "perms": ["delivery.view_trip", "delivery.start_trip", "delivery.view_delivery_note", "delivery.report_arrival", "tracking.view_own"]},
     "Auditor": {"type": "internal", "perms": [p for p in all_codenames(include_external=False) if p.split(".")[1].startswith("view_")]},
     "Manufacturer Rep": {"type": "external", "perms": ["external.submit_order", "external.cancel_own_order", "external.view_own_orders", "external.view_assigned_customers", "external.add_customer_request", "external.view_customer_outstanding", "external.view_prices", "external.view_stock_bands", "external.view_stock_exact", "external.view_delivery_status", "external.record_collection", "external.view_own_collections", "external.view_targets", "tracking.view_own", "visits.record", "visits.view_own"]},
 }

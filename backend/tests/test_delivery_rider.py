@@ -10,8 +10,7 @@ from apps.core.tenancy import tenant_context
 
 pytestmark = pytest.mark.django_db
 
-RIDER = ["delivery.view_trip", "delivery.start_trip", "delivery.view_delivery_note", "delivery.complete_delivery",
-         "delivery.record_delivery_return", "tracking.view_own"]
+RIDER = ["delivery.view_trip", "delivery.start_trip", "delivery.view_delivery_note", "delivery.report_arrival", "tracking.view_own"]
 
 
 def _login(tenant, email):
@@ -60,7 +59,8 @@ def test_a_rider_opens_the_delivery_app_and_sees_only_their_own_trips(tenant):
     c = _login(tenant, "rider@alpha.pk")
 
     pages = c.get("/api/v1/me").data["pages"]
-    assert pages["delivery_notes"]["extras"]["complete"] and not pages["sales_orders"]["edit"], "the app's delivery mode"
+    # he reports Reached; the office records the delivery (owner, 29 Nov 2026)
+    assert pages["delivery_notes"]["extras"]["arrive"] and not pages["delivery_notes"]["extras"]["complete"] and not pages["sales_orders"]["edit"], "the app's delivery mode"
     assert not pages.get("customers", {}).get("view") and not pages.get("invoices", {}).get("view")
 
     seen = {t["number"] for t in c.get("/api/v1/trips", {"page_size": 50}).data["results"]}

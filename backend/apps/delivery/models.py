@@ -165,6 +165,20 @@ class DeliveryNote(DocumentModel):
     planned_minutes = models.PositiveIntegerField(null=True, blank=True)
     actual_km = models.DecimalField(max_digits=9, decimal_places=2, null=True, blank=True)
     failure_reason = models.CharField(max_length=200, blank=True)
+    # what the delivery person reported from the shop (owner, 29 Nov 2026: "reached, report delivery or problem ... and start
+    # next"): only a report — the office confirms the delivery itself, so stock and invoices never move on a phone tap
+    RIDER_RESULTS = [("delivered", "Delivered"), ("problem", "Problem")]
+    rider_result = models.CharField(max_length=10, choices=RIDER_RESULTS, blank=True)
+    rider_reason = models.CharField(max_length=200, blank=True, help_text="The problem, in the delivery person's words")
+    rider_reported_at = models.DateTimeField(null=True, blank=True)
+    # the office sent this stop to the end of the delivery person's day — the shop was closed, come back to it (owner,
+    # 29 Nov 2026: "if 3rd not available ... skip and do 4th and come back to 3rd")
+    later_at = models.DateTimeField(null=True, blank=True)
+    later_count = models.PositiveSmallIntegerField(default=0)
+    # moved to another day's trip ("or change delivery for tomorrow"): the trip it left, when, and why
+    moved_from = models.ForeignKey("delivery.DeliveryTrip", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    moved_at = models.DateTimeField(null=True, blank=True)
+    route_note = models.CharField(max_length=200, blank=True, help_text="Why the stop was sent later or moved to another day")
     remarks = models.CharField(max_length=300, blank=True, help_text="What the customer or the driver said on delivery")
     cash_collected = models.DecimalField(**MONEY)
     collected_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
@@ -181,6 +195,30 @@ class DeliveryNote(DocumentModel):
     def awaiting_trip(cls):
         """Goods the warehouse has issued and no vehicle has yet: the only thing a trip can take."""
         return cls.objects.filter(stock_out_done=True, trip__isnull=True, status__in=("pending", "loaded"))
+
+
+class RiderRoute(TenantModel):
+    """
+    One delivery person's day: every stop on all his trips that day, in the order to drive them (owner, 29 Nov 2026:
+    "when assign 4 trip to a rider, it do auto calculation which stop 1st then 2nd and then 3rd or 4th ... option to change
+    it from web as well"). The stops' `sequence` is their place in this day; `order` keeps the same list so a hand-set
+    order survives a stop being added — the new one is fitted in where it adds the least driving.
+    """
+    rider = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    date = models.DateField(db_index=True)
+    manual = models.BooleanField(default=False, help_text="The office set the order by hand; nothing re-sorts it until Best route")
+    order = models.JSONField(default=list, blank=True)
+    source = models.CharField(max_length=10, blank=True, help_text="google = road route; straight = estimated from straight lines")
+    polyline = models.TextField(blank=True)
+    planned_km = models.DecimalField(max_digits=9, decimal_places=2, null=True, blank=True)
+    planned_minutes = models.PositiveIntegerField(null=True, blank=True)
+    planned_at = models.DateTimeField(null=True, blank=True)
+    start_lat = models.DecimalField(max_digits=10, decimal_places=7, null=True, blank=True)
+    start_lng = models.DecimalField(max_digits=10, decimal_places=7, null=True, blank=True)
+
+    class Meta:
+        unique_together = [("tenant", "rider", "date")]
+        ordering = ["-date"]
 
 
 class DeliveryNoteLine(TenantModel):

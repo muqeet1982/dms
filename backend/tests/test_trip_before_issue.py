@@ -100,13 +100,14 @@ def test_an_order_line_never_leaves_the_warehouse_twice(api, tenant, world):
 
 def test_a_trip_needs_its_delivery_person(api, tenant, world):
     wh, v, cust, driver, vehicle, o = world
-    r = api.post("/api/v1/trips", {"warehouse": str(wh.id), "driver": str(driver.id), "order_ids": [o["id"]]}, format="json")
+    # the driver is the delivery person (owner, 29 Nov 2026): a trip naming neither is refused, the driver alone is enough
+    r = api.post("/api/v1/trips", {"warehouse": str(wh.id), "order_ids": [o["id"]]}, format="json")
     assert r.status_code in (400, 422) and "delivery person" in str(r.content).lower()
     pl = api.post(f"/api/v1/sales-orders/{o['id']}/load-form", {"send": True}, format="json").data
     api.post(f"/api/v1/pick-lists/{pl['id']}/issue", {"issues": [{"line_id": l["id"], "qty_issued": l["qty_to_pick"]} for l in pl["lines"]]}, format="json")
-    d = api.post(f"/api/v1/pick-lists/{pl['id']}/create-dispatch", {"driver": str(driver.id)}, format="json")
+    d = api.post(f"/api/v1/pick-lists/{pl['id']}/create-dispatch", {}, format="json")
     assert d.status_code in (400, 422) and "delivery person" in str(d.content).lower()
-    ok = api.post(f"/api/v1/pick-lists/{pl['id']}/create-dispatch", {"driver": str(driver.id), "delivery_rep": str(tenant.owner.id)}, format="json")
+    ok = api.post(f"/api/v1/pick-lists/{pl['id']}/create-dispatch", {"driver": str(driver.id)}, format="json")
     assert ok.status_code == 201, ok.content
 
 
