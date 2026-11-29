@@ -129,7 +129,8 @@ def test_reached_delivered_problem_and_the_next_stop(api, tenant, world):
     r = phone.post(f"/api/v1/delivery-notes/{b['id']}/report", {"result": "problem", "reason": "Shop closed", "gps": {"lat": B[0], "lng": B[1]}}, format="json")
     assert r.status_code == 200 and r.data["arrived_at"], "a report without Reached first reaches the shop too"
     with tenant_context(tenant):
-        assert Notification.objects.filter(type="delivery.problem", title__contains="Shop B").exists()
+        n = Notification.objects.filter(type="delivery.problem", title__contains="Shop B").first()
+        assert n is not None and n.data["order_id"] == str(b["order"]) and n.data["delivery_note_id"] == b["id"], "the office app opens the order"
     day = _day(api, world)
     assert [s["state"] for s in day["stops"]] == ["said_delivered", "problem", "next"]
     assert day["counts"]["said_delivered"] == 1 and day["counts"]["problem"] == 1

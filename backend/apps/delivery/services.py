@@ -679,11 +679,11 @@ class DeliveryService:
         if result == "problem":
             notify_permission("delivery.complete_delivery", "delivery.problem", f"Problem at {dn.customer.name}: {dn.rider_reason}",
                               f"{who} reported a problem on {dn.number} ({dn.order.number}). Open the day's route: come back later, another day, or not delivered.",
-                              {"delivery_note_id": str(dn.pk), "trip_id": str(dn.trip_id)})
+                              {"delivery_note_id": str(dn.pk), "trip_id": str(dn.trip_id), "order_id": str(dn.order_id)})
         else:
             notify_permission("delivery.complete_delivery", "delivery.reported", f"Delivered at {dn.customer.name}",
                               f"{who} reported {dn.number} ({dn.order.number}) delivered. Confirm it on the day's route.",
-                              {"delivery_note_id": str(dn.pk), "trip_id": str(dn.trip_id)})
+                              {"delivery_note_id": str(dn.pk), "trip_id": str(dn.trip_id), "order_id": str(dn.order_id)})
         return dn
 
     @staticmethod
