@@ -390,7 +390,27 @@ class TripViewSet(DocumentViewSet):
         if "driver" in v and v.get("driver") is None and not (v.get("delivery_rep") or trip.delivery_rep_id):
             raise DomainError("Choose the delivery person for this trip — it is required.", code="delivery_person_required", errors={"driver": ["Required."]})
         serializer.validated_data.pop("order_ids", None)
+        if "warehouse" in v and v["warehouse"] is not None and v["warehouse"].pk != trip.warehouse_id and trip.delivery_notes.exists():
+            raise DomainError("Take the orders off first: they belong to this warehouse.", errors={"warehouse": ["The orders on this trip belong to its warehouse."]})
+        from .routing import day_trips, plan_day, plan_route, rider_user_id
+
+        before = (rider_user_id(trip), trip.date)
         super().perform_update(serializer)
+        trip = serializer.instance
+        if (rider_user_id(trip), trip.date) != before:
+            # another delivery person or another day: both days' routes are planned again (owner, 29 Nov 2026)
+            from django.db import transaction
+
+            try:
+                with transaction.atomic():
+                    plan_route(trip)
+                    left = day_trips(*before) if before[0] else []
+                    if left:
+                        plan_day(left, before[0])
+            except Exception:  # noqa: BLE001 — the edit stands, planned or not
+                import logging
+
+                logging.getLogger(__name__).exception("route after editing %s", trip.pk)
 
     @action(detail=True, methods=["post"], url_path="assign-orders")
     def assign_orders(self, request, pk=None):

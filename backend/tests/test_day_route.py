@@ -232,3 +232,38 @@ def test_the_report_counts_stops_sent_later_and_moved(api, tenant, world):
     row = rep["rows"][0]
     assert row["rider"] == "Shahbaz" and row["sent_later"] == 1 and row["moved"] == 1 and row["stops"] == 2
     assert rep["column_labels"]["rider"] == "Delivery Person"
+
+
+def test_changing_the_delivery_person_moves_the_stops_to_his_route(api, tenant, world):
+    """Owner, 29 Nov 2026: "Change Crew button = yes give edit option"."""
+    from apps.delivery.models import Driver
+
+    t = _trip(api, world, ["A", "B"])
+    with tenant_context(tenant, tenant.owner):
+        other = Driver.objects.create(name="Azhar", user=tenant.owner)
+    r = api.patch(f"/api/v1/trips/{t['id']}", {"driver": str(other.pk), "rep": None, "notes": "Shahbaz off today", "version": t["version"]}, format="json")
+    assert r.status_code == 200, r.content
+    assert str(r.data["delivery_rep"]) == str(tenant.owner.id) and r.data["notes"] == "Shahbaz off today"
+    office = api.get("/api/v1/trips/day-route", {"rider": str(tenant.owner.id)}).data
+    assert _names(office) == ["Shop A", "Shop B"] and office["rider_name"] == "Azhar"
+    assert api.get("/api/v1/trips/day-route", {"rider": str(world["rider"].pk)}).status_code == 404, "nothing left on Shahbaz's day"
+
+    # another day: the stops go with the trip
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    nxt = str(timezone.localdate() + timedelta(days=1))
+    r = api.patch(f"/api/v1/trips/{t['id']}", {"date": nxt}, format="json")
+    assert r.status_code == 200 and r.data["date"] == nxt
+    assert _names(api.get("/api/v1/trips/day-route", {"rider": str(tenant.owner.id), "date": nxt}).data) == ["Shop A", "Shop B"]
+
+
+def test_a_trip_with_orders_keeps_its_warehouse(api, tenant, world):
+    from apps.inventory.models import Warehouse
+
+    t = _trip(api, world, ["A"])
+    with tenant_context(tenant, tenant.owner):
+        other = Warehouse.objects.create(code="W2", name="Second")
+    r = api.patch(f"/api/v1/trips/{t['id']}", {"warehouse": str(other.pk)}, format="json")
+    assert r.status_code in (400, 422) and "warehouse" in r.data["errors"]

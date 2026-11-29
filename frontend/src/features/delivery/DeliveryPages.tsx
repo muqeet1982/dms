@@ -108,7 +108,9 @@ export function TripDetailPage() {
   const { can } = usePerms();
   const q = useDoc("/api/v1/trips", id);
   const { run, busy } = useAction("/api/v1/trips", id, [["trip-stats"], ["list", "/api/v1/delivery-notes"], ["list", "/api/v1/sales-orders"]]);
-  const [dlg, setDlg] = useState<null | "start" | "close" | "cancel" | "add">(null);
+  const [dlg, setDlg] = useState<null | "start" | "close" | "cancel" | "add" | "edit">(null);
+  // the trip's crew and details, changed before it leaves (owner, 29 Nov 2026: "Change Crew button = yes give edit option")
+  const [edit, setEdit] = useState<any>(null);
   const [closeForm, setCloseForm] = useState({ odometer_end: "", fuel_amount: "", expense_amount: "", override: false });
   const [odo, setOdo] = useState("");
   const [addSel, setAddSel] = useState<string[]>([]);
@@ -129,6 +131,7 @@ export function TripDetailPage() {
           {planned && pageRights("trips").extras.start && <button className="btn btn-success" disabled={!!busy} onClick={() => setDlg("start")}><i className="ti ti-player-play me-1" />Start trip (dispatch)</button>}
           {["out_for_delivery", "completed"].includes(t.status) && pageRights("trips").extras.close && <button className="btn btn-primary" disabled={!!busy} onClick={() => setDlg("close")}><i className="ti ti-lock me-1" />Close trip</button>}
           {!["closed", "cancelled"].includes(t.status) && (pageRights("trips").extras.start || pageRights("trips").edit) && <button className="btn btn-outline-primary" disabled={!!busy} onClick={() => run("plan-route", {}, { success: "Route planned" })}><i className="ti ti-route me-1" />{labelCase("plan route")}</button>}
+          {planned && (pageRights("trips").edit || pageRights("trips").extras.assign_driver) && <button className="btn btn-outline-primary" onClick={() => { setEdit({ driver: t.driver, vehicle: t.vehicle, rep: t.rep, date: t.date, notes: t.notes || "" }); setDlg("edit"); }}><i className="ti ti-edit me-1" />{labelCase("edit")}</button>}
           {(t.delivery_rep || t.driver) && <Link className="btn btn-outline-primary" to={`/app/delivery/route?date=${t.date}${t.delivery_rep ? `&rider=${t.delivery_rep}` : ""}`}><i className="ti ti-map-2 me-1" />{labelCase("delivery route")}</Link>}
           {planned && pageRights("trips").edit && <button className="btn btn-outline-danger" onClick={() => setDlg("cancel")}>Cancel</button>}
           <button className="btn btn-outline-secondary" onClick={() => printPdf(`/api/v1/trips/${t.id}/dispatch-sheet`)}><i className="ti ti-printer me-1" />Print sheet</button>
@@ -165,6 +168,22 @@ export function TripDetailPage() {
       <ConfirmDialog open={!!removing} title={`Take ${removing?.order_number} off this trip?`} danger confirmText="Remove from trip" loading={!!busy}
         message={`${removing?.customer_name || ""} · ${removing?.number || ""} goes back to waiting for a trip. Its stock stays issued and its invoice stays as it is.`}
         onClose={() => setRemoving(null)} onConfirm={async () => { await run("remove-order", { order_id: removing.order }, { success: `${removing.order_number} taken off the trip` }); setRemoving(null); }} />
+      <Modal open={dlg === "edit" && !!edit} title={`${labelCase("edit")} ${t.number}`} onClose={() => setDlg(null)}
+        footer={<><button className="btn btn-light" onClick={() => setDlg(null)}>Cancel</button>
+          <button className="btn btn-primary" disabled={!!busy || !edit?.driver} onClick={async () => {
+            const crew = pageRights("trips").extras.assign_driver;
+            const body: any = { version: t.version, rep: edit.rep || null, date: edit.date, notes: edit.notes, ...(crew ? { driver: edit.driver, vehicle: edit.vehicle || null } : {}) };
+            try { await api.patch(`/api/v1/trips/${t.id}`, body); toast.success("Trip saved"); setDlg(null); qc.invalidateQueries({ queryKey: ["doc", "/api/v1/trips", id] }); qc.invalidateQueries({ queryKey: ["day-route"] }); }
+            catch (e: any) { toast.error(e.message); }
+          }}>Save</button></>}>
+        {edit && <div className="row">
+          <Field label="Delivery person *" col="col-md-6"><EntitySelect endpoint="/api/v1/drivers" query={{ is_active: true }} value={edit.driver} disabled={!pageRights("trips").extras.assign_driver} onChange={(v, raw) => setEdit({ ...edit, driver: v, vehicle: raw?.default_vehicle || edit.vehicle })} mapOption={(d) => ({ id: d.id, label: d.name, sub: d.default_vehicle_reg, raw: d })} /></Field>
+          <Field label="Vehicle" col="col-md-6"><EntitySelect endpoint="/api/v1/vehicles" query={{ is_active: true }} value={edit.vehicle} disabled={!pageRights("trips").extras.assign_driver} onChange={(v) => setEdit({ ...edit, vehicle: v })} mapOption={(v) => ({ id: v.id, label: v.reg_no, sub: v.make_model })} /></Field>
+          <Field label="Sales person" col="col-md-6"><EntitySelect endpoint="/api/v1/supplier-reps" query={{ is_active: true }} value={edit.rep} onChange={(v) => setEdit({ ...edit, rep: v })} mapOption={(r) => ({ id: r.id, label: r.name })} placeholder="optional" /></Field>
+          <Field label="Date" col="col-md-6"><DateInput className="form-control" value={edit.date} onChange={(e) => setEdit({ ...edit, date: e.target.value })} /></Field>
+          <Field label="Notes" col="col-12"><input className="form-control" value={edit.notes} onChange={(e) => setEdit({ ...edit, notes: e.target.value })} /></Field>
+        </div>}
+      </Modal>
       <ConfirmDialog open={dlg === "cancel"} title="Cancel trip" withReason danger confirmText="Cancel trip" onClose={() => setDlg(null)} onConfirm={async (r) => { await run("cancel", { reason: r }); setDlg(null); }} />
       <Modal open={dlg === "add"} title="Add issued orders" onClose={() => setDlg(null)} footer={<><button className="btn btn-light" onClick={() => setDlg(null)}>Cancel</button><button className="btn btn-primary" disabled={!addSel.length} onClick={async () => { await run("assign-orders", { order_ids: addSel }, { success: "Orders added" }); setAddSel([]); setDlg(null); }}>Add {addSel.length}</button></>}>
         <table className="table table-sm fs-12"><thead className="table-light"><tr><th /><th>Order</th><th>Customer</th><th>Deliver by</th><th className="num">Total</th></tr></thead><tbody>{(candidates.data?.results || []).filter((o: any) => !o.trip).map((o: any) => <tr key={o.id}><td><input type="checkbox" className="form-check-input" checked={addSel.includes(o.id)} onChange={(e) => setAddSel(e.target.checked ? [...addSel, o.id] : addSel.filter((x) => x !== o.id))} /></td><td>{o.number}</td><td>{o.customer_name}</td><td>{date(o.requested_delivery_date)}</td><td className="num">{money(o.total)}</td></tr>)}</tbody></table>
