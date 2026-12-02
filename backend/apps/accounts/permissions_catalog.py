@@ -152,3 +152,15 @@ DEFAULT_ROLES = {
     "Auditor": {"type": "internal", "perms": [p for p in all_codenames(include_external=False) if p.split(".")[1].startswith("view_")]},
     "Manufacturer Rep": {"type": "external", "perms": ["external.submit_order", "external.cancel_own_order", "external.view_own_orders", "external.view_assigned_customers", "external.add_customer_request", "external.view_customer_outstanding", "external.view_prices", "external.view_stock_bands", "external.view_stock_exact", "external.view_delivery_status", "external.record_collection", "external.view_own_collections", "external.view_targets", "tracking.view_own", "visits.record", "visits.view_own"]},
 }
+
+# the role templates name the page switches the old whole-page codes used to bring (2 Dec 2026, see page_permissions.WAS_COARSE)
+def _spell_out_old_codes():
+    from .page_permissions import WAS_COARSE
+
+    for role in DEFAULT_ROLES.values():
+        for code, grants in WAS_COARSE.items():
+            if code in role["perms"]:
+                role["perms"] = list(role["perms"]) + [g for g in grants if g not in role["perms"]]
+
+
+_spell_out_old_codes()

@@ -82,6 +82,24 @@ class AccountViewSet(TenantModelViewSet):
         return Response(general_ledger(account=pk, date_from=request.query_params.get("date_from"), date_to=request.query_params.get("date_to")))
 
 
+def _own_partner(account):
+    """
+    ("supplier" | "customer", id) when this account is one supplier's (or one customer's) own account — a manual voucher
+    on it is that partner's, and their ledger must show it. TDN's advances to Keune (BRV-00004/-00005, CPV-00059, 26-27 Nov
+    2026) hit "Trade Payables Keune Pakistan" with no supplier named, so Keune's ledger read Rs 6.07M too high.
+    """
+    from apps.partners.models import Customer, Supplier
+
+    pk = getattr(account, "pk", account)
+    if not pk:
+        return None
+    for kind, model in (("supplier", Supplier), ("customer", Customer)):
+        ids = list(model.objects.filter(account_id=pk).values_list("id", flat=True)[:2])
+        if len(ids) == 1:
+            return kind, str(ids[0])
+    return None
+
+
 class JournalEntryViewSet(DocumentViewSet):
     serializer_class = JournalEntrySerializer
     perm_map = page_perms("journals", {
@@ -153,6 +171,10 @@ class JournalEntryViewSet(DocumentViewSet):
                 leaf.status = "issued"
                 leaf.save(update_fields=["status"])
                 l = {**l, "cheque_leaf": leaf}
+            if not l.get("partner_type") and not l.get("partner_id"):
+                who = _own_partner(l.get("account"))
+                if who is not None:
+                    l = {**l, "partner_type": who[0], "partner_id": who[1]}
             JournalLine.objects.create(entry=entry, sequence=i, **{k: v for k, v in l.items() if k != "sequence"})
             d += l.get("debit", 0) or 0
             c += l.get("credit", 0) or 0

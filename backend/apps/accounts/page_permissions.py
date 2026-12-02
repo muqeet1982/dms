@@ -69,7 +69,6 @@ PAGES = [
                  ("override_price", "Override prices", "sales.override_price"),
                  ("override_discount", "Override discounts", "sales.override_discount"),
                  ("approve_credit_hold", "Approve credit holds", "sales.approve_credit_hold")),
-         legacy={"delete": ["sales.cancel_sales_order"]},
          note="Delete cancels the order; a confirmed order is cancelled, never removed."),
     page("sales_inbox", "Orders inbox", "Sales", "/app/sales/inbox", "sales", "order_inbox",
          endpoint="/api/v1/sales-orders/inbox", actions=("view",), enforced=True,
@@ -152,7 +151,6 @@ PAGES = [
          endpoint="/api/v1/schemes", legacy=("catalog.manage_price_list",), enforced=True),
     page("labels", "Labels", "Catalogue", "/app/catalog/labels", "catalog", "label",
          endpoint="/api/v1/labels/print", actions=("view",), enforced=True, skip_probe=("view",),
-         legacy=("catalog.print_barcode",),
          note="Printing labels uses the Products page's “Print barcodes & labels” switch."),
 
     # ── Inventory ──────────────────────────────────────────────────────────────────────────────────────────
@@ -171,8 +169,7 @@ PAGES = [
     page("transfers", "Stock transfers", "Inventory", "/app/inventory/transfers", "inventory", "transfer",
          endpoint="/api/v1/inventory/transfers", enforced=True,
          extras=(("approve", "Approve transfers", "inventory.approve_transfer"),
-                 ("dispatch", "Dispatch & receive", "inventory.transfer_stock")),
-         legacy=("inventory.transfer_stock",)),
+                 ("dispatch", "Dispatch & receive", "inventory.transfer_stock"))),
     page("adjustments", "Adjustments & wastage", "Inventory", "/app/inventory/adjustments", "inventory", "adjustment",
          endpoint="/api/v1/inventory/adjustments", enforced=True,
          extras=(("approve", "Approve adjustments", "inventory.approve_adjustment"),
@@ -193,8 +190,7 @@ PAGES = [
          endpoint="/api/v1/goods-receipts", legacy=("purchasing.receive_goods",), enforced=True),
     page("bills", "Purchase bills", "Purchasing", "/app/purchasing/bills", "purchasing", "bill",
          endpoint="/api/v1/purchase-bills", enforced=True,
-         extras=(("post", "Post bills", "purchasing.post_purchase_bill"),),
-         legacy=("purchasing.post_purchase_bill",)),
+         extras=(("post", "Post bills", "purchasing.post_purchase_bill"),)),
     page("purchase_returns", "Purchase returns", "Purchasing", "/app/purchasing/returns", "purchasing", "purchase_return",
          endpoint="/api/v1/purchase-returns", legacy={"add": ["purchasing.add_purchase_return"]}, enforced=True),
 
@@ -215,8 +211,7 @@ PAGES = [
          extras=(("arrive", "Report Reached at a shop (the delivery person's phone)", "delivery.report_arrival"),
                  ("complete", "Confirm deliveries", "delivery.complete_delivery"),
                  ("returns", "Record returns", "delivery.record_delivery_return"),
-                 ("cancel", "Cancel a delivery note not yet on a trip (its stock goes back to the warehouse)", "delivery.cancel_delivery_note")),
-         legacy=("delivery.complete_delivery",)),
+                 ("cancel", "Cancel a delivery note not yet on a trip (its stock goes back to the warehouse)", "delivery.cancel_delivery_note"))),
     page("vehicles", "Vehicles", "Dispatch", "/app/delivery/vehicles", "delivery", "vehicle",
          endpoint="/api/v1/vehicles", legacy=("delivery.manage_vehicles",), enforced=True),
     page("drivers", "Drivers", "Dispatch", "/app/delivery/drivers", "delivery", "driver",
@@ -243,8 +238,7 @@ PAGES = [
          note="The books of blank cheques the business writes from. A cheque received from a customer is their paper and lives on the payment, not here."),
     page("expenses", "Expenses", "Accounting", "/app/accounting/expenses", "accounting", "expense",
          endpoint="/api/v1/accounting/expenses", enforced=True,
-         extras=(("approve", "Approve expenses", "cash.approve_expense"),),
-         legacy=("cash.make_payment",)),
+         extras=(("approve", "Approve expenses", "cash.approve_expense"),)),
     page("bank_cash", "Bank & cash", "Accounting", "/app/accounting/bank", "accounting", "bank_account",
          endpoint="/api/v1/accounting/bank-accounts", legacy=("cash.view_cash",), enforced=True,
          extras=(("petty_cash", "Manage petty cash", "cash.manage_petty_cash"),)),
@@ -366,6 +360,21 @@ def all_page_codenames():
             if c not in out:
                 out.append(c)
     return out
+
+
+# Codes that were a page switch AND a whole-page code at once until 2 Dec 2026 ("Post bills" would not stay ticked: the
+# editor and narrow() took it for a half-unticked whole-page code and dropped it). Each is now only its switch; roles
+# that leaned on the old meaning were given the page switches outright (accounts migration 0015) and the role
+# templates name them (permissions_catalog). A switch's code must never appear in `legacy` again —
+# tests/test_switch_codes.py checks.
+WAS_COARSE = {
+    "purchasing.post_purchase_bill": ["purchasing.view_bill", "purchasing.add_bill", "purchasing.change_bill", "purchasing.delete_bill"],
+    "inventory.transfer_stock": ["inventory.view_transfer", "inventory.add_transfer", "inventory.change_transfer", "inventory.delete_transfer"],
+    "cash.make_payment": ["accounting.view_expense", "accounting.add_expense", "accounting.change_expense", "accounting.delete_expense"],
+    "sales.cancel_sales_order": ["sales.delete_sales_order"],
+    "delivery.complete_delivery": ["delivery.view_delivery_note"],
+    "catalog.print_barcode": ["catalog.view_label"],
+}
 
 
 def implied_by_legacy():
