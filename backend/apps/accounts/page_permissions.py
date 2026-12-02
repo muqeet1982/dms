@@ -105,7 +105,7 @@ PAGES = [
          endpoint="/api/v1/customers/map", actions=("view", "edit"), enforced=True, skip_probe=("edit",),
          legacy=("customers.manage_customer",),
          note="The customer map: `view` opens it, `edit` drops or moves a store's pin."),
-    page("territories", "Territories & routes", "Customers", "/app/customers/territories", "customers", "territory",
+    page("territories", "Areas & routes", "Customers", "/app/customers/territories", "customers", "territory",
          endpoint="/api/v1/territories", enforced=True, legacy=("customers.manage_territories",)),
     page("visits", "Shop visits", "Customers", "/app/tracking/visits", "visits", "own",
          endpoint="/api/v1/visits", actions=("view",), enforced=False,

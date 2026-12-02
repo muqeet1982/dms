@@ -123,8 +123,9 @@ export function customerFields(can: (p: string) => boolean): FieldDef[] {
     { ...sec("The shop", "ti-building-store"), name: "landline", label: "Landline", col: "col-md-2", mask: "phone", prefix: "🇵🇰" },
     { ...sec("The shop", "ti-building-store"), name: "email", label: "Email", type: "email", col: "col-md-2", autoComplete: "email" },
 
-    { ...sec("The shop", "ti-building-store"), name: "address", label: "Shop address", col: "col-md-6" },
-    { ...sec("The shop", "ti-building-store"), name: "city", label: "City", type: "custom", col: "col-md-3", render: (v, set) => <CitySelect value={v || ""} onChange={set} /> },
+    { ...sec("The shop", "ti-building-store"), name: "address", label: "Shop address", col: "col-md-5" },
+    { ...sec("The shop", "ti-building-store"), name: "territory", label: "Area", type: "entity", col: "col-md-2", endpoint: "/api/v1/territories", mapOption: (t: any) => ({ id: t.id, label: t.name }) },
+    { ...sec("The shop", "ti-building-store"), name: "city", label: "City", type: "custom", col: "col-md-2", render: (v, set) => <CitySelect value={v || ""} onChange={set} /> },
     { ...sec("The shop", "ti-building-store"), name: "province", label: "Province", type: "select", col: "col-md-3", default: "Punjab", options: ["Punjab", "Sindh", "Khyber Pakhtunkhwa", "Balochistan", "Gilgit-Baltistan", "Azad Jammu & Kashmir", "Islamabad Capital Territory"].map((p) => ({ value: p, label: p })) },
     // the textarea stretches to the row's height so its bottom line meets the Min Shelf Life field beside it
     { ...sec("The shop", "ti-building-store"), name: "notes", label: "Notes", type: "custom", col: "col-md-10 d-flex flex-column",
@@ -281,12 +282,12 @@ export function LedgerTable({ data }: { data: any }) {
 }
 
 export function TerritoriesPage() {
-  return <CrudPage page="territories" title="Territories" crumbs={[{ label: "Customers", to: "/app/customers" }, { label: "Territories" }]} endpoint="/api/v1/territories" columns={[{ key: "name", header: "Name" }, { key: "parent_name", header: "Parent" }, { key: "customers_count", header: "Customers", num: true }]} fields={[{ name: "name", label: "Name", required: true }, { name: "parent", label: "Parent territory", type: "entity", endpoint: "/api/v1/territories", mapOption: (t) => ({ id: t.id, label: t.name }) }]} />;
+  return <CrudPage page="territories" title="Areas" crumbs={[{ label: "Customers", to: "/app/customers" }, { label: "Areas" }]} endpoint="/api/v1/territories" columns={[{ key: "name", header: "Name" }, { key: "parent_name", header: "Parent" }, { key: "customers_count", header: "Customers", num: true }]} fields={[{ name: "name", label: "Name", required: true }, { name: "parent", label: "Parent area", type: "entity", endpoint: "/api/v1/territories", mapOption: (t) => ({ id: t.id, label: t.name }) }]} />;
 }
 
 export function RoutesPage() {
   const days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-  return <CrudPage page="territories" title="Routes" crumbs={[{ label: "Customers", to: "/app/customers" }, { label: "Routes" }]} endpoint="/api/v1/routes" columns={[{ key: "name", header: "Route" }, { key: "territory_name", header: "Territory" }, { key: "day_of_week", header: "Day", render: (r: any) => (r.day_of_week === null ? "—" : days[r.day_of_week]) }, { key: "customers_count", header: "Customers", num: true }, { key: "is_active", header: "Active", render: (r: any) => (r.is_active ? "Yes" : "No") }]} fields={[{ name: "name", label: "Name", required: true }, { name: "territory", label: "Territory", type: "entity", endpoint: "/api/v1/territories", mapOption: (t) => ({ id: t.id, label: t.name }) }, { name: "day_of_week", label: "Day of week", type: "select", options: days.map((d, i) => ({ value: String(i), label: d })) }, { name: "is_active", label: "Active", type: "checkbox", default: true }]} />;
+  return <CrudPage page="territories" title="Routes" crumbs={[{ label: "Customers", to: "/app/customers" }, { label: "Routes" }]} endpoint="/api/v1/routes" columns={[{ key: "name", header: "Route" }, { key: "territory_name", header: "Area" }, { key: "day_of_week", header: "Day", render: (r: any) => (r.day_of_week === null ? "—" : days[r.day_of_week]) }, { key: "customers_count", header: "Customers", num: true }, { key: "is_active", header: "Active", render: (r: any) => (r.is_active ? "Yes" : "No") }]} fields={[{ name: "name", label: "Name", required: true }, { name: "territory", label: "Area", type: "entity", endpoint: "/api/v1/territories", mapOption: (t) => ({ id: t.id, label: t.name }) }, { name: "day_of_week", label: "Day of week", type: "select", options: days.map((d, i) => ({ value: String(i), label: d })) }, { name: "is_active", label: "Active", type: "checkbox", default: true }]} />;
 }
 
 
