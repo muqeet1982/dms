@@ -35,10 +35,17 @@ class BatchSerializer(serializers.ModelSerializer):
     qty_on_hand = serializers.DecimalField(max_digits=18, decimal_places=3, read_only=True, default=None)
     # the screen marks the expiry field required off this, and the rule below enforces it
     is_expiry_tracked = serializers.BooleanField(source="variant.product.is_expiry_tracked", read_only=True)
+    item_code = serializers.CharField(source="variant.product.item_code", read_only=True, default="")
+    upc = serializers.CharField(source="variant.product.upc", read_only=True, default="")
+    # the whole product beside its batch (owner, 2 Dec 2026: "not showing other batches of same product"): all of it, and
+    # what came in with no batch number — that stock is in no batch row at all
+    product_on_hand = serializers.DecimalField(max_digits=18, decimal_places=3, read_only=True, default=None)
+    no_batch_qty = serializers.DecimalField(max_digits=18, decimal_places=3, read_only=True, default=None)
 
     class Meta:
         model = Batch
-        fields = ["id", "variant", "variant_name", "variant_sku", "batch_no", "mfg_date", "expiry_date", "supplier", "is_expired", "is_expiry_tracked", "qty_on_hand", "created_at"]
+        fields = ["id", "variant", "variant_name", "variant_sku", "item_code", "upc", "batch_no", "mfg_date", "expiry_date", "supplier", "is_expired", "is_expiry_tracked", "qty_on_hand",
+                  "product_on_hand", "no_batch_qty", "created_at"]
 
     def validate(self, attrs):
         """

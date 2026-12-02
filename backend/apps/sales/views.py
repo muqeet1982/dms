@@ -480,6 +480,12 @@ class SalesInvoiceViewSet(ExportableMixin, mixins.UpdateModelMixin, viewsets.Rea
         if p.get("customer_type"):
             # retailer / salon / wholesaler / LMT / other — several may be asked for at once (owner, 27 Oct 2026)
             qs = qs.filter(customer__type__in=p["customer_type"].split(","))
+        if p.get("sale_person"):
+            # the sales person the list shows (owner, 2 Dec 2026): the invoice's rep, else its order's, else the order's
+            # trip's, else the delivery's trip's — the same chain as SalesInvoiceSerializer.get_sales_person
+            r = p["sale_person"]
+            qs = qs.filter(Q(rep_id=r) | Q(rep__isnull=True, order__rep_id=r) | Q(rep__isnull=True, order__rep__isnull=True, order__trip__rep_id=r)
+                           | Q(rep__isnull=True, order__rep__isnull=True, order__trip__rep__isnull=True, delivery_note__trip__rep_id=r))
         return qs
 
     @action(detail=True, methods=["post"])

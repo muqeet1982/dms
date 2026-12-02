@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/api/client";
-import { boxes, date, datetime, money, qty, titleCase } from "@/lib/format";
+import { boxes, date, datetime, money, qty, titleCase, labelCase } from "@/lib/format";
 import { useAction, useDoc, useOptions, useWarehouses } from "@/lib/hooks";
 import { pageRights, usePage, usePerms } from "@/lib/perms";
 import { useScanListener } from "@/lib/scan";
@@ -95,13 +95,15 @@ export function BatchesPage() {
   const page = usePage("batches");
   const qc = useQueryClient();
   const [edit, setEdit] = useState<any>(null);
-  const cols: Column<any>[] = [{ key: "batch_no", header: "Batch", render: (b) => <span className="fw-semibold text-dark">{b.batch_no}</span> }, { key: "variant_name", header: "Item", render: (b) => <>{b.variant_name}<div className="text-muted fs-11">{b.variant_sku}</div></> }, { key: "mfg_date", header: "Mfg", render: (b) => date(b.mfg_date) }, { key: "expiry_date", header: "Expiry", sortKey: "expiry_date", render: (b) => <span className={b.is_expired ? "text-danger fw-semibold" : ""}>{date(b.expiry_date)}</span> }, { key: "qty_on_hand", header: "On hand", num: true, render: (b) => qty(b.qty_on_hand || 0) }, { key: "is_expired", header: "Status", render: (b) => <StatusBadge status={b.is_expired ? "expired" : Number(b.qty_on_hand) > 0 ? "active" : "inactive"} label={b.is_expired ? "Expired" : Number(b.qty_on_hand) > 0 ? "In stock" : "Empty"} /> }];
+  const cols: Column<any>[] = [{ key: "batch_no", header: "Batch", render: (b) => <span className="fw-semibold text-dark">{b.batch_no}</span> }, { key: "variant_name", header: "Product name", sortKey: "variant__name", fields: ["variant_name", "item_code", "upc"], render: (b) => <>{b.variant_name}<div className="text-muted fs-11">{[b.item_code && `Item Code: ${b.item_code}`, b.upc && `UPC: ${b.upc}`].filter(Boolean).join(" · ") || b.variant_sku}</div></> }, { key: "mfg_date", header: "Mfg", render: (b) => date(b.mfg_date) }, { key: "expiry_date", header: "Expiry", sortKey: "expiry_date", render: (b) => <span className={b.is_expired ? "text-danger fw-semibold" : ""}>{date(b.expiry_date)}</span> }, { key: "qty_on_hand", header: "On hand", num: true, render: (b) => qty(b.qty_on_hand || 0) },
+    // the product's whole stock beside the batch (owner, 2 Dec 2026): stock received with no batch number is in no batch row
+    { key: "product_on_hand", header: "Product stock", num: true, fields: ["product_on_hand", "no_batch_qty"], render: (b) => <>{qty(b.product_on_hand || 0)}{Number(b.no_batch_qty) > 0 && <div className="fs-11 text-warning">{qty(b.no_batch_qty)} {labelCase("no batch")}</div>}</> }, { key: "is_expired", header: "Status", render: (b) => <StatusBadge status={b.is_expired ? "expired" : Number(b.qty_on_hand) > 0 ? "active" : "inactive"} label={b.is_expired ? "Expired" : Number(b.qty_on_hand) > 0 ? "In stock" : "Empty"} /> }];
   // A posted receipt cannot be edited, so this is the only way to correct a date mistyped on the dock — and the
   // date decides what is picked first (first-expiry-first-out) and what the near-expiry report shows.
   if (page.edit) cols.push({ key: "fix", header: "", className: "text-end", render: (b: any) => <button className="btn btn-sm btn-outline-secondary" title="Correct the batch number or its dates" onClick={() => setEdit(b)}><i className="ti ti-pencil" /></button> });
   return (
     <>
-        <ListPage title="Batches & expiry" crumbs={[{ label: "Stock", to: "/app/inventory/stock" }, { label: "Batches" }]} endpoint="/api/v1/inventory/batches" columns={cols} defaultOrdering="expiry_date" filters={[{ name: "expiring_days", label: "Expiring within", type: "select", options: [{ value: "30", label: "30 days" }, { value: "60", label: "60 days" }, { value: "90", label: "90 days" }] }, { name: "expired", label: "Expired only", type: "toggle" }, { name: "nonzero", label: "In stock only", type: "toggle" }]} />
+        <ListPage title="Batches & expiry" crumbs={[{ label: "Stock", to: "/app/inventory/stock" }, { label: "Batches" }]} endpoint="/api/v1/inventory/batches" columns={cols} defaultOrdering="variant__name,expiry_date" filters={[{ name: "variant", label: "Product", type: "entity", endpoint: "/api/v1/variants", mapOption: (v: any) => ({ id: v.id, label: v.name, sub: v.sku }) }, { name: "expiring_days", label: "Expiring within", type: "select", options: [{ value: "30", label: "30 days" }, { value: "60", label: "60 days" }, { value: "90", label: "90 days" }] }, { name: "expired", label: "Expired only", type: "toggle" }, { name: "nonzero", label: "In stock only", type: "toggle" }]} />
       <ResourceModal open={Boolean(edit)} onClose={() => setEdit(null)} id={edit?.id} endpoint="/api/v1/inventory/batches"
         title={`Correct batch ${edit?.batch_no || ""}`}
         initial={edit ? { batch_no: edit.batch_no, mfg_date: edit.mfg_date, expiry_date: edit.expiry_date } : {}}

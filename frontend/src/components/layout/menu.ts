@@ -37,7 +37,7 @@ export const TENANT_MENU: MenuSection[] = [
       { label: "Stock", icon: "ti-chart-arrows", children: [
         { label: "Stock levels", to: "/app/inventory/stock", page: "stock" }, { label: "Scan lookup", to: "/app/inventory/lookup", page: "stock" }, { label: "Stock ledger", to: "/app/inventory/movements", page: "movements" }, { label: "Batches & expiry", to: "/app/inventory/batches", page: "batches" },
         { label: "Transfers", to: "/app/inventory/transfers", page: "transfers" }, { label: "Adjustments & wastage", to: "/app/inventory/adjustments", page: "adjustments" }, { label: "Stock counts", to: "/app/inventory/counts", page: "counts" },
-        { label: "Alerts & reorder", to: "/app/inventory/alerts", page: "stock_alerts" }, { label: "Valuation", to: "/app/inventory/valuation", page: "valuation" },
+        { label: "Alerts & reorder", to: "/app/inventory/alerts", page: "stock_alerts" }
       ] },
       { label: "Purchasing", icon: "ti-shopping-bag", perm: "purchasing.view_purchase_order", children: [
         { label: "Purchase orders", to: "/app/purchasing/orders", page: "purchase_orders" }, { label: "Goods receipts (GRN)", to: "/app/purchasing/grns", page: "grns" }, { label: "Purchase bills", to: "/app/purchasing/bills", page: "bills" }, { label: "Purchase returns", to: "/app/purchasing/returns", page: "purchase_returns" },
@@ -61,6 +61,7 @@ export const TENANT_MENU: MenuSection[] = [
       ] },
       { label: "Reports", icon: "ti-chart-bar", children: [
         { label: "All reports", to: "/app/reports", page: "reports" },
+        { label: "Stock by batch", to: "/app/reports/stock_by_batch", page: "valuation" },
         { label: "Company claims", to: "/app/sales/company-claims", page: "company_claims" },
       ] },
     ],

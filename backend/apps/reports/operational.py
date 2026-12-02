@@ -894,30 +894,115 @@ def stock_valuation(warehouse=None, **_):
             "export_columns": ["warehouse", "label", "item_code", *cols[2:]]}
 
 
-def stock_ageing(warehouse=None, **_):
-    from apps.inventory.models import StockLevel, StockMovement
-
-    today = timezone.localdate()
-    rows = []
-    qs = StockLevel.objects.filter(qty_on_hand__gt=0).select_related("variant", "warehouse", "batch")
-    if warehouse:
-        qs = qs.filter(warehouse_id=warehouse)
-    for lv in qs:
-        last_in = StockMovement.objects.filter(variant=lv.variant, warehouse=lv.warehouse, qty__gt=0).order_by("-occurred_at").values_list("occurred_at", flat=True).first()
-        days = (today - last_in.date()).days if last_in else None
-        rows.append({"warehouse": lv.warehouse.name, "sku": lv.variant.sku, "name": lv.variant.name, "batch": lv.batch.batch_no if lv.batch else "", "qty": str(lv.qty_on_hand), "days_in_stock": days, "bucket": "0-30" if days is not None and days <= 30 else "31-60" if days is not None and days <= 60 else "61-90" if days is not None and days <= 90 else "90+", "value": str((lv.qty_on_hand * (lv.variant.avg_cost or lv.variant.cost_price)).quantize(Decimal("0.0001")))})
-    return {"columns": ["warehouse", "sku", "name", "batch", "qty", "days_in_stock", "bucket", "value"], "rows": rows, "totals": {}}
+def _product_cell(v):
+    """The product as the owner reads it (2 Dec 2026): the name, and the Item Code and UPC under it."""
+    p = v.product
+    return {"product": v.name, "item_code": p.item_code or "", "upc": p.upc or "",
+            "codes": " · ".join(x for x in (f"Item Code: {p.item_code}" if p.item_code else "", f"UPC: {p.upc}" if p.upc else "") if x)}
 
 
-def expiry_report(days=90, warehouse=None, **_):
+INWARD = ("grn", "transfer_in", "opening", "sales_return", "delivery_return", "issue_cancelled")
+
+
+def _stock_since(level):
+    """
+    The day the stock on hand came in. A batch: the day it was first received. No batch: first in, first out — the
+    receipts newest first, added up until they cover what is on hand; the oldest of them is when the oldest piece came.
+    """
+    from apps.inventory.models import StockMovement
+
+    base = StockMovement.objects.filter(variant_id=level.variant_id, warehouse_id=level.warehouse_id, qty__gt=0, movement_type__in=INWARD)
+    if level.batch_id:
+        first = base.filter(batch_id=level.batch_id).order_by("occurred_at").values_list("occurred_at", flat=True).first()
+        return timezone.localtime(first).date() if first else None
+    left, when = level.qty_on_hand, None
+    for at, qty in base.filter(batch__isnull=True).order_by("-occurred_at").values_list("occurred_at", "qty"):
+        when = at
+        left -= qty
+        if left <= 0:
+            break
+    return timezone.localtime(when).date() if when else None
+
+
+def stock_ageing(warehouse=None, variant=None, **_):
+    """
+    Stock ageing — how long the stock on hand has been here (owner, 2 Dec 2026: "show how many days this stock and show
+    date as well under that"): per product, warehouse and batch, the days since it came in and that date under them.
+    """
     from apps.inventory.models import StockLevel
 
     today = timezone.localdate()
-    qs = StockLevel.objects.filter(qty_on_hand__gt=0, batch__expiry_date__isnull=False, batch__expiry_date__lte=today + timezone.timedelta(days=int(days))).select_related("variant", "warehouse", "batch").order_by("batch__expiry_date")
+    qs = StockLevel.objects.filter(qty_on_hand__gt=0).select_related("variant__product", "warehouse", "batch")
     if warehouse:
         qs = qs.filter(warehouse_id=warehouse)
-    rows = [{"warehouse": lv.warehouse.name, "sku": lv.variant.sku, "name": lv.variant.name, "batch": lv.batch.batch_no, "expiry": lv.batch.expiry_date, "days_left": (lv.batch.expiry_date - today).days, "qty": str(lv.qty_on_hand), "value": str((lv.qty_on_hand * (lv.variant.avg_cost or lv.variant.cost_price)).quantize(Decimal("0.0001")))} for lv in qs]
-    return {"columns": ["warehouse", "sku", "name", "batch", "expiry", "days_left", "qty", "value"], "rows": rows, "totals": {"value": str(sum((Decimal(r["value"]) for r in rows), Z))}}
+    if variant:
+        qs = qs.filter(variant_id=variant)
+    rows = []
+    for lv in qs:
+        since = _stock_since(lv)
+        days = (today - since).days if since else None
+        rows.append({**_product_cell(lv.variant), "warehouse": lv.warehouse.name, "batch": lv.batch.batch_no if lv.batch else "No batch",
+                     "qty": str(lv.qty_on_hand), "days_in_stock": days if days is not None else "", "since": f"since {since:%d/%m/%Y}" if since else "",
+                     "since_date": since or "",
+                     "bucket": "" if days is None else "0-30" if days <= 30 else "31-60" if days <= 60 else "61-90" if days <= 90 else "90+",
+                     "value": str((lv.qty_on_hand * (lv.variant.avg_cost or lv.variant.cost_price or 0)).quantize(Decimal("0.01")))})
+    rows.sort(key=lambda r: (-(r["days_in_stock"] if r["days_in_stock"] != "" else -1), r["product"].lower()))
+    cols = ["product", "warehouse", "batch", "qty", "days_in_stock", "bucket", "value"]
+    return {"columns": cols, "rows": rows,
+            "totals": {"qty": str(sum((Decimal(r["qty"]) for r in rows), Z)), "value": str(sum((Decimal(r["value"]) for r in rows), Z))},
+            "column_labels": {"product": "Product Name", "item_code": "Item Code", "upc": "UPC", "qty": "Qty On Hand", "days_in_stock": "Days In Stock", "since_date": "In Stock Since", "value": "Value (Avg Cost)"},
+            "notes": {"product": "codes", "days_in_stock": "since"}, "column_styles": {"product": "bold"},
+            "text_columns": ["item_code", "upc", "batch", "bucket"],
+            "export_columns": ["product", "item_code", "upc", "warehouse", "batch", "qty", "days_in_stock", "since_date", "bucket", "value"]}
+
+
+def expiry_report(days=90, warehouse=None, variant=None, **_):
+    from apps.inventory.models import StockLevel
+
+    today = timezone.localdate()
+    qs = StockLevel.objects.filter(qty_on_hand__gt=0, batch__expiry_date__isnull=False, batch__expiry_date__lte=today + timezone.timedelta(days=int(days or 90))).select_related("variant__product", "warehouse", "batch").order_by("batch__expiry_date")
+    if warehouse:
+        qs = qs.filter(warehouse_id=warehouse)
+    if variant:
+        qs = qs.filter(variant_id=variant)
+    rows = [{**_product_cell(lv.variant), "warehouse": lv.warehouse.name, "batch": lv.batch.batch_no, "expiry": lv.batch.expiry_date, "days_left": (lv.batch.expiry_date - today).days,
+             "qty": str(lv.qty_on_hand), "value": str((lv.qty_on_hand * (lv.variant.avg_cost or lv.variant.cost_price or 0)).quantize(Decimal("0.01")))} for lv in qs]
+    cols = ["product", "warehouse", "batch", "expiry", "days_left", "qty", "value"]
+    return {"columns": cols, "rows": rows, "totals": {"qty": str(sum((Decimal(r["qty"]) for r in rows), Z)), "value": str(sum((Decimal(r["value"]) for r in rows), Z))},
+            "column_labels": {"product": "Product Name", "item_code": "Item Code", "upc": "UPC", "days_left": "Days Left", "qty": "Qty On Hand", "value": "Value (Avg Cost)"},
+            "notes": {"product": "codes"}, "column_styles": {"product": "bold"}, "text_columns": ["item_code", "upc", "batch"],
+            "export_columns": ["product", "item_code", "upc", "warehouse", "batch", "expiry", "days_left", "qty", "value"]}
+
+
+def stock_by_batch(warehouse=None, variant=None, **_):
+    """
+    Stock by batch — every product's stock split by its batches, with the stock that came without a batch number on a line
+    of its own (owner, 2 Dec 2026: "move valuation report ... add batch wise"; "batches and expiry ... not showing other
+    batches of same product"): received, expiry, quantity and its value at the average cost.
+    """
+    from apps.inventory.models import StockLevel
+
+    today = timezone.localdate()
+    qs = StockLevel.objects.filter(qty_on_hand__gt=0).select_related("variant__product", "warehouse", "batch")
+    if warehouse:
+        qs = qs.filter(warehouse_id=warehouse)
+    if variant:
+        qs = qs.filter(variant_id=variant)
+    rows = []
+    for lv in qs:
+        cost = lv.variant.avg_cost or lv.variant.cost_price or Z
+        exp = lv.batch.expiry_date if lv.batch_id else None
+        since = _stock_since(lv)
+        rows.append({**_product_cell(lv.variant), "warehouse": lv.warehouse.name, "batch": lv.batch.batch_no if lv.batch_id else "No batch",
+                     "received": since or "", "expiry": exp or "", "days_left": (exp - today).days if exp else "",
+                     "qty": str(lv.qty_on_hand), "cost": str(Decimal(cost).quantize(Decimal("0.01"))), "value": str((lv.qty_on_hand * cost).quantize(Decimal("0.01")))})
+    rows.sort(key=lambda r: (r["product"].lower(), r["warehouse"].lower(), r["batch"] == "No batch", str(r["expiry"] or "9999")))
+    cols = ["product", "warehouse", "batch", "received", "expiry", "days_left", "qty", "cost", "value"]
+    return {"columns": cols, "rows": rows,
+            "totals": {"qty": str(sum((Decimal(r["qty"]) for r in rows), Z)), "value": str(sum((Decimal(r["value"]) for r in rows), Z))},
+            "column_labels": {"product": "Product Name", "item_code": "Item Code", "upc": "UPC", "received": "Received", "days_left": "Days Left", "qty": "Qty On Hand", "cost": "Avg Cost", "value": "Value"},
+            "notes": {"product": "codes"}, "column_styles": {"product": "bold"}, "text_columns": ["item_code", "upc", "batch"],
+            "export_columns": ["product", "item_code", "upc", "warehouse", "batch", "received", "expiry", "days_left", "qty", "cost", "value"]}
 
 
 def low_stock(**_):

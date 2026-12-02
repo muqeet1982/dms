@@ -224,7 +224,7 @@ class BatchViewSet(TenantModelViewSet):
     perm_map = page_perms("batches", {"create": "inventory.change_batch", "destroy": "inventory.change_batch"})
     filterset_fields = ["variant", "supplier"]
     search_fields = ["batch_no", "variant__name", "variant__product__name", "variant__sku"]
-    ordering_fields = ["expiry_date", "batch_no"]
+    ordering_fields = ["expiry_date", "batch_no", "variant__name"]
 
     def perform_update(self, serializer):
         from apps.core.audit import AuditService
@@ -244,7 +244,17 @@ class BatchViewSet(TenantModelViewSet):
             AuditService.log("batch.corrected", batch, before=before, after=after, request=self.request)
 
     def get_queryset(self):
-        qs = Batch.objects.select_related("variant").annotate(qty_on_hand=Sum("stock_levels__qty_on_hand"))
+        from django.db.models import DecimalField, OuterRef, Subquery
+        from django.db.models.functions import Coalesce
+
+        from .models import StockLevel
+
+        def product_sum(**f):
+            return Coalesce(Subquery(StockLevel.objects.filter(variant_id=OuterRef("variant_id"), **f).order_by().values("variant_id")
+                                     .annotate(s=Sum("qty_on_hand")).values("s")[:1], output_field=DecimalField(max_digits=18, decimal_places=3)), Decimal("0"))
+
+        qs = Batch.objects.select_related("variant__product").annotate(qty_on_hand=Sum("stock_levels__qty_on_hand"),
+                                                                       product_on_hand=product_sum(), no_batch_qty=product_sum(batch__isnull=True))
         p = self.request.query_params
         if p.get("expiring_days"):
             qs = qs.filter(expiry_date__lte=timezone.localdate() + timezone.timedelta(days=int(p["expiring_days"])), expiry_date__gte=timezone.localdate())
