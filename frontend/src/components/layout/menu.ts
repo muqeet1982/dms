@@ -61,7 +61,6 @@ export const TENANT_MENU: MenuSection[] = [
       ] },
       { label: "Reports", icon: "ti-chart-bar", children: [
         { label: "All reports", to: "/app/reports", page: "reports" },
-        { label: "Stock by batch", to: "/app/reports/stock_by_batch", page: "valuation" },
         { label: "Company claims", to: "/app/sales/company-claims", page: "company_claims" },
       ] },
     ],

@@ -29,7 +29,7 @@ export function AccountingDashboardPage() {
   if (!d) return null;
   return (
     <>
-      <PageHeader title="Dashboard" crumbs={[{ label: "Account" }]} actions={<><Link to="/app/accounting/payments/new?direction=in" className="btn btn-success"><i className="ti ti-cash me-1" />Receive</Link><Link to="/app/accounting/payments/new?direction=out" className="btn btn-outline-primary"><i className="ti ti-cash-off me-1" />Pay</Link><Link to="/app/accounting/expenses/new" className="btn btn-outline-secondary"><i className="ti ti-receipt me-1" />Expense</Link></>} />
+      <PageHeader title="Dashboard" crumbs={[{ label: "Account" }]} actions={<>{pageRights("payments").extras.receive && <Link to="/app/accounting/payments/new?direction=in" className="btn btn-success"><i className="ti ti-cash me-1" />Receive</Link>}{pageRights("payments").extras.pay && <Link to="/app/accounting/payments/new?direction=out" className="btn btn-outline-primary"><i className="ti ti-cash-off me-1" />Pay</Link>}<Link to="/app/accounting/expenses/new" className="btn btn-outline-secondary"><i className="ti ti-receipt me-1" />Expense</Link></>} />
       <div className="row g-3 mb-3">
         {d.cash.map((c: any) => <div className="col-6 col-md-3" key={c.name}><StatCard label={c.name} value={money(c.balance, 0)} icon="ti-wallet" color="success" /></div>)}
         {d.bank.map((b: any) => <div className="col-6 col-md-3" key={b.name}><StatCard label={b.name} value={money(b.balance, 0)} icon="ti-building-bank" color="info" /></div>)}

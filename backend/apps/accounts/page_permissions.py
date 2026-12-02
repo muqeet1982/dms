@@ -183,14 +183,16 @@ PAGES = [
     # ── Purchasing ─────────────────────────────────────────────────────────────────────────────────────────
     page("purchase_orders", "Purchase orders", "Purchasing", "/app/purchasing/orders", "purchasing", "purchase_order",
          endpoint="/api/v1/purchase-orders", enforced=True,
-         extras=(("approve", "Approve & send", "purchasing.approve_purchase_order"),),
+         extras=(("approve", "Approve & send", "purchasing.approve_purchase_order"),
+                 ("pay", "Pay the supplier (the same switch as Payments' Pay out)", "cash.make_payment")),
          legacy={"delete": ["purchasing.cancel_purchase_order"]},
          note="Delete cancels the order."),
     page("grns", "Goods receipts", "Purchasing", "/app/purchasing/grns", "purchasing", "grn",
          endpoint="/api/v1/goods-receipts", legacy=("purchasing.receive_goods",), enforced=True),
     page("bills", "Purchase bills", "Purchasing", "/app/purchasing/bills", "purchasing", "bill",
          endpoint="/api/v1/purchase-bills", enforced=True,
-         extras=(("post", "Post bills", "purchasing.post_purchase_bill"),)),
+         extras=(("post", "Post bills", "purchasing.post_purchase_bill"),
+                 ("pay", "Pay bills (the same switch as Payments' Pay out)", "cash.make_payment"))),
     page("purchase_returns", "Purchase returns", "Purchasing", "/app/purchasing/returns", "purchasing", "purchase_return",
          endpoint="/api/v1/purchase-returns", legacy={"add": ["purchasing.add_purchase_return"]}, enforced=True),
 

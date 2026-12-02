@@ -58,6 +58,10 @@ export function Sidebar({ sections, badges, open, onClose }: { sections: MenuSec
                           if (!kids.length) return null;
                           const isOpen = openKey === it.label;
                           const active = kids.some((c) => c.to && loc.pathname.startsWith(c.to));
+                          // only the closest item lights up: Reports → Stock by batch (/app/reports/stock_by_batch) also starts with
+                          // All reports' /app/reports, and both were marked (owner, 2 Dec 2026)
+                          const hits = kids.filter((c) => c.to && (loc.pathname === c.to || loc.pathname.startsWith(`${c.to}/`)));
+                          const best = hits.sort((a, b) => b.to!.length - a.to!.length)[0]?.to;
                           return (
                             <li key={it.label} className={`submenu ${isOpen ? "open" : ""}`}>
                               <a className={`${active || isOpen ? "subdrop" : ""} cursor-pointer`} onClick={() => setOpenKey((k) => (k === it.label ? null : it.label))}>
@@ -66,7 +70,7 @@ export function Sidebar({ sections, badges, open, onClose }: { sections: MenuSec
                               <ul>
                                 {kids.map((c) => (
                                   <li key={c.to}>
-                                    <NavLink to={c.to!} end={c.end} className={({ isActive }) => (isActive ? "active" : "")} onClick={onClose}>
+                                    <NavLink to={c.to!} end={c.end} className={({ isActive }) => (isActive && (!best || best === c.to || c.end) ? "active" : "")} onClick={onClose}>
                                       {c.label}
                                       {c.badgeKey && badges?.[c.badgeKey] ? <span className="badge bg-primary rounded-pill ms-2 fs-10">{badges[c.badgeKey]}</span> : null}
                                     </NavLink>

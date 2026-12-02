@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/api/client";
 import { datetime } from "@/lib/format";
+import { usePerms } from "@/lib/perms";
 
 type Step = {
   key: string; title: string; state: "done" | "current" | "todo" | "blocked" | "skipped";
@@ -43,12 +44,13 @@ export function WorkflowStepper({ orderId, endpoint = "/api/v1/sales-orders", ti
   onData?: (data: any) => void;
 }) {
   const [open, setOpen] = useState(!compact);
+  const { can } = usePerms();   // a step's next action is named only to who may take it (2 Dec 2026)
   const q = useQuery<{ steps: Step[] }>({ queryKey: ["workflow", endpoint, orderId], queryFn: () => api.get(`${endpoint}/${orderId}/workflow`) });
   const steps = q.data?.steps || [];
   if (q.data && onData) onData(q.data);
   if (!steps.length) return null;
   const doneCount = steps.filter((s) => s.state === "done").length;
-  const next = steps.find((s) => s.state === "current" && s.action);
+  const next = steps.find((s) => s.state === "current" && s.action && can(s.action.perm));
   return (
     <div className="card mb-3">
       <div className="card-header d-flex align-items-center justify-content-between">

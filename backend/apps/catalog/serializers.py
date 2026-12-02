@@ -137,6 +137,9 @@ class ProductVariantSerializer(VariantSkuMixin, serializers.ModelSerializer):
     barcodes = BarcodeSerializer(many=True, read_only=True)
     product_name = serializers.CharField(source="product.name", read_only=True)
     product_sku = serializers.CharField(source="product.sku", read_only=True)
+    # the product's own codes, so a product picker finds it by them (report filters, 2 Dec 2026)
+    item_code = serializers.CharField(source="product.item_code", read_only=True, default="")
+    upc = serializers.CharField(source="product.upc", read_only=True, default="")
     brand_name = serializers.CharField(source="product.brand.name", read_only=True, default="")
     category_name = serializers.CharField(source="product.category.name", read_only=True, default="")
     base_uom = serializers.CharField(source="product.base_uom.code", read_only=True)
@@ -163,7 +166,7 @@ class ProductVariantSerializer(VariantSkuMixin, serializers.ModelSerializer):
 
     class Meta:
         model = ProductVariant
-        fields = ["id", "product", "product_name", "product_sku", "brand_name", "category_name", "sku", "name", "attributes", "unit_size", "packing", "cost_price", "sale_price", "retail_price", "product_discount_pct", "product_discount_min_qty", "product_offers", "avg_cost", "is_default", "is_active", "image", "base_uom", "is_batch_tracked", "is_expiry_tracked", "tax_class", "fbr_rate_desc", "fbr_sale_type", "mrp_ex_tax", "tax_rate", "retail_base", "fbr_fed_rate", "fbr_extra_tax_rate", "fbr_further_tax_rate", "fbr_wht_rate", "packagings", "barcodes", "stock_on_hand"]
+        fields = ["id", "product", "product_name", "product_sku", "item_code", "upc", "brand_name", "category_name", "sku", "name", "attributes", "unit_size", "packing", "cost_price", "sale_price", "retail_price", "product_discount_pct", "product_discount_min_qty", "product_offers", "avg_cost", "is_default", "is_active", "image", "base_uom", "is_batch_tracked", "is_expiry_tracked", "tax_class", "fbr_rate_desc", "fbr_sale_type", "mrp_ex_tax", "tax_rate", "retail_base", "fbr_fed_rate", "fbr_extra_tax_rate", "fbr_further_tax_rate", "fbr_wht_rate", "packagings", "barcodes", "stock_on_hand"]
         read_only_fields = ["id", "avg_cost"]
         extra_kwargs = {"product": {"required": False}}
 

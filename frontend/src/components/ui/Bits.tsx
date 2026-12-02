@@ -25,8 +25,25 @@ export function Money({ value, className = "", bold }: { value: any; className?:
   return <span className={`${bold ? "fw-semibold " : ""}${className}`}>{money(value)}</span>;
 }
 
-export function StatCard({ label, value, icon, color = "primary", sub, to }: { label: string; value: ReactNode; icon: string; color?: string; sub?: ReactNode; to?: string }) {
-  const body = (
+export function StatCard({ label, value, icon, color = "primary", sub, to, compact }: { label: string; value: ReactNode; icon: string; color?: string; sub?: ReactNode; to?: string; compact?: boolean }) {
+  // compact: a row of many narrow cards (a report's seven) keeps a small icon beside the figure, so no card grows tall
+  // (owner, 2 Dec 2026: "reduce the icon size of the cards ... current issue in height")
+  const body = compact ? (
+    <div className="card bg-white stat-card border shadow-none h-100 mb-0">
+      <div className="card-body py-2 px-3">
+        <div className="d-flex align-items-start justify-content-between gap-2">
+          <div className="min-w-0">
+            <p className="fs-12 fw-medium mb-1 text-muted text-truncate">{label}</p>
+            <h3 className="fs-16 mb-0 text-nowrap">{value}</h3>
+            {sub && <div className="fs-11 text-muted mt-1 text-truncate">{sub}</div>}
+          </div>
+          <div className={`rounded bg-${color} d-flex align-items-center justify-content-center flex-shrink-0`} style={{ width: 28, height: 28 }}>
+            <i className={`ti ${icon} text-white fs-14`} />
+          </div>
+        </div>
+      </div>
+    </div>
+  ) : (
     <div className="card bg-white stat-card border shadow-none h-100 mb-0">
       <div className="card-body">
         <div className="d-flex align-items-center justify-content-between gap-3 flex-wrap">
