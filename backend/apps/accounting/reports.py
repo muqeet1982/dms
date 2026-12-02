@@ -327,7 +327,9 @@ def cash_with_reps(as_of=None, **_):
 
     as_of = as_of or timezone.localdate()
     rows = []
-    for rep in SupplierRep.objects.select_related("supplier"):
+    from apps.reports import scope
+
+    for rep in SupplierRep.objects.select_related("supplier").filter(**({"pk__in": scope.current()["reps"]} if scope.current()["reps"] else {})):
         held = RepCollection.objects.filter(rep=rep, status="held_by_rep", date__lte=as_of)
         total = held.aggregate(s=Sum("amount"))["s"] or Z
         oldest = held.order_by("date").values_list("date", flat=True).first()
@@ -343,7 +345,9 @@ def ar_ageing(as_of=None, customer=None, **_):
 
     as_of = as_of or timezone.localdate()
     rows, tot = [], defaultdict(Decimal)
-    qs = SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).select_related("customer")
+    from apps.reports import scope
+
+    qs = SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).filter(scope.invoice_q()).select_related("customer")
     if customer:
         qs = qs.filter(customer_id=customer)
     per = defaultdict(lambda: defaultdict(Decimal))
@@ -435,7 +439,9 @@ def company_claims(status=None, supplier=None, date_from=None, date_to=None, **_
     """Manufacturer discount-share claims per company: raised, recovered and still outstanding."""
     from apps.sales.models import CompanyClaim
 
-    qs = CompanyClaim.objects.exclude(status="cancelled").select_related("supplier")
+    from apps.reports import scope
+
+    qs = CompanyClaim.objects.exclude(status="cancelled").filter(scope.invoice_q("invoice__")).select_related("supplier")
     if status:
         qs = qs.filter(status=status)
     if supplier:

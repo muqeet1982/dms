@@ -1,5 +1,5 @@
 import { DateInput } from "@/components/ui/DateInput";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/api/client";
@@ -51,6 +51,44 @@ function RepSelect({ value, onChange }: { value: string; onChange: (v: string) =
   const seen: Record<string, number> = {};
   rows.forEach((r: any) => { const k = String(r.name).trim().toLowerCase(); seen[k] = (seen[k] || 0) + 1; });
   return <SearchSelect size="sm" value={value} onChange={onChange} options={rows.map((r: any) => ({ value: r.id, label: seen[String(r.name).trim().toLowerCase()] > 1 ? `${r.name} (${r.code})` : r.name, search: r.code }))} />;
+}
+
+/** Several at once (owner, 2 Dec 2026: "add customer type and sale person in all report and option to multiselect"): the box
+ *  reads what is chosen, and opens on a list of tick boxes — with a search when the list is long. The value is a comma list. */
+function MultiPick({ value, onChange, options, searchable = false }: { value: string; onChange: (v: string) => void; options: { value: string; label: string; search?: string }[]; searchable?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState("");
+  const box = useRef<HTMLDivElement>(null);
+  const chosen = (value || "").split(",").filter(Boolean);
+  useEffect(() => {
+    const close = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, []);
+  const nameOf = (v: string) => options.find((o) => o.value === v)?.label || v;
+  const label = chosen.length === 0 ? "" : chosen.length <= 2 ? chosen.map(nameOf).join(", ") : `${chosen.length} chosen`;
+  const toggle = (v: string) => onChange((chosen.includes(v) ? chosen.filter((x) => x !== v) : [...chosen, v]).join(","));
+  const shown = options.filter((o) => !q || `${o.label} ${o.search || ""}`.toLowerCase().includes(q.trim().toLowerCase()));
+  return (
+    <div className="position-relative" ref={box}>
+      <button type="button" className="form-select form-select-sm text-start text-truncate" title={chosen.map(nameOf).join(", ")} onClick={() => setOpen(!open)}>{label || <span className="text-muted">all</span>}</button>
+      {open && <div className="dropdown-menu show p-2 shadow" style={{ minWidth: "100%", width: 260, maxHeight: 340, overflowY: "auto" }}>
+        {searchable && <input autoFocus className="form-control form-control-sm mb-2" placeholder="Search…" value={q} onChange={(e) => setQ(e.target.value)} />}
+        {chosen.length > 0 && <button type="button" className="btn btn-link btn-sm p-0 mb-1" onClick={() => onChange("")}>{labelCase("clear all")}</button>}
+        {shown.map((o) => <label key={o.value} className="d-flex align-items-center gap-2 px-1 py-1 fs-13 mb-0" style={{ cursor: "pointer" }}><input type="checkbox" className="form-check-input m-0" checked={chosen.includes(o.value)} onChange={() => toggle(o.value)} />{o.label}</label>)}
+        {!shown.length && <div className="text-muted fs-12 px-1">No match</div>}
+      </div>}
+    </div>
+  );
+}
+
+/** Sale persons to tick, several at once: the same list as the single picker (active sale persons, a shared name with its code). */
+function RepMulti({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const reps = useQuery({ queryKey: ["report-reps"], queryFn: () => api.list("/api/v1/supplier-reps", { is_active: true, sale_persons: 1, page_size: 500 }), staleTime: 60_000 });
+  const rows = [...(reps.data?.results || [])].sort((a: any, b: any) => String(a.name).localeCompare(String(b.name)));
+  const seen: Record<string, number> = {};
+  rows.forEach((r: any) => { const k = String(r.name).trim().toLowerCase(); seen[k] = (seen[k] || 0) + 1; });
+  return <MultiPick searchable value={value} onChange={onChange} options={rows.map((r: any) => ({ value: r.id, label: seen[String(r.name).trim().toLowerCase()] > 1 ? `${r.name} (${r.code})` : r.name, search: r.code }))} />;
 }
 
 type Out = "print" | "pdf" | "xlsx" | "csv";
@@ -118,7 +156,7 @@ export function ReportViewPage() {
       <PageHeader title={q.data?.title || spec.title} crumbs={[{ label: "Reports", to: "/app/reports" }, { label: spec.title }]} actions={pageRights("reports").extras.export && <><button className="btn btn-outline-secondary" onClick={() => ask("print")}><i className="ti ti-printer me-1" />Print</button><button className="btn btn-outline-secondary" onClick={() => ask("pdf")}><i className="ti ti-file-type-pdf me-1" />PDF</button><button className="btn btn-outline-success" onClick={() => ask("xlsx")}><i className="ti ti-file-type-xls me-1" />Excel</button><button className="btn btn-outline-secondary" onClick={() => ask("csv")}><i className="ti ti-file-type-csv me-1" />CSV</button></>} />
       {spec.params.length > 0 && <div className="card mb-3"><div className="card-body py-2"><form className="row g-2 align-items-end" onSubmit={(e) => { e.preventDefault(); run(); }}>
         {hasRange && <div className="col-md-2 col-6"><label className="form-label fs-11 mb-1">Preset</label><select className="form-select form-select-sm" value={preset} onChange={(e) => pickPreset(e.target.value)}><option value="">Custom</option>{DATE_PRESETS.map((n) => <option key={n} value={n}>{n}</option>)}</select></div>}
-        {spec.params.map((p: any) => <div className="col-md-2 col-6" key={p.name}><label className="form-label fs-11 mb-1">{p.label ?? titleCase(p.name)}</label>{p.type === "date" ? <DateInput className="form-control form-control-sm" value={form[p.name] || ""} onChange={(e) => setDraft({ ...form, [p.name]: e.target.value })} /> : p.type === "number" ? <input type="number" className="form-control form-control-sm" value={form[p.name] || ""} onChange={(e) => setDraft({ ...form, [p.name]: e.target.value })} /> : p.type === "checkbox" ? <div className="form-check form-switch pt-1"><input type="checkbox" className="form-check-input" checked={["1", "true", "yes"].includes(String(form[p.name] || "").toLowerCase())} onChange={(e) => setDraft({ ...form, [p.name]: e.target.checked ? "1" : "" })} /></div> : p.type === "select" ? <select className="form-select form-select-sm" value={form[p.name] || ""} onChange={(e) => setDraft({ ...form, [p.name]: e.target.value })}>{p.options.map((o: string) => <option key={o} value={o}>{o || "all"}</option>)}</select> : p.type === "rep" ? <RepSelect value={form[p.name] || ""} onChange={(v) => setDraft({ ...form, [p.name]: v })} /> : ENTITY_ENDPOINTS[p.type] ? <EntitySelect endpoint={ENTITY_ENDPOINTS[p.type].endpoint} query={ENTITY_ENDPOINTS[p.type].query} mapOption={ENTITY_ENDPOINTS[p.type].map} value={form[p.name] || null} onChange={(v) => setDraft({ ...form, [p.name]: v || "" })} size="sm" placeholder="all" /> : <input className="form-control form-control-sm" value={form[p.name] || ""} onChange={(e) => setDraft({ ...form, [p.name]: e.target.value })} />}</div>)}
+        {spec.params.map((p: any) => <div className="col-md-2 col-6" key={p.name}><label className="form-label fs-11 mb-1">{p.label ?? titleCase(p.name)}</label>{p.type === "date" ? <DateInput className="form-control form-control-sm" value={form[p.name] || ""} onChange={(e) => setDraft({ ...form, [p.name]: e.target.value })} /> : p.type === "number" ? <input type="number" className="form-control form-control-sm" value={form[p.name] || ""} onChange={(e) => setDraft({ ...form, [p.name]: e.target.value })} /> : p.type === "checkbox" ? <div className="form-check form-switch pt-1"><input type="checkbox" className="form-check-input" checked={["1", "true", "yes"].includes(String(form[p.name] || "").toLowerCase())} onChange={(e) => setDraft({ ...form, [p.name]: e.target.checked ? "1" : "" })} /></div> : p.type === "select" ? <select className="form-select form-select-sm" value={form[p.name] || ""} onChange={(e) => setDraft({ ...form, [p.name]: e.target.value })}>{p.options.map((o: string) => <option key={o} value={o}>{o || "all"}</option>)}</select> : p.type === "rep" && p.multi ? <RepMulti value={form[p.name] || ""} onChange={(v) => setDraft({ ...form, [p.name]: v })} /> : p.type === "customer_type" ? <MultiPick value={form[p.name] || ""} onChange={(v) => setDraft({ ...form, [p.name]: v })} options={(p.options || []).map((o: string) => ({ value: o, label: o }))} /> : p.type === "rep" ? <RepSelect value={form[p.name] || ""} onChange={(v) => setDraft({ ...form, [p.name]: v })} /> : ENTITY_ENDPOINTS[p.type] ? <EntitySelect endpoint={ENTITY_ENDPOINTS[p.type].endpoint} query={ENTITY_ENDPOINTS[p.type].query} mapOption={ENTITY_ENDPOINTS[p.type].map} value={form[p.name] || null} onChange={(v) => setDraft({ ...form, [p.name]: v || "" })} size="sm" placeholder="all" /> : <input className="form-control form-control-sm" value={form[p.name] || ""} onChange={(e) => setDraft({ ...form, [p.name]: e.target.value })} />}</div>)}
         <div className="col-auto d-flex gap-1"><button className="btn btn-primary btn-sm" type="submit"><i className="ti ti-player-play me-1" />Run</button></div>
       </form></div></div>}
       {/* a report that leads with its own cards does not repeat its totals as a second row of them (owner, 24 Nov 2026) */}

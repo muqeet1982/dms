@@ -25,6 +25,20 @@ DATE_RANGE = [{"name": "date_from", "type": "date"}, {"name": "date_to", "type":
 AS_OF = [{"name": "as_of", "type": "date"}]
 WAREHOUSE = [{"name": "warehouse", "type": "warehouse"}]
 
+
+# Customer type and sale person, several of each, on every report about customers and sales (owner, 2 Dec 2026: "add
+# customer type and sale person in all report and option to multiselect as well"). Purchasing, stock, payables and the
+# books have no customer or sale person to narrow by. Each report narrows its own documents (apps/reports/scope.py).
+SCOPED = {
+    "sales_by_product", "sales_by_brand", "sales_by_supplier", "daily_sales", "sales_by_customer", "sales_by_territory", "sales_by_route",
+    "sales_by_rep", "product_by_rep", "out_of_area_activity", "customers_without_area", "sales_by_period", "order_fulfilment", "pending_orders",
+    "dispatched_not_delivered", "returns_report", "rejected_orders", "scheme_cost", "discount_sharing", "company_claims",
+    "ar_ageing", "collection_report", "pending_payments", "settlement_discounts", "overdue_list", "cheque_register", "credit_utilisation",
+    "trip_register", "driver_performance", "delivery_success", "cash_per_trip",
+    "sales_tax_register", "advance_tax_register", "gross_margin_by_supplier",
+}
+ONLY_TYPE = {"rep_daily_sheet"}            # one sale person's own sheet: its rep stays the one chosen
+ONLY_PERSON = {"cash_with_reps"}           # cash a rep holds: no customer to type
 REPORTS = {
     # ---- sales
     "sales_by_product": {"title": "Sales by product", "area": "sales", "params": DATE_RANGE, "query": ops.sales_by_product, "perm": OPS, "saved_filters": False},
@@ -135,3 +149,19 @@ assert OPENS_ON_MONTH <= set(REPORTS), OPENS_ON_MONTH - set(REPORTS)
 def catalog():
     return [{"key": k, "title": v["title"], "area": v["area"], "params": v["params"], "permission": v["perm"], "feature": v.get("feature"),
              "saved_filters": v.get("saved_filters", True), "opens_on": "month" if k in OPENS_ON_MONTH else "today", "pick_columns": True} for k, v in REPORTS.items()]
+
+
+def _scope_params():
+    from .scope import SCOPE_PARAMS
+
+    t, r = SCOPE_PARAMS
+    for key, spec in REPORTS.items():
+        add = [t, r] if key in SCOPED else [t] if key in ONLY_TYPE else [r] if key in ONLY_PERSON else []
+        if not add:
+            continue
+        # the single Rep / Customer type filters a few had become these multi-choice ones
+        drop = {"customer_type"} | ({"rep"} if key not in ONLY_TYPE else set())
+        spec["params"] = [p for p in spec["params"] if p["name"] not in drop] + [dict(p) for p in add]
+
+
+_scope_params()

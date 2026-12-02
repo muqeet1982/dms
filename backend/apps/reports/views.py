@@ -30,12 +30,14 @@ def named_params(spec, params):
     out = {k: str(v) for k, v in params.items()}
     for p in spec["params"]:
         if out.get(p["name"]) and p["type"] in _NAMED:
-            try:
-                row = apps.get_model(*_NAMED[p["type"]]).objects.filter(pk=out[p["name"]]).first()
-            except (ValueError, ValidationError):
-                row = None
-            if row is not None:
-                out[p["name"]] = getattr(row, "name", "") or str(row)
+            names = []
+            for one in out[p["name"]].split(","):   # several sale persons at once (2 Dec 2026)
+                try:
+                    row = apps.get_model(*_NAMED[p["type"]]).objects.filter(pk=one.strip()).first()
+                except (ValueError, ValidationError):
+                    row = None
+                names.append((getattr(row, "name", "") or str(row)) if row is not None else one)
+            out[p["name"]] = ", ".join(names)
     return out
 
 
@@ -79,7 +81,15 @@ class ReportRunView(APIView):
             elif p["type"] == "number":
                 v = int(v)
             params[p["name"]] = v
-        result = plain_figures(spec["query"](**params))
+        # customer type and sale person, several of each, on every customer / sales report (owner, 2 Dec 2026). A link or a
+        # saved filter from before names the sale person `rep`: still honoured where the report had it
+        names = {p["name"] for p in spec["params"]}
+        if "sale_person" in names and "rep" not in names and not params.get("sale_person") and request.query_params.get("rep"):
+            params["sale_person"] = request.query_params["rep"]
+        from .scope import scoped
+
+        with scoped(params.get("customer_type"), params.get("sale_person")):
+            result = plain_figures(spec["query"](**params))
         fmt = request.query_params.get("format", "json")
         # a report about one thing names it in its heading (the daily sheet of one sale person, owner 8 Nov 2026)
         title = f"{spec['title']}: {result['title_suffix']}" if result.get("title_suffix") else spec["title"]

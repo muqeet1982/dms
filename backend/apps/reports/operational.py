@@ -20,6 +20,8 @@ def boxes_loose(units, packing):
     return str(whole), str(units - whole * per)
 
 
+from . import scope   # customer type and sale person, chosen on the report (2 Dec 2026)
+
 def _window(qs, field, date_from, date_to):
     if date_from:
         qs = qs.filter(**{f"{field}__gte": date_from})
@@ -33,7 +35,7 @@ def _inv_lines(date_from, date_to, **filters):
 
     qs = SalesInvoiceLine.objects.filter(invoice__status__in=["posted", "partially_paid", "paid", "overdue", "returned"]).select_related("invoice", "variant", "variant__product", "variant__product__brand", "variant__product__supplier", "invoice__customer", "invoice__rep")
     qs = _window(qs, "invoice__date", date_from, date_to)
-    return qs.filter(**filters)
+    return qs.filter(scope.invoice_q("invoice__")).filter(**filters)
 
 
 def _net_sales(l):
@@ -199,7 +201,7 @@ def _net_of_returns(out, date_from, date_to, by_type, key_of=None, blank=None, k
     from apps.sales.models import CreditNoteLine
 
     key_of = key_of or (lambda l: (str(l.credit_note.customer_id), l.credit_note.customer.name))
-    cnl = _window(CreditNoteLine.objects.filter(credit_note__status="posted", **by_type).select_related(
+    cnl = _window(CreditNoteLine.objects.filter(credit_note__status="posted", **by_type).filter(scope.credit_q("credit_note__")).select_related(
         "variant__product__brand", "variant__product__supplier", "credit_note__customer__territory", "credit_note__customer__route",
         "credit_note__invoice__rep", "credit_note__invoice__order__rep", "credit_note__invoice__order__trip__rep",
         "credit_note__invoice__delivery_note__trip__rep"), "credit_note__date", date_from, date_to)
@@ -263,10 +265,9 @@ def sales_by_customer(date_from=None, date_to=None, customer_type=None, **_):
     """Headed Customer Name, with who sold to them under the name (owner, 8 Nov 2026): the sale persons on its invoices in
     the period, else the reps the customer is assigned to. A spreadsheet takes them as a column of their own. Customer
     Type narrows it to salons, retailers ... (owner, 24 Nov 2026)."""
-    by_type = {"invoice__customer__type": CUSTOMER_TYPES[customer_type]} if customer_type in CUSTOMER_TYPES else {}
-    lines = _inv_lines(date_from, date_to, **by_type).select_related("invoice__customer", *SALE_PERSON_RELATED)
+    lines = _inv_lines(date_from, date_to).select_related("invoice__customer", *SALE_PERSON_RELATED)
     out = _group(lines, lambda l: l.invoice.customer_id, lambda l: l.invoice.customer.name)
-    _net_of_returns(out, date_from, date_to, by_type={"credit_note__customer__type": by_type["invoice__customer__type"]} if by_type else {})
+    _net_of_returns(out, date_from, date_to, by_type={})
     out["columns"] = list(SALES_COLUMNS)
     out["totals"] = _sales_totals(out, SALES_TOTALS)
     out["column_labels"] = dict(MARGIN_LABELS)
@@ -439,6 +440,8 @@ def settlement_discounts(date_from=None, date_to=None, customer=None, **_):
                  .select_related("payment", "payment__collected_by"), "payment__date", date_from, date_to)
     if customer:
         qs = qs.filter(payment__partner_id=str(customer))
+    if scope.active():
+        qs = qs.filter(document_id__in=[str(i) for i in SalesInvoice.objects.filter(scope.invoice_q()).values_list("pk", flat=True)])
     invoices = {str(i.pk): i for i in SalesInvoice.objects.filter(pk__in=[a.document_id for a in qs]).select_related("customer", *[f[len("invoice__"):] for f in SALE_PERSON_RELATED])}
     names = _rep_names()
     rows = []
@@ -452,7 +455,7 @@ def settlement_discounts(date_from=None, date_to=None, customer=None, **_):
     # a rep closing one short in the app (27 Nov 2026): the collection is its receipt
     from apps.sales.models import RepCollection
 
-    cols_qs = _window(RepCollection.objects.exclude(status="cancelled").select_related("customer", "rep", "recorded_by"), "date", date_from, date_to)
+    cols_qs = _window(RepCollection.objects.exclude(status="cancelled").filter(scope.collection_q()).select_related("customer", "rep", "recorded_by"), "date", date_from, date_to)
     if customer:
         cols_qs = cols_qs.filter(customer_id=customer)
     for c in cols_qs.order_by("date", "number"):
@@ -500,7 +503,7 @@ def daily_sales(date_from=None, date_to=None, rep=None, payment_status=None, sho
     received = pending = Z
     n_sales = 0
     if sales_too:
-        qs = SalesInvoice.objects.filter(status__in=list(PAYMENT_STATUS)).select_related("customer", "rep", "order__rep", "order__trip__rep", "delivery_note__trip__rep")
+        qs = SalesInvoice.objects.filter(status__in=list(PAYMENT_STATUS)).filter(scope.invoice_q()).select_related("customer", "rep", "order__rep", "order__trip__rep", "delivery_note__trip__rep")
         qs = _window(qs, "date", date_from, date_to)
         wanted = {v: k for k, v in PAYMENT_STATUS.items()}.get(payment_status)
         if wanted:
@@ -521,7 +524,7 @@ def daily_sales(date_from=None, date_to=None, rep=None, payment_status=None, sho
     back = Z
     n_back = 0
     if returns_too:
-        qs = CreditNote.objects.filter(status="posted").select_related("customer", "invoice", "invoice__rep", "invoice__order__rep", "invoice__order__trip__rep", "invoice__delivery_note__trip__rep")
+        qs = CreditNote.objects.filter(status="posted").filter(scope.credit_q()).select_related("customer", "invoice", "invoice__rep", "invoice__order__rep", "invoice__order__trip__rep", "invoice__delivery_note__trip__rep")
         qs = _window(qs, "date", date_from, date_to)
         for cn in qs:
             rep_id, person = _sale_person(cn.invoice) if cn.invoice_id else (None, "No Sale Person")
@@ -568,7 +571,7 @@ def pending_payments(due_within="Next 7 days", pay_type=None, rep=None, customer
     from apps.sales.models import SalesInvoice
 
     today = timezone.localdate()
-    qs = SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).select_related(
+    qs = SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).filter(scope.invoice_q()).select_related(
         "customer", "rep", "order", "order__rep", "order__trip__rep", "delivery_note__trip__rep")
     if customer:
         qs = qs.filter(customer_id=customer)
@@ -640,7 +643,7 @@ def sales_by_route(date_from=None, date_to=None, **_):
 def sales_by_period(date_from=None, date_to=None, granularity="day", **_):
     from apps.sales.models import SalesInvoice
 
-    qs = _window(SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "paid", "overdue", "returned"]), "date", date_from, date_to)
+    qs = _window(SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "paid", "overdue", "returned"]).filter(scope.invoice_q()), "date", date_from, date_to)
     trunc = TruncMonth("date") if granularity == "month" else TruncDay("date")
     rows = [{"period": r["p"].isoformat() if hasattr(r["p"], "isoformat") else str(r["p"]), "invoices": r["n"], "sales": str(r["s"] or 0), "tax": str(sum((r[k] or 0) for k in ("t1", "t2", "fed", "extra", "further")))} for r in qs.annotate(p=trunc).values("p").annotate(n=Count("id"), s=Sum("subtotal") - Sum("discount"), t1=Sum("tax1_total"), t2=Sum("tax2_total"), fed=Sum("fed_total"), extra=Sum("extra_tax_total"), further=Sum("further_tax_total")).order_by("p")]
     return {"columns": ["period", "invoices", "sales", "tax"], "rows": rows, "totals": {"sales": str(sum((Decimal(r["sales"]) for r in rows), Z))}}
@@ -649,7 +652,7 @@ def sales_by_period(date_from=None, date_to=None, granularity="day", **_):
 def order_fulfilment(date_from=None, date_to=None, **_):
     from apps.sales.models import SalesOrder
 
-    qs = _window(SalesOrder.objects.all(), "order_date", date_from, date_to)
+    qs = _window(SalesOrder.objects.filter(scope.order_q()), "order_date", date_from, date_to)
     counts = dict(qs.values_list("status").annotate(c=Count("id")).values_list("status", "c"))
     total = sum(counts.values())
     fulfilled = counts.get("delivered", 0) + counts.get("invoiced", 0)
@@ -664,7 +667,7 @@ def pending_orders(**_):
 
     came_back = units_came_back()
     rows = []
-    for o in SalesOrder.objects.filter(status__in=["submitted", "under_review", "on_hold", "confirmed", "on_hold_credit", "on_hold_stock", "dispatched", "partially_delivered"]).select_related("customer", "rep"):
+    for o in SalesOrder.objects.filter(status__in=["submitted", "under_review", "on_hold", "confirmed", "on_hold_credit", "on_hold_stock", "dispatched", "partially_delivered"]).filter(scope.order_q()).select_related("customer", "rep"):
         pend = sum((l.qty_ordered + l.free_qty - l.qty_delivered - l.qty_closed - came_back.get(l.pk, Z) for l in o.lines.all()), Z)
         rows.append({"number": o.number, "date": o.order_date, "customer": o.customer.name, "rep": o.rep.name if o.rep_id else "", "status": o.status, "total": str(o.total), "qty_pending": str(pend), "age_days": (timezone.localdate() - o.order_date).days, "hold_reason": o.hold_reason})
     return {"columns": ["number", "date", "customer", "rep", "status", "total", "qty_pending", "age_days"], "rows": rows, "totals": {"count": len(rows)}}
@@ -673,14 +676,14 @@ def pending_orders(**_):
 def dispatched_not_delivered(**_):
     from apps.sales.models import SalesOrder
 
-    rows = [{"number": o.number, "customer": o.customer.name, "trip": o.trip.number if o.trip_id else "", "driver": o.trip.driver.name if o.trip_id and o.trip.driver_id else "", "dispatched_at": o.dispatched_at, "total": str(o.total)} for o in SalesOrder.objects.filter(status__in=["dispatched", "partially_delivered"]).select_related("customer", "trip", "trip__driver")]
+    rows = [{"number": o.number, "customer": o.customer.name, "trip": o.trip.number if o.trip_id else "", "driver": o.trip.driver.name if o.trip_id and o.trip.driver_id else "", "dispatched_at": o.dispatched_at, "total": str(o.total)} for o in SalesOrder.objects.filter(status__in=["dispatched", "partially_delivered"]).filter(scope.order_q()).select_related("customer", "trip", "trip__driver")]
     return {"columns": ["number", "customer", "trip", "driver", "dispatched_at", "total"], "rows": rows, "totals": {"count": len(rows), "value": str(sum((Decimal(r["total"]) for r in rows), Z))}}
 
 
 def rejected_orders(date_from=None, date_to=None, **_):
     from apps.sales.models import SalesOrder
 
-    qs = _window(SalesOrder.objects.filter(status__in=["rejected", "cancelled"]), "order_date", date_from, date_to).select_related("customer", "rep")
+    qs = _window(SalesOrder.objects.filter(status__in=["rejected", "cancelled"]).filter(scope.order_q()), "order_date", date_from, date_to).select_related("customer", "rep")
     rows = [{"number": o.number, "date": o.order_date, "customer": o.customer.name, "rep": o.rep.name if o.rep_id else "", "status": o.status, "reason": o.rejection_reason, "total": str(o.total)} for o in qs]
     return {"columns": ["number", "date", "customer", "rep", "status", "reason", "total"], "rows": rows, "totals": {"count": len(rows)}}
 
@@ -688,7 +691,7 @@ def rejected_orders(date_from=None, date_to=None, **_):
 def scheme_cost(date_from=None, date_to=None, **_):
     from apps.sales.models import SalesOrderLine
 
-    qs = _window(SalesOrderLine.objects.exclude(order__status__in=["cancelled", "rejected"]), "order__order_date", date_from, date_to).exclude(scheme_names=[])
+    qs = _window(SalesOrderLine.objects.exclude(order__status__in=["cancelled", "rejected"]).filter(scope.order_q("order__")), "order__order_date", date_from, date_to).exclude(scheme_names=[])
     out = defaultdict(lambda: {"discount": Z, "free_qty": Z, "lines": 0})
     for l in qs:
         for n in l.scheme_names or ["(scheme)"]:
@@ -1095,8 +1098,6 @@ def discount_sharing(date_from=None, date_to=None, customer_type=None, customer=
     from apps.sales.models import CreditNoteLine, SalesInvoiceLine
 
     by = {}
-    if customer_type in CUSTOMER_TYPES:
-        by["customer__type"] = CUSTOMER_TYPES[customer_type]
     if customer:
         by["customer_id"] = customer
     maker_of = lambda p: p.supplier or (p.brand.supplier if p.brand_id else None)  # noqa: E731
@@ -1104,7 +1105,7 @@ def discount_sharing(date_from=None, date_to=None, customer_type=None, customer=
 
     lines = [l for l in _inv_lines(date_from, date_to, discount_amount__gt=0, **{f"invoice__{k}": v for k, v in by.items()})
              .select_related("variant__product__brand__supplier").order_by("invoice__date", "invoice__number", "sequence") if wanted(l.variant.product)]
-    returns = list(_window(CreditNoteLine.objects.filter(credit_note__status="posted", discount_amount__gt=0, **{f"credit_note__{k}": v for k, v in by.items()}),
+    returns = list(_window(CreditNoteLine.objects.filter(credit_note__status="posted", discount_amount__gt=0, **{f"credit_note__{k}": v for k, v in by.items()}).filter(scope.credit_q("credit_note__")),
                            "credit_note__date", date_from, date_to).select_related("credit_note__customer", "credit_note__invoice", "variant__product__brand__supplier", "variant__product__supplier")
                    .order_by("credit_note__date", "credit_note__number", "id"))
     funded = _company_per_unit(l.invoice_id for l in lines)
@@ -1212,7 +1213,7 @@ def returns_report(date_from=None, date_to=None, result=None, **_):
     from apps.sales.models import CreditNoteLine, SalesOrder
 
     rows, tied, by_stop = [], set(), defaultdict(list)
-    credits = list(CreditNoteLine.objects.filter(credit_note__status="posted").select_related(
+    credits = list(CreditNoteLine.objects.filter(credit_note__status="posted").filter(scope.credit_q("credit_note__")).select_related(
         "credit_note", "credit_note__customer", "credit_note__invoice", "credit_note__invoice__rep", "credit_note__invoice__order", "credit_note__invoice__delivery_note", "variant", "batch"
     ).prefetch_related("credit_note__lines"))
     for c in credits:
@@ -1231,7 +1232,7 @@ def returns_report(date_from=None, date_to=None, result=None, **_):
         rows.append({"date": on, "order": order, "delivery_note": note, "invoice": invoice, "credit_note": credit_note, "customer": customer, "rep": rep, "item": item,
                      "batch": batch, "qty": str(qty), "reason": reason, "result": res, "cost_value": str(q2(cost)), "credit_value": str(q2(credit))})
 
-    stops = _window(DeliveryNoteLine.objects.filter(qty_returned__gt=0).exclude(delivery_note__status="cancelled"), "delivery_note__delivered_at__date", date_from, date_to).select_related(
+    stops = _window(DeliveryNoteLine.objects.filter(qty_returned__gt=0).exclude(delivery_note__status="cancelled").filter(scope.order_q("delivery_note__order__")), "delivery_note__delivered_at__date", date_from, date_to).select_related(
         "delivery_note", "delivery_note__order", "delivery_note__order__rep", "delivery_note__customer", "delivery_note__invoice", "delivery_note__trip", "variant", "batch")
     for l in stops:
         dn, left, credit, numbers = l.delivery_note, l.qty_returned, Z, []
@@ -1256,7 +1257,7 @@ def returns_report(date_from=None, date_to=None, result=None, **_):
         add(cn.date, inv.order.number if inv is not None and inv.order_id else "", note.number if note is not None else "", inv.number if inv is not None else "", cn.number, cn.customer.name,
             inv.rep.name if inv is not None and inv.rep_id else "", c.variant.name, c.batch.batch_no if c.batch_id else "", c.qty, c.reason or cn.reason or c.get_condition_display(), res, c.qty * c.unit_cost, credit_value(c))
     # a stop refused outright and closed as Customer rejected: the stop's lines are gone, its goods' movements stay
-    for o in SalesOrder.objects.filter(status="rejected").select_related("customer", "rep").prefetch_related("delivery_notes", "invoices"):
+    for o in SalesOrder.objects.filter(status="rejected").filter(scope.order_q()).select_related("customer", "rep").prefetch_related("delivery_notes", "invoices"):
         invoice = next(iter(o.invoices.all()), None)
         for dn in o.delivery_notes.all():
             base = (o.number, dn.number, invoice.number if invoice else "", "", o.customer.name, o.rep.name if o.rep_id else "")
@@ -1300,7 +1301,7 @@ def count_variance_history(date_from=None, date_to=None, **_):
 def trip_register(date_from=None, date_to=None, **_):
     from apps.delivery.models import DeliveryTrip
 
-    qs = _window(DeliveryTrip.objects.all(), "date", date_from, date_to).select_related("driver", "vehicle", "rep", "warehouse")
+    qs = _window(DeliveryTrip.objects.filter(scope.trip_q()), "date", date_from, date_to).select_related("driver", "vehicle", "rep", "warehouse")
     rows = [{"number": t.number, "date": t.date, "driver": t.driver.name if t.driver_id else "", "vehicle": t.vehicle.reg_no if t.vehicle_id else "", "rep": t.rep.name if t.rep_id else "", "status": t.status, "stops": t.stops_count, "delivered": t.delivery_notes.filter(status__in=["delivered", "partially_delivered"]).count(), "cash": str(t.cash_collected), "loaded_value": str(t.loaded_value)} for t in qs]
     return {"columns": ["number", "date", "driver", "vehicle", "rep", "status", "stops", "delivered", "cash", "loaded_value"], "rows": rows, "totals": {"trips": len(rows), "cash": str(sum((Decimal(r["cash"]) for r in rows), Z))}}
 
@@ -1308,7 +1309,7 @@ def trip_register(date_from=None, date_to=None, **_):
 def driver_performance(date_from=None, date_to=None, **_):
     from apps.delivery.models import DeliveryNote
 
-    qs = _window(DeliveryNote.objects.filter(trip__isnull=False), "trip__date", date_from, date_to).select_related("trip__driver")
+    qs = _window(DeliveryNote.objects.filter(trip__isnull=False).filter(scope.order_q("order__")), "trip__date", date_from, date_to).select_related("trip__driver")
     out = defaultdict(lambda: {"stops": 0, "delivered": 0, "failed": 0, "returns": Z})
     for dn in qs:
         d = dn.trip.driver.name if dn.trip.driver_id else "(none)"
@@ -1461,7 +1462,7 @@ def vehicle_usage(date_from=None, date_to=None, **_):
 def delivery_success(date_from=None, date_to=None, **_):
     from apps.delivery.models import DeliveryNote
 
-    qs = _window(DeliveryNote.objects.filter(delivered_at__isnull=False), "delivered_at__date", date_from, date_to)
+    qs = _window(DeliveryNote.objects.filter(delivered_at__isnull=False).filter(scope.order_q("order__")), "delivered_at__date", date_from, date_to)
     counts = dict(qs.values_list("status").annotate(c=Count("id")).values_list("status", "c"))
     total = sum(counts.values())
     reasons = dict(qs.filter(status__in=["failed", "returned"]).values_list("failure_reason").annotate(c=Count("id")).values_list("failure_reason", "c"))
@@ -1472,7 +1473,7 @@ def delivery_success(date_from=None, date_to=None, **_):
 def cash_per_trip(date_from=None, date_to=None, **_):
     from apps.accounting.models import Payment
 
-    qs = _window(Payment.objects.filter(trip__isnull=False, status="posted"), "date", date_from, date_to).select_related("trip", "collected_by")
+    qs = _window(Payment.objects.filter(trip__isnull=False, status="posted").filter(scope.payment_q()), "date", date_from, date_to).select_related("trip", "collected_by")
     rows = [{"trip": r["trip__number"], "date": r["trip__date"], "receipts": r["n"], "amount": str(r["s"] or 0)} for r in qs.values("trip__number", "trip__date").annotate(n=Count("id"), s=Sum("amount")).order_by("-trip__date")]
     return {"columns": ["trip", "date", "receipts", "amount"], "rows": rows, "totals": {"amount": str(sum((Decimal(r["amount"]) for r in rows), Z))}}
 
@@ -1482,9 +1483,9 @@ def collection_report(date_from=None, date_to=None, **_):
     from apps.accounting.models import Payment
     from apps.sales.models import RepCollection
 
-    qs = _window(Payment.objects.filter(direction="in", status="posted", partner_type="customer"), "date", date_from, date_to).select_related("collected_by")
+    qs = _window(Payment.objects.filter(direction="in", status="posted", partner_type="customer").filter(scope.payment_q()), "date", date_from, date_to).select_related("collected_by")
     rows = [{"collector": r["collected_by__full_name"] or "(unknown)", "kind": "staff", "receipts": r["n"], "amount": str(r["s"] or 0)} for r in qs.values("collected_by__full_name").annotate(n=Count("id"), s=Sum("amount"))]
-    rc = _window(RepCollection.objects.exclude(status="cancelled"), "date", date_from, date_to)
+    rc = _window(RepCollection.objects.exclude(status="cancelled").filter(scope.collection_q()), "date", date_from, date_to)
     rows += [{"collector": r["rep__name"], "kind": "rep", "receipts": r["n"], "amount": str(r["s"] or 0)} for r in rc.values("rep__name").annotate(n=Count("id"), s=Sum("amount"))]
     return {"columns": ["collector", "kind", "receipts", "amount"], "rows": rows, "totals": {"amount": str(sum((Decimal(r["amount"]) for r in rows), Z))}}
 
@@ -1496,7 +1497,7 @@ def overdue_list(**_):
     today = timezone.localdate()
     names = _rep_names()
     rows = []
-    for i in SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"], due_date__lt=today).select_related("customer", *[f[len("invoice__"):] for f in SALE_PERSON_RELATED]).order_by("due_date"):
+    for i in SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"], due_date__lt=today).filter(scope.invoice_q()).select_related("customer", *[f[len("invoice__"):] for f in SALE_PERSON_RELATED]).order_by("due_date"):
         rep_id, person = _sale_person(i)
         rows.append({"invoice": i.number, "date": i.date, "due_date": i.due_date, "days_overdue": (today - i.due_date).days if i.due_date else 0, "customer": i.customer.name,
                      "sale_person": names.get(str(rep_id), person) if rep_id else person, "phone": phone_shape(i.customer.phone), "balance": str(i.total - i.paid_amount)})
@@ -1507,7 +1508,7 @@ def overdue_list(**_):
 def cheque_register(cheque_status=None, **_):
     from apps.accounting.models import Payment
 
-    qs = Payment.objects.filter(method="cheque").exclude(status="cancelled")
+    qs = Payment.objects.filter(method="cheque").exclude(status="cancelled").filter(scope.payment_q())
     if cheque_status:
         qs = qs.filter(cheque_status=cheque_status)
     rows = [{"number": p.number, "direction": p.direction, "partner": p.partner_name, "cheque_no": p.cheque_no, "cheque_date": p.cheque_date, "bank": p.cheque_bank, "amount": str(p.amount), "status": p.cheque_status} for p in qs.order_by("cheque_date")]
@@ -1519,7 +1520,7 @@ def credit_utilisation(**_):
     from apps.partners.services import CustomerService
 
     rows = []
-    for c in Customer.objects.filter(credit_limit__gt=0):
+    for c in Customer.objects.filter(credit_limit__gt=0).filter(scope.customer_q()):
         out = CustomerService.outstanding(c)
         rows.append({"code": c.code, "customer": c.name, "credit_limit": str(c.credit_limit), "outstanding": str(out), "utilisation_pct": str((out / c.credit_limit * 100).quantize(Decimal("0.1"))), "available": str(c.credit_limit - out)})
     rows.sort(key=lambda r: -Decimal(r["utilisation_pct"]))
@@ -1555,6 +1556,10 @@ def out_of_area_activity(date_from=None, date_to=None, rep=None, **_):
     from apps.partners.models import GeoFenceEvent
 
     qs = _window(GeoFenceEvent.objects.exclude(verdict="inside"), "occurred_at__date", date_from, date_to).select_related("rep", "fence", "customer")
+    if scope.current()["types"]:
+        qs = qs.filter(customer__type__in=scope.current()["types"])
+    if scope.current()["reps"]:
+        qs = qs.filter(rep_id__in=scope.current()["reps"])
     if rep:
         qs = qs.filter(rep_id=rep)
     rows = [{
@@ -1593,7 +1598,7 @@ def customers_without_area(**_):
     for f in GeoFence.objects.filter(is_active=True):
         covered.update(c.pk for c in GeoFenceService.customers_in(f))
     rows = []
-    for c in Customer.objects.filter(status="active").select_related("route", "territory")[:5000]:
+    for c in Customer.objects.filter(status="active").filter(scope.customer_q()).select_related("route", "territory")[:5000]:
         if c.pk in covered:
             continue
         rows.append({"customer": c.name, "code": c.code, "city": c.city, "route": c.route.name if c.route_id else "",
@@ -1729,7 +1734,7 @@ def sales_tax_register(date_from=None, date_to=None, **_):
     from apps.sales.models import CreditNote, SalesInvoice
 
     rows = []
-    inv_qs = _window(SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "paid", "overdue", "returned"]),
+    inv_qs = _window(SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "paid", "overdue", "returned"]).filter(scope.invoice_q()),
                      "date", date_from, date_to)
     inv_qs = inv_qs.filter(Q(force_tax_type__isnull=False) | Q(tax1_total__gt=0)).select_related("customer")
     for i in inv_qs:
@@ -1743,7 +1748,7 @@ def sales_tax_register(date_from=None, date_to=None, **_):
                      "fbr_status": (f.status if f is not None else "") or "not filed",
                      "fbr_number": (f.fbr_invoice_number if f is not None else "") or ""})
     cn_qs = _window(CreditNote.objects.filter(Q(tax1_total__gt=0) | Q(fed_total__gt=0) | Q(extra_tax_total__gt=0)
-                                              | Q(further_tax_total__gt=0) | Q(wht_total__gt=0), status="posted"),
+                                              | Q(further_tax_total__gt=0) | Q(wht_total__gt=0), status="posted").filter(scope.credit_q()),
                     "date", date_from, date_to)
     for c in cn_qs.select_related("customer", "invoice"):
         rows.append({"date": c.date, "doc": "Credit note", "number": c.number, "customer": c.customer.name,
@@ -1772,14 +1777,14 @@ def advance_tax_register(date_from=None, date_to=None, **_):
     from apps.sales.models import CreditNote, SalesInvoice
 
     rows = []
-    inv_qs = _window(SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "paid", "overdue", "returned"], advance_tax_total__gt=0),
+    inv_qs = _window(SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "paid", "overdue", "returned"], advance_tax_total__gt=0).filter(scope.invoice_q()),
                      "date", date_from, date_to).select_related("customer")
     for i in inv_qs:
         grand = i.total + i.wht_total - i.advance_tax_total
         rows.append({"date": i.date, "doc": "Invoice", "number": i.number, "customer": i.customer.name,
                      "ntn_cnic": (i.customer.ntn or i.customer.cnic or "").strip(), "registration": i.customer.fbr_registration_type or "",
                      "grand_total": str(grand), "rate": str(i.advance_tax_rate), "advance_tax": str(i.advance_tax_total)})
-    cn_qs = _window(CreditNote.objects.filter(status="posted", advance_tax_total__gt=0), "date", date_from, date_to).select_related("customer", "invoice")
+    cn_qs = _window(CreditNote.objects.filter(status="posted", advance_tax_total__gt=0).filter(scope.credit_q()), "date", date_from, date_to).select_related("customer", "invoice")
     for c in cn_qs:
         grand = c.total + c.wht_total - c.advance_tax_total
         rows.append({"date": c.date, "doc": "Credit note", "number": c.number + (f" (against {c.invoice.number})" if c.invoice_id else ""),

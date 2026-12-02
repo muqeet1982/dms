@@ -131,6 +131,10 @@ def daily_sheet(date_from=None, date_to=None, rep=None, **_):
     if rep:
         # an order taken in the office has no rep of its own: the trip's sales rep sold it, as every sales report reads it
         orders = orders.filter(Q(rep_id=rep) | Q(rep__isnull=True, trip__rep_id=rep))
+    from . import scope
+
+    if scope.current()["types"]:
+        orders = orders.filter(customer__type__in=scope.current()["types"])
     month = defaultdict(dict)
 
     def seller(o):
