@@ -601,7 +601,12 @@ class TenantUserViewSet(ExportableMixin, viewsets.ModelViewSet):
             supplier = Supplier.objects.filter(pk=supplier_id).first()
             if supplier is None:
                 raise DomainError("That supplier is not on this company.", code="bad_supplier", status_code=400)
-            name = (data.get("user", {}) or {}).get("full_name") or (membership.user.full_name if membership else "Rep")
+            # a login that sold for this supplier before gets its own rep back (its customers, areas, orders and map
+            # history), not a blank copy under the same name — the copy is what showed two "Irfan Aleem"s (2 Dec 2026)
+            old = self._own_rep(membership, data, supplier)
+            if old is not None:
+                return old
+            name =(data.get("user", {}) or {}).get("full_name") or (membership.user.full_name if membership else "Rep")
             return SupplierRep.objects.create(
                 supplier=supplier, code=next_number("supplier_rep", unique_for=(SupplierRep, "code")), name=name,
                 email=(data.get("user", {}) or {}).get("email") or "",
@@ -612,6 +617,25 @@ class TenantUserViewSet(ExportableMixin, viewsets.ModelViewSet):
             "customers of its own.",
             code="rep_required", status_code=400,
         )
+
+    @staticmethod
+    def _own_rep(membership, data, supplier):
+        """The rep record this login already has for `supplier` (it was a rep, then office staff, now a rep again)."""
+        from django.contrib.auth import get_user_model
+
+        from apps.partners.models import SupplierRep
+
+        user = membership.user if membership is not None else None
+        if user is None:
+            email = ((data.get("user", {}) or {}).get("email") or "").strip()
+            user = get_user_model().objects.filter(email__iexact=email).first() if email else None
+        if user is None:
+            return None
+        rep = SupplierRep.objects.filter(user=user, supplier=supplier).order_by("-is_active", "created_at").first()
+        if rep is not None and not rep.is_active:
+            rep.is_active = True
+            rep.save(update_fields=["is_active"])
+        return rep
 
     def _roles(self, ids):
         if ids is None:

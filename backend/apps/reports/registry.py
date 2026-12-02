@@ -49,7 +49,7 @@ REPORTS = {
                     {"name": "show", "type": "select", "label": "Show", "options": ["Sales and returns", "Sales only", "Returns only"], "default": "Sales and returns"}],
                     "query": ops.daily_sales, "perm": OPS},
     "sales_by_customer": {"title": "Sales by customer", "area": "sales", "params": DATE_RANGE + [{"name": "customer_type", "type": "select", "options": ["", "Salon", "Retailer", "Wholesaler", "LMT", "Other"]}], "query": ops.sales_by_customer, "perm": OPS, "saved_filters": False},
-    "sales_by_territory": {"title": "Sales by territory", "area": "sales", "params": DATE_RANGE, "query": ops.sales_by_territory, "perm": OPS},
+    "sales_by_territory": {"title": "Sales by area", "area": "sales", "params": DATE_RANGE, "query": ops.sales_by_territory, "perm": OPS},
     "sales_by_route": {"title": "Sales by route", "area": "sales", "params": DATE_RANGE, "query": ops.sales_by_route, "perm": OPS},
     "sales_by_rep": {"title": "Sales by Sale Person", "area": "sales", "params": DATE_RANGE, "query": ops.sales_by_rep, "perm": OPS},
     "product_by_rep": {"title": "Products by Sale Person", "area": "sales", "params": DATE_RANGE + [{"name": "rep", "type": "rep", "label": "Sale Person"}], "query": ops.product_by_rep, "perm": OPS},

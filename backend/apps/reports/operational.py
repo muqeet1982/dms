@@ -628,16 +628,48 @@ def pending_payments(due_within="Next 7 days", pay_type=None, rep=None, customer
             "export_columns": cols[:-1]}
 
 
+def _area_of():
+    """
+    A shop's area: its territory, else its route's territory, else the working area on the map its pin falls in
+    (owner, 2 Dec 2026: "sales by territory meaning area wise … why showing no territory?" — TDN's shops carry no
+    territory, but their pins sit in the working areas drawn for the reps).
+    """
+    from apps.partners.geofence import contains, coords
+    from apps.partners.models import GeoFence
+
+    fences = list(GeoFence.objects.filter(is_active=True).order_by("name"))
+    seen = {}
+
+    def area(c):
+        if c.pk in seen:
+            return seen[c.pk]
+        if c.territory_id:
+            got = (str(c.territory_id), c.territory.name)
+        elif c.route_id and c.route.territory_id:
+            got = (str(c.route.territory_id), c.route.territory.name)
+        else:
+            pin = coords({"lat": c.gps_lat, "lng": c.gps_lng})
+            fence = next((f for f in fences if pin and contains(f, pin)), None)
+            got = (f"fence:{fence.pk}", fence.name) if fence else ("", "(no area)")
+        seen[c.pk] = got
+        return got
+    return area
+
+
 def sales_by_territory(date_from=None, date_to=None, **_):
-    area = lambda c: (str(c.territory_id), c.territory.name if c.territory_id else "(no territory)")
-    out = _group(_inv_lines(date_from, date_to).select_related("invoice__customer__territory", "invoice__customer__route"), lambda l: area(l.invoice.customer)[0], lambda l: area(l.invoice.customer)[1])
-    return _with_returns(out, date_from, date_to, lambda l: area(l.credit_note.customer))
+    area = _area_of()
+    out = _group(_inv_lines(date_from, date_to).select_related("invoice__customer__territory", "invoice__customer__route__territory"), lambda l: area(l.invoice.customer)[0], lambda l: area(l.invoice.customer)[1])
+    out = _with_returns(out, date_from, date_to, lambda l: area(l.credit_note.customer))
+    out["column_labels"] = {**out.get("column_labels", {}), "label": "Area"}
+    return out
 
 
 def sales_by_route(date_from=None, date_to=None, **_):
     road = lambda c: (str(c.route_id), c.route.name if c.route_id else "(no route)")
     out = _group(_inv_lines(date_from, date_to).select_related("invoice__customer__route"), lambda l: road(l.invoice.customer)[0], lambda l: road(l.invoice.customer)[1])
-    return _with_returns(out, date_from, date_to, lambda l: road(l.credit_note.customer))
+    out = _with_returns(out, date_from, date_to, lambda l: road(l.credit_note.customer))
+    out["column_labels"] = {**out.get("column_labels", {}), "label": "Route"}
+    return out
 
 
 def sales_by_period(date_from=None, date_to=None, granularity="day", **_):

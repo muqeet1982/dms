@@ -279,3 +279,28 @@ def test_a_platform_admin_viewing_as_a_user_has_exactly_that_users_rights(api, t
     assert admin.post(f"/api/v1/users/{made.data['id']}/login-as", {}, format="json").status_code == 200
     assert admin.get("/api/v1/settings/discount-contributions").status_code == 403, "as the user: only the user's rights"
     assert admin.get("/api/v1/sales-orders").status_code == 200, "what the user may do still works"
+
+
+def test_a_login_made_a_rep_again_gets_its_own_rep_back_not_a_copy(api, tenant, roles):
+    """
+    TDN 2 Dec 2026: Irfan Aleem was a rep, then office staff, then a rep again, and the last step made a blank
+    second rep under his name — the trip form listed him twice and his login lost his customers and history.
+    """
+    from apps.partners.models import SupplierRep
+
+    supplier = _supplier(tenant)
+    made = api.post("/api/v1/users", {
+        "full_name": "Back Again", "email": "back.again@probe.pk", "password": "Abcd-1234!",
+        "roles": [str(roles["field"].id)], "rep_for_supplier": str(supplier.id),
+    }, format="json")
+    assert made.status_code == 201, made.content
+    first = made.data["supplier_rep"]
+
+    off = api.patch(f"/api/v1/users/{made.data['id']}", {"roles": [str(roles["office"].id)]}, format="json")
+    assert off.status_code == 200 and not off.data["supplier_rep"]
+
+    back = api.patch(f"/api/v1/users/{made.data['id']}", {"roles": [str(roles["field"].id)], "rep_for_supplier": str(supplier.id)}, format="json")
+    assert back.status_code == 200, back.content
+    assert str(back.data["supplier_rep"]) == str(first), "the same rep record, with its customers and history"
+    with tenant_context(tenant, tenant.owner):
+        assert SupplierRep.objects.filter(name="Back Again").count() == 1
