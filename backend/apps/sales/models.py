@@ -196,6 +196,15 @@ class SalesInvoice(OtherTaxTotalsMixin, DocumentModel):
         """Money actually received — the settled amount less what returns and a settlement discount settled."""
         return self.paid_amount - self.credited_amount - (self.settled_amount or 0)
 
+    @property
+    def payment_mode(self):
+        """
+        "cash" or "credit", as its order was taken (owner, 3 Dec 2026: "same like sale order"); no order, or an older order
+        that never said, goes by the shop's credit days — the rule a new order defaults to and the sales reports use.
+        """
+        mode = self.order.payment_mode if self.order_id else ""
+        return mode or ("credit" if (self.customer.credit_days or 0) else "cash")
+
 
 class SalesInvoiceLine(OtherTaxLineMixin, TaxLineMixin, TenantModel):
     # a typed per-line tax % (owner, 24 Oct 2026): beats the product's GST Rate and the invoice's rate while

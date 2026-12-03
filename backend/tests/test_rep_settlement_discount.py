@@ -66,6 +66,7 @@ def test_a_rep_reads_the_shops_open_invoices_oldest_first(rep_shop):
     assert [x["number"] for x in rows] == [s["inv1"]["number"], s["inv2"]["number"]]
     assert D(rows[0]["balance"]) == D(s["inv1"]["total"]) and rows[0]["settlement_limit"] == "50" and r.data["settlement_limit"] == "50"
     assert {"id", "number", "date", "due_date", "total", "balance", "days_overdue", "status"} <= set(rows[0])
+    assert rows[0]["payment_mode"] in ("cash", "credit"), "Cash or Credit, as the office's invoice list shows it (3 Dec 2026)"
 
 
 def test_a_shop_that_is_not_the_reps_is_not_found(rep_shop, tenant):

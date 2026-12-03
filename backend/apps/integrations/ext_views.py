@@ -1247,7 +1247,8 @@ class ExtShopInvoicesView(ExtBase):
     `GET /ext/v1/customers/{pk}/invoices?open=1` — a shop's invoices for the rep who has it, oldest first (owner, 27 Nov
     2026: Collect Cash showed "No open invoices" for a shop that owed, because a rep may not read the office's invoice
     list). A branch answers for its whole account: branches share one balance. `settlement_limit` is how short an invoice
-    may be closed with `settle_short` on POST /ext/v1/collections.
+    may be closed with `settle_short` on POST /ext/v1/collections. `payment_mode` is "cash" or "credit", as on the office's
+    invoice list.
     """
 
     def get(self, request, pk):
@@ -1266,13 +1267,14 @@ class ExtShopInvoicesView(ExtBase):
         limit = str(Decimal(str(get_current_tenant().setting("settlement_discount_limit") or 0)))
         today = timezone.localdate()
         rows = []
-        for inv in qs.order_by("date", "created_at", "number")[:200]:   # the order a collection is allocated in
+        for inv in qs.select_related("order", "customer").order_by("date", "created_at", "number")[:200]:   # the order a collection is allocated in
             balance = inv.total - inv.paid_amount
             if str(request.query_params.get("open", "")).lower() in ("1", "true", "yes") and balance <= 0:
                 continue
             late = (today - inv.due_date).days if inv.due_date and balance > 0 and inv.due_date < today else 0
             rows.append({"id": str(inv.id), "number": inv.number, "date": inv.date, "due_date": inv.due_date, "total": str(inv.total),
-                         "paid": str(inv.paid_amount), "balance": str(balance), "days_overdue": late, "status": inv.status, "settlement_limit": limit})
+                         "paid": str(inv.paid_amount), "balance": str(balance), "days_overdue": late, "status": inv.status, "settlement_limit": limit,
+                         "payment_mode": inv.payment_mode})   # "cash" or "credit" (owner, 3 Dec 2026)
         return Response({"results": rows, "settlement_limit": limit})
 
 

@@ -401,15 +401,7 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
     tax2_name = serializers.CharField(source="tax2_type.name", read_only=True, default="")
 
     
-    payment_mode = serializers.SerializerMethodField()
-
-    def get_payment_mode(self, obj):
-        """
-        Cash or Credit, as the order was taken (owner, 3 Dec 2026: "same like sale order"); an invoice with no order, or an
-        older order that never said, goes by the shop's credit days — the rule new orders default to, and the reports' rule.
-        """
-        mode = obj.order.payment_mode if obj.order_id else ""
-        return mode or ("credit" if (obj.customer.credit_days or 0) else "cash")
+    payment_mode = serializers.CharField(read_only=True)   # Cash or Credit (SalesInvoice.payment_mode)
 
     def get_sales_person(self, obj):
         if obj.rep_id:
