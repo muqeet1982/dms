@@ -89,7 +89,7 @@ def _flat_headers(result, cols):
         for _ in range(g["span"]):
             if i < len(cols):
                 sub = _col_label(result, cols[i])
-                out.append(f"{g['label']} {sub}".strip())
+                out.append(f"{g['label']} {sub}".strip() if g.get("prefix", True) else sub)   # "prefix": False — the heading only groups
                 i += 1
     out.extend(_col_label(result, c) for c in cols[i:])
     return out

@@ -34,13 +34,13 @@ def test_excel_and_csv_leave_out_the_unticked_columns_and_their_totals(api, exce
     _billed(api, excel_on, w, w["rep"], "4", "cash")
     on = timezone.localdate()
 
-    every = [c.value for c in _book(api, "sales_by_rep", **_params(on))[1]]
+    every = [c.value for c in _book(api, "sales_by_rep", **_params(on))[2]]   # row 1 is the group headings (3 Dec 2026)
     assert "COGS" in every and "Gross Margin" in every and not [h for h in every if "Billed" in h or "Credited" in h]
 
     sheet = _book(api, "sales_by_rep", **_params(on, hide_columns="cogs,gross_margin,margin_pct"))
-    heads = [c.value for c in sheet[1]]
+    heads = [c.value for c in sheet[2]]
     assert heads == [h for h in every if h not in ("COGS", "Gross Margin", "Margin %")]
-    assert [c.value for c in sheet[2]][0] == "Talha" and len([c for c in sheet[2] if c.value is not None]) == len(heads)
+    assert [c.value for c in sheet[3]][0] == "Talha" and len([c for c in sheet[3] if c.value is not None]) == len(heads)
     first_column = [row[0].value for row in sheet.iter_rows()]
     assert "sales" in first_column and not {"cogs", "gross_margin"} & set(first_column), "no total of a column left out"
 
@@ -64,8 +64,8 @@ def test_print_and_pdf_leave_them_out_too(api, excel_on, world, monkeypatch):
     monkeypatch.setattr(loader, "render_to_string", spy)
     r = api.get("/api/v1/reports/sales_by_rep", _params(timezone.localdate(), format="pdf", hide_columns="cogs,gross_margin,margin_pct,invoices"))
     assert r.status_code == 200 and r.content.startswith(b"%PDF-")
-    assert seen["cols"] == ["label", "qty", "sales", "returns", "net_sales", "cash_sales", "credit_sales", "received", "outstanding", "company_share"]
-    assert len(seen["rows"][0]["cells"]) == 10 and not {"cogs", "gross_margin", "margin_pct"} & set(seen["totals"])
+    assert seen["cols"] == ["label", "qty", "sales", "returns", "net_sales", "cash_sales", "credit_sales", "tax", "net_bill", "received", "pending", "company_share"]
+    assert len(seen["rows"][0]["cells"]) == 12 and not {"cogs", "gross_margin", "margin_pct"} & set(seen["totals"])
     assert "hide_columns" not in seen["params"], "not printed as a filter"
 
 
@@ -151,8 +151,8 @@ def test_a_row_whose_cost_nets_to_nothing_reads_zero(api, excel_on, world):
     row = next(r for r in data["rows"] if r["label"] == "Talha")
     assert D(row["net_sales"]) == 0 and row["cogs"] == "0" and row["gross_margin"] == "0", row
     book = _book(api, "sales_by_rep", **_params(on))
-    heads = [c.value for c in book[1]]
-    assert book[2][heads.index("COGS")].value == 0, "a figure in Excel, not the text 0E-7"
+    heads = [c.value for c in book[2]]
+    assert book[3][heads.index("COGS")].value == 0, "a figure in Excel, not the text 0E-7"
 
 
 def test_plain_figures_leaves_everything_else_as_it_was():

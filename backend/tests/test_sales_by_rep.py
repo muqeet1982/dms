@@ -327,8 +327,8 @@ def test_the_original_report_is_back_and_its_names_open_the_sheet(api, tenant, w
     assert api.post(f"/api/v1/sales-orders/{order.pk}/invoice", {"post": True}, format="json").status_code == 201
 
     summary = api.get("/api/v1/reports/sales_by_rep", {"date_from": on.isoformat(), "date_to": on.isoformat()}).data
-    assert summary["columns"] == ["label", "qty", "sales", "returns", "net_sales", "cash_sales", "credit_sales", "received", "outstanding", "company_share", "cogs", "gross_margin", "margin_pct", "invoices"], "the original columns, with the additions"
-    assert summary["totals"] and not summary.get("totals_in_rows") and not summary.get("header_groups")
+    assert summary["columns"] == ["label", "qty", "sales", "returns", "net_sales", "cash_sales", "credit_sales", "tax", "net_bill", "received", "pending", "company_share", "cogs", "gross_margin", "margin_pct", "invoices"], "grouped as the owner asked, 3 Dec 2026"
+    assert summary["totals"] and not summary.get("totals_in_rows") and sum(g["span"] for g in summary["header_groups"]) == len(summary["columns"])
     row = next(r for r in summary["rows"] if r["label"] == "Talha")
     assert D(row["qty"]) == 4 and D(row["sales"]) == 400 and row["invoices"] == 1
     assert summary["drill"] == {"column": "label", "report": "rep_daily_sheet", "param": "rep"}
@@ -448,12 +448,12 @@ def test_the_main_report_shows_what_came_in_and_what_is_still_owed(api, tenant, 
     data = _summary(api)
     talha = next(r for r in data["rows"] if r["label"] == "Talha")
     anza = next(r for r in data["rows"] if r["label"] == "Anza")
-    assert D(talha["received"]) == D("150") and D(talha["outstanding"]) == D("450"), "250 + 200 still owed, the returned 100 is neither"
-    assert D(anza["received"]) == 0 and D(anza["outstanding"]) == D("300")
+    assert D(talha["received"]) == D("150") and D(talha["pending"]) == D("450"), "250 + 200 still owed, the returned 100 is neither"
+    assert D(anza["received"]) == 0 and D(anza["pending"]) == D("300")
     assert D(talha["invoices"]) == 3, "each invoice counted once, however many lines it has"
     t = data["totals"]
-    assert D(t["received"]) == D("150") and D(t["outstanding"]) == D("750")
-    assert list(t)[:7] == ["sales", "returns", "net_sales", "cash_sales", "credit_sales", "received", "outstanding"]
+    assert D(t["received"]) == D("150") and D(t["pending"]) == D("750")
+    assert list(t)[:9] == ["sales", "returns", "net_sales", "cash_sales", "credit_sales", "tax", "net_bill", "received", "pending"]
 
 
 def test_an_invoice_with_many_lines_is_counted_once(api, tenant, world):
@@ -469,4 +469,43 @@ def test_an_invoice_with_many_lines_is_counted_once(api, tenant, world):
     issue_order(api, order.pk)
     assert api.post(f"/api/v1/sales-orders/{order.pk}/invoice", {"post": True}, format="json").status_code == 201
     row = next(r for r in _summary(api)["rows"] if r["label"] == "Talha")
-    assert D(row["sales"]) == D("300") and D(row["outstanding"]) == D("300"), "not 600"
+    assert D(row["sales"]) == D("300") and D(row["pending"]) == D("300"), "not 600"
+
+
+def test_a_return_comes_off_the_sale_it_returns_and_every_column_adds_up(api, tenant, world):
+    """
+    Owner, 3 Dec 2026: "if sale then return then what should be the sale and what cash, or credit. what is received and
+    pending". A cash sale of 400 and a credit sale of 200; 100 of the cash sale comes back NEXT month and 150 is paid on the
+    credit one. This month then reads Sales 600, Returns 100, Net 500 = Cash 300 + Credit 200, and Net Bill 500 = Received
+    150 + Pending 350 — the old report kept the return out (it was dated next month) while its money had gone.
+    """
+    from datetime import timedelta
+
+    from apps.accounting.services import PaymentService
+    from apps.sales.models import CreditNote, SalesInvoice
+    from apps.sales.services import CreditNoteService
+
+    w = world
+    cash_order = _billed(api, tenant, w, w["rep"], "4", "cash")
+    credit_order = _billed(api, tenant, w, w["rep"], "2", "credit")
+    with tenant_context(tenant, tenant.owner):
+        cash_inv = SalesInvoice.objects.get(order_id=cash_order.pk)
+        credit_inv = SalesInvoice.objects.get(order_id=credit_order.pk)
+        line = cash_inv.lines.first()
+        from apps.delivery.models import DeliveryNote
+
+        DeliveryNote.objects.filter(order_id=cash_order.pk).update(status="delivered")
+        cn = CreditNoteService.post(CreditNoteService.create(customer=cash_inv.customer, invoice=cash_inv, reason="back", lines=[
+            {"variant": line.variant, "qty": D("1"), "unit_price": str(line.unit_price), "unit_cost": str(line.unit_cost), "condition": "damaged", "restock": False}]))
+        CreditNote.objects.filter(pk=cn.pk).update(date=timezone.localdate() + timedelta(days=40))
+        PaymentService.record(direction="in", partner_type="customer", partner_id=str(w["cust"].id), amount=D("150"), method="cash",
+                              allocations=[{"document_type": "sales_invoice", "document_id": str(credit_inv.pk), "amount": D("150")}], auto_allocate=False)
+
+    data = _summary(api)
+    r = next(x for x in data["rows"] if x["label"] == "Talha")
+    got = {k: D(r[k]) for k in ("sales", "returns", "net_sales", "cash_sales", "credit_sales", "tax", "net_bill", "received", "pending")}
+    assert got == {"sales": 600, "returns": 100, "net_sales": 500, "cash_sales": 300, "credit_sales": 200, "tax": 0, "net_bill": 500,
+                   "received": 150, "pending": 350}, got
+    assert D(r["qty"]) == 5, "the unit that came back is off the quantity too"
+    labels = {g["label"] for g in data["header_groups"]}
+    assert {"Sales (before tax)", "Net Sales by", "Money (with tax)", "Margin"} <= labels and data["column_lines"]

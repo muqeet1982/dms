@@ -189,7 +189,7 @@ def sales_by_supplier(date_from=None, date_to=None, **_):
     return _with_returns(out, date_from, date_to, maker)
 
 
-def _net_of_returns(out, date_from, date_to, by_type, key_of=None, blank=None, keep=None):
+def _net_of_returns(out, date_from, date_to, by_type, key_of=None, blank=None, keep=None, on_invoices=False, each=None):
     """
     Returns in the same period, by credit-note date (as the ledger's Sales Returns), taken off each row's sales: Returns
     and Net Sales, the returned qty off Qty, the returned goods' cost off COGS and the company's share of their discount off
@@ -197,14 +197,31 @@ def _net_of_returns(out, date_from, date_to, by_type, key_of=None, blank=None, k
     and by sale person counted every sale in full — November had 111 credit notes (600,612) and 49 TDN customers who sent
     back all they bought still showed their full sales (owner, 24 Nov 2026). `key_of(credit note)` → (row key, label);
     a key with returns and no sale in the period gets a row of its own (with `blank` for the caller's other columns).
+
+    `on_invoices`: the returns on the period's invoices instead, whenever they came back (a return with no invoice still by
+    its own date), so every column of a report is about the same invoices — Sales by Sale Person (owner, 3 Dec 2026).
+    `each(line, value)` sees every return line with its value before tax.
     """
     from apps.sales.models import CreditNoteLine
 
     key_of = key_of or (lambda l: (str(l.credit_note.customer_id), l.credit_note.customer.name))
-    cnl = _window(CreditNoteLine.objects.filter(credit_note__status="posted", **by_type).filter(scope.credit_q("credit_note__")).select_related(
+    cnl = CreditNoteLine.objects.filter(credit_note__status="posted", **by_type).filter(scope.credit_q("credit_note__")).select_related(
         "variant__product__brand", "variant__product__supplier", "credit_note__customer__territory", "credit_note__customer__route",
         "credit_note__invoice__rep", "credit_note__invoice__order__rep", "credit_note__invoice__order__trip__rep",
-        "credit_note__invoice__delivery_note__trip__rep"), "credit_note__date", date_from, date_to)
+        "credit_note__invoice__delivery_note__trip__rep", "credit_note__invoice__order", "credit_note__invoice__customer")
+    if on_invoices:
+        def within(field):
+            q = Q()
+            if date_from:
+                q &= Q(**{f"{field}__gte": date_from})
+            if date_to:
+                q &= Q(**{f"{field}__lte": date_to})
+            return q
+        cnl = cnl.filter((Q(credit_note__invoice__isnull=False) & within("credit_note__invoice__date")
+                          & Q(credit_note__invoice__status__in=["posted", "partially_paid", "paid", "overdue", "returned"]))
+                         | (Q(credit_note__invoice__isnull=True) & within("credit_note__date")))
+    else:
+        cnl = _window(cnl, "credit_note__date", date_from, date_to)
     if keep is not None:
         cnl = [l for l in cnl if keep(l)]
     unfunded = _returned_shares(cnl)
@@ -214,7 +231,10 @@ def _net_of_returns(out, date_from, date_to, by_type, key_of=None, blank=None, k
         key, name = got[0], got[1]
         b = back[key]
         b["extra"] = got[2] if len(got) > 2 else {}
-        b["value"] += l.line_total - l.tax1_amount - l.tax2_amount - l.fed_amount - l.extra_tax_amount - l.further_tax_amount
+        value = l.line_total - l.tax1_amount - l.tax2_amount - l.fed_amount - l.extra_tax_amount - l.further_tax_amount
+        b["value"] += value
+        if each is not None:
+            each(l, value)
         b["share"] += unfunded[l.pk]
         b["cost"] += l.qty * l.unit_cost
         b["qty"] += l.qty
@@ -299,44 +319,70 @@ def _sold_on_credit(invoice):
 
 
 def sales_by_rep(date_from=None, date_to=None, **_):
+    """
+    Sales by Sale Person — the period's invoices and what became of them (owner, 3 Dec 2026: "column data is not matching
+    and not correct. if sale then return then what should be the sale and what cash, or credit. what is received and
+    pending"). Every column is about the same invoices: Returns are the goods that came back on them, whenever they came
+    back — the old report took the month's returns by credit-note date, so a November sale returned in December stayed
+    sold while its money had gone, and Cash + Credit were before returns while Net Sales was after. Now each row reads
+
+        Sales − Returns = Net Sales = Cash Sales + Credit Sales           (before tax)
+        Net Sales + Tax = Net Bill = Received + Pending                   (a settlement discount noted under Received)
+
+    Cash or Credit is the invoice's (SalesInvoice.payment_mode: as its order was taken, else the shop's credit days).
+    """
     lines = _inv_lines(date_from, date_to).select_related("invoice__order", "invoice__customer", *SALE_PERSON_RELATED)
     names = _rep_names()
     out = _group(lines, lambda l: _sale_person(l.invoice)[0], lambda l: names.get(str(_sale_person(l.invoice)[0]), _sale_person(l.invoice)[1]))
     out["drill"] = {"column": "label", "report": "rep_daily_sheet", "param": "rep"}   # a rep's name opens their daily sheet
-    out["column_labels"] = {"label": "Sale Person"}   # owner, 8 Nov 2026: "Sales by Sale Person"
 
-    # how much of it was sold on cash and how much on credit (owner, 5 Nov 2026): the two add up to Sales
-    credit, returns, received, outstanding, counted = defaultdict(lambda: Z), defaultdict(lambda: Z), defaultdict(lambda: Z), defaultdict(lambda: Z), set()
-    # Sales is before tax; what was billed, returned, received and is still owed include it — Billed (Incl. Tax) makes the
-    # last four add up on a tax invoice (Billed = Returns + Received + Outstanding), owner 24 Nov 2026
-    billed = defaultdict(lambda: Z)
+    def zero():
+        return defaultdict(lambda: Z)
+    cash, credit, billed, returned, received, settled, pending, counted = zero(), zero(), zero(), zero(), zero(), zero(), zero(), set()
     for l in lines:
         rep = str(_sale_person(l.invoice)[0])
-        if _sold_on_credit(l.invoice):
-            credit[rep] += _net_sales(l)
+        (credit if l.invoice.payment_mode == "credit" else cash)[rep] += _net_sales(l)
         if l.invoice_id not in counted:
-            # the money that has come in on these invoices and what is still owed on them (owner, 5 Nov 2026). What a
-            # credit note settled is neither: those goods came back, no money did.
+            # the money side, tax included: billed = returned (credit notes on it) + received + settled short + pending
             counted.add(l.invoice_id)
             billed[rep] += l.invoice.total
-            returns[rep] += l.invoice.credited_amount   # credit on these invoices, tax included — the money side
+            returned[rep] += l.invoice.credited_amount
             received[rep] += l.invoice.cash_paid
-            outstanding[rep] += l.invoice.balance
-    for r in out["rows"]:
-        r["credit_sales"] = str(credit[r["key"]])
-        r["cash_sales"] = str(Decimal(r["sales"]) - credit[r["key"]])
-        r["billed"] = str(billed[r["key"]])
-        r["credited"] = str(returns[r["key"]])
-        r["received"] = str(received[r["key"]])
-        r["outstanding"] = str(outstanding[r["key"]])
-    # returns in the period (credit-note date) come off the sales side, as in Sales by customer (owner, 24 Nov 2026)
-    _net_of_returns(out, date_from, date_to, by_type={},
+            settled[rep] += l.invoice.settled_amount or Z
+            pending[rep] += l.invoice.balance
+
+    def took_back(l, value):   # a return comes off the cash or credit sales of the invoice it returns
+        inv = l.credit_note.invoice
+        rep = str(_sale_person(inv)[0]) if inv is not None else "None"
+        mode = inv.payment_mode if inv is not None else ("credit" if l.credit_note.customer.credit_days else "cash")
+        (credit if mode == "credit" else cash)[rep] -= value
+
+    _net_of_returns(out, date_from, date_to, by_type={}, on_invoices=True, each=took_back,
                     key_of=lambda l: (str(_sale_person(l.credit_note.invoice)[0]), names.get(str(_sale_person(l.credit_note.invoice)[0]), _sale_person(l.credit_note.invoice)[1])) if l.credit_note.invoice_id else ("None", "No Sale Person"),
-                    blank={k: "0" for k in ("cash_sales", "credit_sales", "billed", "credited", "received", "outstanding")})
-    # Billed and Credited (both incl. tax) are worked out but not shown (owner, 25 Nov 2026: hide them)
-    out["columns"] = ["label", "qty", "sales", "returns", "net_sales", "cash_sales", "credit_sales", "received", "outstanding", "company_share", "cogs", "gross_margin", "margin_pct", "invoices"]
-    out["column_labels"].update(MARGIN_LABELS)
-    out["totals"] = _sales_totals(out, ("sales", "returns", "net_sales", "cash_sales", "credit_sales", "received", "outstanding", "company_share", "cogs", "gross_margin"))
+                    blank={})
+    sold = set(billed)   # the rows with invoices (a return with no invoice has no bill)
+    for r in out["rows"]:
+        k = r["key"]
+        net_bill = billed[k] - returned[k]
+        r.update({
+            "cash_sales": str(_no_crumbs(cash[k])), "credit_sales": str(_no_crumbs(credit[k])),
+            # tax is what the bill carries over the sales: GST, FED and the rest, and the advance income tax
+            "tax": str(_no_crumbs(net_bill - Decimal(r["net_sales"])) if k in sold else Z),
+            "net_bill": str(net_bill), "received": str(received[k]), "pending": str(pending[k]),
+            "settled": str(settled[k]),
+            "settled_note": f"settlement discount {settled[k]:,.2f}" if settled[k] else "",
+        })
+    out["columns"] = ["label", "qty", "sales", "returns", "net_sales", "cash_sales", "credit_sales", "tax", "net_bill", "received", "pending",
+                      "company_share", "cogs", "gross_margin", "margin_pct", "invoices"]
+    out["header_groups"] = [{"label": "", "span": 1}, {"label": "Sales (before tax)", "span": 4, "prefix": False},
+                            {"label": "Net Sales by", "span": 2, "prefix": False}, {"label": "Money (with tax)", "span": 4, "prefix": False},
+                            {"label": "Margin", "span": 4, "prefix": False}, {"label": "", "span": 1}]
+    out["column_lines"] = True
+    out["column_labels"] = {**MARGIN_LABELS, "label": "Sale Person", "qty": "Net Qty", "cash_sales": "Cash", "credit_sales": "Credit",
+                            "tax": "Tax", "net_bill": "Net Bill", "received": "Received", "pending": "Pending"}
+    out["notes"] = {"received": "settled_note"}
+    out["totals"] = _sales_totals(out, ("sales", "returns", "net_sales", "cash_sales", "credit_sales", "tax", "net_bill", "received", "pending",
+                                        "company_share", "cogs", "gross_margin"))
     return out
 
 
@@ -357,7 +403,7 @@ def product_by_rep(date_from=None, date_to=None, rep=None, **_):
     lines = [l for l in _inv_lines(date_from, date_to).select_related("invoice__order", *SALE_PERSON_RELATED) if not rep or str(person(l.invoice)[0]) == str(rep)]
     out = _group(lines, lambda l: f"{person(l.invoice)[0]}|{l.variant_id}", lambda l: l.variant.name,
                  lambda l: {"sale_person": called(l.invoice), "codes": codes(l.variant), "item_code": l.variant.product.item_code})
-    _net_of_returns(out, date_from, date_to, by_type={},
+    _net_of_returns(out, date_from, date_to, by_type={}, on_invoices=True,   # as Sales by Sale Person counts them (3 Dec 2026)
                     key_of=lambda l: (f"{person(l.credit_note.invoice)[0]}|{l.variant_id}", l.variant.name,
                                       {"sale_person": called(l.credit_note.invoice), "codes": codes(l.variant), "item_code": l.variant.product.item_code}),
                     keep=(lambda l: str(person(l.credit_note.invoice)[0]) == str(rep)) if rep else None)

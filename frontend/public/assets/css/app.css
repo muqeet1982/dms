@@ -42,6 +42,10 @@
 .report-grouped thead th.rg-sep { border-left: 1px solid rgba(255,255,255,.28) !important; }
 .report-grouped tbody td.rg-sep { border-left: 1px solid #dde1e8; }
 .report-grouped tbody td { font-size: 12.5px; }
+/* a line between every column, a darker one between groups (Sales by Sale Person, owner 3 Dec 2026) */
+.report-lines tbody td + td, .report-lines thead tr.rg-sub th + th { border-left: 1px solid #eceef2; }
+.report-lines tbody td.rg-sep { border-left: 2px solid #c3c8d2 !important; }
+.report-lines thead th.rg-sep { border-left: 2px solid rgba(255,255,255,.45) !important; }
 
 /* the lines editor must not clip the item-search dropdown: overflow-x auto on a wrapper forces vertical
    clipping too, which hid the suggestions under the table edge (owner, 21 Oct 2026) */
