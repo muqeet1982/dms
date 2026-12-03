@@ -6,7 +6,7 @@ due, and the amount in words under it.
 {% endcomment %}
 {% block doc_title %}{% if tax_on %}SALES TAX INVOICE{% else %}SALES INVOICE{% endif %}{% endblock %}
 {% block doc_ref %}{{ inv.number }}{% endblock %}
-{% block watermark %}{% if inv.status == 'draft' %}<div class="mark">DRAFT</div>{% elif inv.status == 'cancelled' %}<div class="mark">CANCELLED</div>{% endif %}{% endblock %}
+{% block watermark %}{% if inv.status == 'draft' %}<div class="mark">DRAFT</div>{% elif inv.status == 'cancelled' %}<div class="mark">CANCELLED</div>{% elif inv.status == 'returned' %}<div class="mark">RETURNED</div>{% endif %}{% endblock %}
 
 {% comment %}Who the invoice is from: a sales tax invoice and a plain one each have their own (owner, 8 Nov 2026). A sales tax
 invoice sets its NTN apart, in bold, so it cannot be missed.{% endcomment %}
@@ -149,7 +149,10 @@ carries none (owner, 27 Oct 2026): Sub Total (Σ Qty × Rate) − Total Discount
   {% if inv.advance_tax_total %}<tr><td class="l">Advance Income Tax ({{ inv.advance_tax_rate|qty }}%)<span class="sec">236G/H</span></td><td class="r">{{ inv.advance_tax_total|num }}</td></tr>{% endif %}
   <tr class="sum"><td>Total Payable</td><td class="r">{{ inv.total|num }}</td></tr>
   {% endif %}
-  {% if inv.paid_amount %}<tr><td class="l">Paid</td><td class="r">{{ inv.paid_amount|num }}</td></tr>{% endif %}
+  {# a return is not a payment (owner, 30 Oct 2026; on the PDF 3 Dec 2026: TDN-INV-00851 printed its 68,641.75 return as Paid) #}
+  {% if inv.cash_paid %}<tr><td class="l">Paid</td><td class="r">{{ inv.cash_paid|num }}</td></tr>{% endif %}
+  {% if inv.credited_amount %}<tr><td class="l">Returned{% if returned_by %}<span class="sec">{{ returned_by }}</span>{% endif %}</td><td class="r">{{ inv.credited_amount|num }}</td></tr>{% endif %}
+  {% if inv.settled_amount %}<tr><td class="l">Settlement discount</td><td class="r">{{ inv.settled_amount|num }}</td></tr>{% endif %}
   <tr class="due"><td>Balance due</td><td class="r">{{ inv.balance|num }}</td></tr>
 </table>
 {% endblock %}

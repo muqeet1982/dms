@@ -57,6 +57,8 @@ def invoice_pdf(request, inv):
         extra["fbr_number"] = filing.fbr_invoice_number
         extra["fbr_qr"] = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
         extra["fbr_sandbox"] = filing.sandbox
+    # the credit notes that settled part of it, named beside Returned
+    extra["returned_by"] = ", ".join(dict.fromkeys(a.credit_note.number for a in inv.credit_applications.select_related("credit_note").order_by("date", "credit_note__number")))
     doc_title = "SALES TAX INVOICE" if extra.get("tax_on") else "SALES INVOICE"
     # every invoice download carries its number AND who it is for (owner, 27 Oct 2026)
     issuer = invoice_issuer(getattr(request, "tenant", None), bool(extra.get("tax_on")))
