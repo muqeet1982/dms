@@ -64,8 +64,8 @@ def test_print_and_pdf_leave_them_out_too(api, excel_on, world, monkeypatch):
     monkeypatch.setattr(loader, "render_to_string", spy)
     r = api.get("/api/v1/reports/sales_by_rep", _params(timezone.localdate(), format="pdf", hide_columns="cogs,gross_margin,margin_pct,invoices"))
     assert r.status_code == 200 and r.content.startswith(b"%PDF-")
-    assert seen["cols"] == ["label", "qty", "sales", "returns", "net_sales", "cash_sales", "credit_sales", "tax", "net_bill", "received", "pending", "company_share"]
-    assert len(seen["rows"][0]["cells"]) == 12 and not {"cogs", "gross_margin", "margin_pct"} & set(seen["totals"])
+    assert seen["cols"] == ["label", "qty", "sales", "returns", "net_sales", "cash_sales", "credit_sales", "sales_tax", "advance_tax", "net_bill", "received", "pending", "company_share"]
+    assert len(seen["rows"][0]["cells"]) == 13 and not {"cogs", "gross_margin", "margin_pct"} & set(seen["totals"])
     assert "hide_columns" not in seen["params"], "not printed as a filter"
 
 

@@ -42,5 +42,6 @@ def test_the_pdf_prints_paid_and_returned_apart(api, tenant, world, monkeypatch)
     assert r.status_code == 200, r.content
     html = next(h for h in seen if "Balance due" in h)
     assert '<td class="l">Paid</td><td class="r">300.00</td>' in html, "the money that came in"
-    assert "Returned" in html and cn.number in html and '<td class="r">100.00</td>' in html
+    assert '<td class="l">Returned</td><td class="r">100.00</td>' in html
+    assert cn.number not in html, "no credit note number under it (owner, 3 Dec 2026)"
     assert '<td class="l">Paid</td><td class="r">400.00</td>' not in html

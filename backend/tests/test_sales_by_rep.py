@@ -327,7 +327,7 @@ def test_the_original_report_is_back_and_its_names_open_the_sheet(api, tenant, w
     assert api.post(f"/api/v1/sales-orders/{order.pk}/invoice", {"post": True}, format="json").status_code == 201
 
     summary = api.get("/api/v1/reports/sales_by_rep", {"date_from": on.isoformat(), "date_to": on.isoformat()}).data
-    assert summary["columns"] == ["label", "qty", "sales", "returns", "net_sales", "cash_sales", "credit_sales", "tax", "net_bill", "received", "pending", "company_share", "cogs", "gross_margin", "margin_pct", "invoices"], "grouped as the owner asked, 3 Dec 2026"
+    assert summary["columns"] == ["label", "qty", "sales", "returns", "net_sales", "cash_sales", "credit_sales", "sales_tax", "advance_tax", "net_bill", "received", "pending", "company_share", "cogs", "gross_margin", "margin_pct", "invoices"], "grouped as the owner asked, 3 Dec 2026"
     assert summary["totals"] and not summary.get("totals_in_rows") and sum(g["span"] for g in summary["header_groups"]) == len(summary["columns"])
     row = next(r for r in summary["rows"] if r["label"] == "Talha")
     assert D(row["qty"]) == 4 and D(row["sales"]) == 400 and row["invoices"] == 1
@@ -453,7 +453,7 @@ def test_the_main_report_shows_what_came_in_and_what_is_still_owed(api, tenant, 
     assert D(talha["invoices"]) == 3, "each invoice counted once, however many lines it has"
     t = data["totals"]
     assert D(t["received"]) == D("150") and D(t["pending"]) == D("750")
-    assert list(t)[:9] == ["sales", "returns", "net_sales", "cash_sales", "credit_sales", "tax", "net_bill", "received", "pending"]
+    assert list(t)[:10] == ["sales", "returns", "net_sales", "cash_sales", "credit_sales", "sales_tax", "advance_tax", "net_bill", "received", "pending"]
 
 
 def test_an_invoice_with_many_lines_is_counted_once(api, tenant, world):
@@ -503,8 +503,8 @@ def test_a_return_comes_off_the_sale_it_returns_and_every_column_adds_up(api, te
 
     data = _summary(api)
     r = next(x for x in data["rows"] if x["label"] == "Talha")
-    got = {k: D(r[k]) for k in ("sales", "returns", "net_sales", "cash_sales", "credit_sales", "tax", "net_bill", "received", "pending")}
-    assert got == {"sales": 600, "returns": 100, "net_sales": 500, "cash_sales": 300, "credit_sales": 200, "tax": 0, "net_bill": 500,
+    got = {k: D(r[k]) for k in ("sales", "returns", "net_sales", "cash_sales", "credit_sales", "sales_tax", "advance_tax", "net_bill", "received", "pending")}
+    assert got == {"sales": 600, "returns": 100, "net_sales": 500, "cash_sales": 300, "credit_sales": 200, "sales_tax": 0, "advance_tax": 0, "net_bill": 500,
                    "received": 150, "pending": 350}, got
     assert D(r["qty"]) == 5, "the unit that came back is off the quantity too"
     labels = {g["label"] for g in data["header_groups"]}
