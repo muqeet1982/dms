@@ -4,7 +4,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/api/client";
 import { usePage } from "@/lib/perms";
-import { labelCase } from "@/lib/format";
+import { DATE_PRESETS, labelCase, presetRange } from "@/lib/format";
 import { PageHeader } from "./Bits";
 import { ColumnSwitch, loadHidden, saveHidden } from "./ColumnSwitch";
 import { Column, DataTable, Pagination } from "./DataTable";
@@ -14,7 +14,43 @@ export type FilterDef =
   | { name: string; label?: string; type: "select"; options: { value: string; label: string }[]; /** what "nothing chosen" means, when it is not "All" */ emptyLabel?: string }
   | { name: string; label?: string; type: "date" }
   | { name: string; label?: string; type: "entity"; endpoint: string; mapOption: (r: any) => { id: string; label: string; sub?: string }; query?: Record<string, any> }
-  | { name: string; label?: string; type: "toggle" };
+  | { name: string; label?: string; type: "toggle" }
+  /** One dropdown for the date range — Today … Last Month, or Custom with its From and To (owner, 3 Dec 2026). It sets
+   *  `from` and `to` (date_from, date_to unless named); `name` is only its key. */
+  | { name: string; label?: string; type: "period"; from?: string; to?: string };
+
+/** The date range as one dropdown; Custom opens the From and To boxes beside it. */
+function PeriodFilter({ f, values, onChange }: { f: Extract<FilterDef, { type: "period" }>; values: Record<string, any>; onChange: (patch: Record<string, any>) => void }) {
+  const fromKey = f.from || "date_from", toKey = f.to || "date_to";
+  const from = values[fromKey] || "", to = values[toKey] || "";
+  const [picked, setPicked] = useState("");
+  const [custom, setCustom] = useState(false);
+  const fits = (n: string) => { const [a, b] = presetRange(n); return a === from && b === to; };
+  // on the 1st This Month and Today are the same dates (on a Monday This Week): keep the one that was picked
+  const shown = custom ? "custom" : !from && !to ? "" : picked && fits(picked) ? picked : DATE_PRESETS.find(fits) || "custom";
+  const pick = (v: string) => {
+    setCustom(v === "custom");
+    if (v === "custom") return;
+    setPicked(v);
+    const [a, b] = v ? presetRange(v) : ["", ""];
+    onChange({ [fromKey]: a, [toKey]: b });
+  };
+  return (
+    <>
+      <div className="col-xl-2 col-md-3 col-6">
+        <select className="form-select" value={shown} onChange={(e) => pick(e.target.value)} title={f.label || "Date"}>
+          <option value="">All dates</option>
+          {DATE_PRESETS.map((n) => <option key={n} value={n}>{n}</option>)}
+          <option value="custom">Custom</option>
+        </select>
+      </div>
+      {shown === "custom" && <>
+        <div className="col-xl-2 col-md-3 col-6"><DateInput className="form-control" value={from} onChange={(e) => onChange({ [fromKey]: e.target.value })} placeholder="From" title="From" /></div>
+        <div className="col-xl-2 col-md-3 col-6"><DateInput className="form-control" value={to} onChange={(e) => onChange({ [toKey]: e.target.value })} placeholder="To" title="To" /></div>
+      </>}
+    </>
+  );
+}
 
 /** Hook: query-string backed list state (page, search, ordering, filters) + data. */
 export function useListQuery<T = any>(endpoint: string, opts: { defaultOrdering?: string; extraQuery?: Record<string, any>; pageSize?: number; queryKey?: any[] } = {}) {
@@ -37,22 +73,34 @@ export function useListQuery<T = any>(endpoint: string, opts: { defaultOrdering?
 
 export function FilterBar({ filters, values, onChange, searchPlaceholder = "Search…", search, onSearch, extra }: { filters?: FilterDef[]; values: Record<string, any>; onChange: (patch: Record<string, any>) => void; searchPlaceholder?: string; search: string; onSearch: (s: string) => void; extra?: ReactNode }) {
   const [text, setText] = useState(search);
+  const [round, setRound] = useState(0);   // Reset starts the Period dropdown afresh too
+  // the tick boxes sit side by side in one cell, not a wide cell each (owner, 3 Dec 2026: "fit all filter fields")
+  const toggles = (filters || []).filter((f) => f.type === "toggle");
+  const cells: (FilterDef | "toggles")[] = [];
+  for (const f of filters || []) { if (f.type !== "toggle") cells.push(f); else if (!cells.includes("toggles")) cells.push("toggles"); }
   return (
     <div className="card mb-3">
       <div className="card-body py-2">
         <form className="row g-2 align-items-center" onSubmit={(e) => { e.preventDefault(); onSearch(text); }}>
-          <div className="col-md-4 col-12"><input className="form-control" placeholder={searchPlaceholder} value={text} onChange={(e) => setText(e.target.value)} /></div>
-          {filters?.map((f) => (
-            <div className="col-md-2 col-6" key={f.name}>
-              {f.type === "select" && <Select value={values[f.name]} onChange={(v) => onChange({ [f.name]: v })} options={f.options} empty={f.emptyLabel || (f.label ? `All ${f.label.toLowerCase()}` : "All")} />}
-              {f.type === "date" && <DateInput className="form-control" value={values[f.name] || ""} onChange={(e) => onChange({ [f.name]: e.target.value })} title={f.label} />}
-              {f.type === "entity" && <EntitySelect endpoint={f.endpoint} query={f.query} value={values[f.name]} onChange={(v) => onChange({ [f.name]: v })} mapOption={f.mapOption} placeholder={f.label || "Select"} />}
-              {f.type === "toggle" && <div className="form-check form-check-md mb-0"><input className="form-check-input" type="checkbox" id={`f-${f.name}`} checked={values[f.name] === "1"} onChange={(e) => onChange({ [f.name]: e.target.checked ? "1" : "" })} /><label className="form-check-label" htmlFor={`f-${f.name}`}>{f.label}</label></div>}
+          <div className="col-xl-4 col-md-6 col-12">
+            <div className="input-group flex-nowrap">
+              <input className="form-control" placeholder={searchPlaceholder} value={text} onChange={(e) => setText(e.target.value)} />
+              <button className="btn btn-outline-primary" type="submit" title="Search"><i className="ti ti-search" /></button>
             </div>
-          ))}
-          <div className="col-auto d-flex gap-1">
-            <button className="btn btn-outline-primary" type="submit"><i className="ti ti-search" /></button>
-            <button className="btn btn-outline-secondary" type="button" onClick={() => { setText(""); onChange(Object.fromEntries([...Object.keys(values), "search"].map((k) => [k, ""]))); }}>Reset</button>
+          </div>
+          {cells.map((f) => f === "toggles"
+            ? <div className="col-auto d-flex flex-wrap align-items-center gap-3 px-2" key="toggles">
+                {toggles.map((t) => <div className="form-check form-check-md mb-0" key={t.name}><input className="form-check-input" type="checkbox" id={`f-${t.name}`} checked={values[t.name] === "1"} onChange={(e) => onChange({ [t.name]: e.target.checked ? "1" : "" })} /><label className="form-check-label text-nowrap" htmlFor={`f-${t.name}`}>{t.label}</label></div>)}
+              </div>
+            : f.type === "period"
+              ? <PeriodFilter key={`${f.name}-${round}`} f={f} values={values} onChange={onChange} />
+              : <div className="col-xl-2 col-md-3 col-6" key={f.name}>
+                  {f.type === "select" && <Select value={values[f.name]} onChange={(v) => onChange({ [f.name]: v })} options={f.options} empty={f.emptyLabel || (f.label ? `All ${f.label.toLowerCase()}` : "All")} />}
+                  {f.type === "date" && <DateInput className="form-control" value={values[f.name] || ""} onChange={(e) => onChange({ [f.name]: e.target.value })} title={f.label} placeholder={f.label} />}
+                  {f.type === "entity" && <EntitySelect endpoint={f.endpoint} query={f.query} value={values[f.name]} onChange={(v) => onChange({ [f.name]: v })} mapOption={f.mapOption} placeholder={f.label || "Select"} />}
+                </div>)}
+          <div className="col-auto ms-auto d-flex gap-1">
+            <button className="btn btn-outline-secondary" type="button" onClick={() => { setText(""); setRound(round + 1); onChange(Object.fromEntries([...Object.keys(values), "search"].map((k) => [k, ""]))); }}>Reset</button>
             {extra}
           </div>
         </form>
