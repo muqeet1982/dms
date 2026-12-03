@@ -56,7 +56,7 @@ export function LocationCheck({ check, compact }: { check?: { verdict: string; d
 }
 
 /** Cash or Credit, as chosen when the order was taken (owner, 25 Nov 2026); older orders chose nothing */
-function PaymentMode({ mode }: { mode?: string }) {
+export function PaymentMode({ mode }: { mode?: string }) {
   if (mode === "cash") return <span className="badge bg-success-light text-success"><i className="ti ti-cash me-1" />Cash</span>;
   if (mode === "credit") return <span className="badge bg-warning-light text-warning"><i className="ti ti-credit-card me-1" />Credit</span>;
   return <span className="text-muted">—</span>;

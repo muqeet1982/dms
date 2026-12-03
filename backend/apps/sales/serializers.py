@@ -401,6 +401,16 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
     tax2_name = serializers.CharField(source="tax2_type.name", read_only=True, default="")
 
     
+    payment_mode = serializers.SerializerMethodField()
+
+    def get_payment_mode(self, obj):
+        """
+        Cash or Credit, as the order was taken (owner, 3 Dec 2026: "same like sale order"); an invoice with no order, or an
+        older order that never said, goes by the shop's credit days — the rule new orders default to, and the reports' rule.
+        """
+        mode = obj.order.payment_mode if obj.order_id else ""
+        return mode or ("credit" if (obj.customer.credit_days or 0) else "cash")
+
     def get_sales_person(self, obj):
         if obj.rep_id:
             return obj.rep.name
@@ -417,7 +427,7 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = SalesInvoice
-        fields = ["id", "number", "version", "gst_pct", "credited_amount", "cash_paid", "customer_advance_tax_rate", "credit_applications", "returns_count", "customer", "customer_name", "customer_code", "order", "order_number", "order_status", "delivery_note", "delivery_note_number", "picklist", "picklist_number", "trip", "trip_number", "rep", "rep_name", "sales_person", "date", "due_date", "subtotal", "discount", "discount_pct", "company_claims_total", "tax1_type", "tax1_name", "tax1_total", "tax2_type", "tax2_name", "tax2_total", "fed_total", "extra_tax_total", "further_tax_total", "wht_total", "advance_tax_rate", "advance_tax_total", "force_tax_type", "force_tax_rate", "fbr", "fbr_setup", "total", "paid_amount", "settled_amount", "settlement_limit", "balance", "status", "delivery_status", "journal", "journal_number", "notes", "lines", "created_at"]
+        fields = ["id", "number", "version", "gst_pct", "payment_mode", "credited_amount", "cash_paid", "customer_advance_tax_rate", "credit_applications", "returns_count", "customer", "customer_name", "customer_code", "order", "order_number", "order_status", "delivery_note", "delivery_note_number", "picklist", "picklist_number", "trip", "trip_number", "rep", "rep_name", "sales_person", "date", "due_date", "subtotal", "discount", "discount_pct", "company_claims_total", "tax1_type", "tax1_name", "tax1_total", "tax2_type", "tax2_name", "tax2_total", "fed_total", "extra_tax_total", "further_tax_total", "wht_total", "advance_tax_rate", "advance_tax_total", "force_tax_type", "force_tax_rate", "fbr", "fbr_setup", "total", "paid_amount", "settled_amount", "settlement_limit", "balance", "status", "delivery_status", "journal", "journal_number", "notes", "lines", "created_at"]
         read_only_fields = fields
 
 

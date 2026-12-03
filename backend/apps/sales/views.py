@@ -486,6 +486,12 @@ class SalesInvoiceViewSet(ExportableMixin, mixins.UpdateModelMixin, viewsets.Rea
             r = p["sale_person"]
             qs = qs.filter(Q(rep_id=r) | Q(rep__isnull=True, order__rep_id=r) | Q(rep__isnull=True, order__rep__isnull=True, order__trip__rep_id=r)
                            | Q(rep__isnull=True, order__rep__isnull=True, order__trip__rep__isnull=True, delivery_note__trip__rep_id=r))
+        if p.get("payment_mode") in ("cash", "credit"):
+            # the Payment column's rule (SalesInvoiceSerializer.get_payment_mode): the order's choice, else the shop's credit days
+            unsaid = Q(order__isnull=True) | Q(order__payment_mode="")
+            shop = Q(customer__credit_days__gt=0)
+            said = Q(order__payment_mode=p["payment_mode"])
+            qs = qs.filter(said | (unsaid & (shop if p["payment_mode"] == "credit" else ~shop)))
         return qs
 
     @action(detail=True, methods=["post"])
