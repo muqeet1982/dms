@@ -129,9 +129,9 @@ def test_billed_adds_up_and_same_named_reps_are_told_apart(api, tenant, world):
     data = api.get("/api/v1/reports/sales_by_rep").data
     assert not {"billed", "credited"} & {*data["columns"], *data["totals"]}, "not shown (owner, 25 Nov 2026)"
     for r in data["rows"]:
-        assert D(r["net_bill"]) == D(r["received"]) + D(r["settled"]) + D(r["pending"]), r
+        assert D(r["total_sale"]) - D(r["returns"]) == D(r["net_sale"]) == D(r["received"]) + D(r["settled"]) + D(r["pending"]), r
     assert {r["label"] for r in data["rows"]} == {"NAVEED (R-1)", "No Sale Person"}, "two of the same name carry their code"
-    assert sum(D(r["net_bill"]) for r in data["rows"]) == D("420") - sum(D(r["returns"]) for r in data["rows"])
+    assert sum(D(r["net_sale"]) for r in data["rows"]) == D("420") - sum(D(r["returns"]) for r in data["rows"])
 
 
 def test_sales_by_customer_takes_returns_off(api, tenant, world):

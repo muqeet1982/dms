@@ -16,7 +16,8 @@ from .conftest import seed_basic
 
 pytestmark = pytest.mark.django_db
 
-ALL = ("sales_by_customer", "sales_by_rep", "sales_by_product", "sales_by_brand", "sales_by_supplier", "sales_by_territory", "sales_by_route", "gross_margin_by_supplier")
+ALL = ("sales_by_customer", "sales_by_product",   # Sales by Sale Person has no margin since 4 Dec 2026
+        "sales_by_brand", "sales_by_supplier", "sales_by_territory", "sales_by_route", "gross_margin_by_supplier")
 
 
 def _invoice(tenant, cust, v, pct, *, qty="10", price="100", cost="60", number=None):

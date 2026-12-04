@@ -654,11 +654,11 @@ def test_sales_by_rep_shows_returns_so_the_columns_add_up(api, w):
     stop(api, dn, cash_collected="300")
     with tenant_context(w.tenant):
         rep = _rows("sales_by_rep")
-    assert rep["columns"][:12] == ["label", "qty", "sales", "returns", "net_sales", "cash_sales", "credit_sales", "sales_tax", "advance_tax", "net_bill", "received", "pending"]
+    assert rep["columns"] == ["label", "qty", "cash_sale", "credit_sale", "total_sale", "returns", "net_sale", "received", "pending", "company_share", "invoices"]
     r = rep["rows"][0]
-    assert (D(r["sales"]), D(r["returns"]), D(r["net_sales"]), D(r["received"]), D(r["pending"])) == (D(750), D(150), D(600), D(300), D(300))
-    assert D(r["cash_sales"]) + D(r["credit_sales"]) == D(r["net_sales"]), "cash and credit after the return"
-    assert D(r["net_sales"]) + D(r["sales_tax"]) + D(r["advance_tax"]) == D(r["net_bill"]) == D(r["received"]) + D(r["settled"]) + D(r["pending"])
+    assert (D(r["total_sale"]), D(r["returns"]), D(r["net_sale"]), D(r["received"]), D(r["pending"])) == (D(750), D(150), D(600), D(300), D(300))
+    assert D(r["net_sale"]) == D(r["received"]) + D(r["settled"]) + D(r["pending"])
+    assert D(r["cash_sale"]) + D(r["credit_sale"]) == D(r["total_sale"]), "cash and credit before the return"
 
 
 def test_stock_figures_stay_true(api, w):

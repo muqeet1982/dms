@@ -320,19 +320,16 @@ def _sold_on_credit(invoice):
 
 def sales_by_rep(date_from=None, date_to=None, **_):
     """
-    Sales by Sale Person — the period's invoices and what became of them (owner, 3 Dec 2026: "column data is not matching
-    and not correct. if sale then return then what should be the sale and what cash, or credit. what is received and
-    pending"). Every column is about the same invoices: Returns are the goods that came back on them, whenever they came
-    back — the old report took the month's returns by credit-note date, so a November sale returned in December stayed
-    sold while its money had gone, and Cash + Credit were before returns while Net Sales was after. Now each row reads
+    Sales by Sale Person, kept simple (owner, 4 Dec 2026, with a sheet to copy: Sale Person, Net Qty, Cash, Credit, Total
+    Sale, Returns, Net Sales, Received, Pending, Company Share, Invoices). One row per sale person, in bill money (tax
+    included, as the invoices list adds up):
 
-        Sales − Returns = Net Sales = Cash Sales + Credit Sales           (before tax)
-        Net Sales + Sales Tax + Advance Income Tax = Net Bill = Received + Pending   (a settlement discount noted under Received)
+        Cash + Credit = Total Sale;   Total Sale − Returns = Net Sales = Received + Pending   (a settlement discount noted)
 
-    The tax shows as Sales Tax (GST, FED and the rest) and Advance Income Tax apart (owner, 3 Dec 2026: "instead of tax
-    column show advance income tax"); one column alone would leave the row not adding up on a tax invoice.
-
-    Cash or Credit is the invoice's (SalesInvoice.payment_mode: as its order was taken, else the shop's credit days).
+    Total Sale is the period's posted invoices; Cash or Credit is the invoice's (SalesInvoice.payment_mode: as its order was
+    taken, else the shop's credit days). Returns are the credit notes on those invoices, whenever the goods came back (3 Dec
+    2026: every column about the same invoices), and a credit note with no invoice by its own date. Net Qty and Company
+    Share are after those returns.
     """
     lines = _inv_lines(date_from, date_to).select_related("invoice__order", "invoice__customer", *SALE_PERSON_RELATED)
     names = _rep_names()
@@ -341,57 +338,42 @@ def sales_by_rep(date_from=None, date_to=None, **_):
 
     def zero():
         return defaultdict(lambda: Z)
-    cash, credit, billed, returned, received, settled, pending, counted = zero(), zero(), zero(), zero(), zero(), zero(), zero(), set()
-    advance, cns = zero(), set()
+    cash, credit, returned, received, settled, pending = zero(), zero(), zero(), zero(), zero(), zero()
+    counted, cns = set(), set()
     for l in lines:
-        rep = str(_sale_person(l.invoice)[0])
-        (credit if l.invoice.payment_mode == "credit" else cash)[rep] += _net_sales(l)
         if l.invoice_id not in counted:
-            # the money side, tax included: billed = returned (credit notes on it) + received + settled short + pending
             counted.add(l.invoice_id)
-            billed[rep] += l.invoice.total
-            advance[rep] += l.invoice.advance_tax_total or Z
-            returned[rep] += l.invoice.credited_amount
-            received[rep] += l.invoice.cash_paid
-            settled[rep] += l.invoice.settled_amount or Z
-            pending[rep] += l.invoice.balance
+            inv, rep = l.invoice, str(_sale_person(l.invoice)[0])
+            (credit if inv.payment_mode == "credit" else cash)[rep] += inv.total
+            received[rep] += inv.cash_paid
+            settled[rep] += inv.settled_amount or Z
+            pending[rep] += inv.balance
 
-    def took_back(l, value):   # a return comes off the cash or credit sales of the invoice it returns
-        inv = l.credit_note.invoice
-        rep = str(_sale_person(inv)[0]) if inv is not None else "None"
-        mode = inv.payment_mode if inv is not None else ("credit" if l.credit_note.customer.credit_days else "cash")
-        (credit if mode == "credit" else cash)[rep] -= value
-        if inv is not None and l.credit_note_id not in cns:   # a return gives its advance income tax back
+    def took_back(l, _value):   # the credit note's whole amount, tax and all, once
+        if l.credit_note_id not in cns:
             cns.add(l.credit_note_id)
-            advance[rep] -= l.credit_note.advance_tax_total or Z
+            inv = l.credit_note.invoice
+            returned[str(_sale_person(inv)[0]) if inv is not None else "None"] += l.credit_note.total
 
     _net_of_returns(out, date_from, date_to, by_type={}, on_invoices=True, each=took_back,
                     key_of=lambda l: (str(_sale_person(l.credit_note.invoice)[0]), names.get(str(_sale_person(l.credit_note.invoice)[0]), _sale_person(l.credit_note.invoice)[1])) if l.credit_note.invoice_id else ("None", "No Sale Person"),
                     blank={})
-    sold = set(billed)   # the rows with invoices (a return with no invoice has no bill)
+    out.pop("exact", None)
+    paisa = Decimal("0.01")
     for r in out["rows"]:
         k = r["key"]
-        net_bill = billed[k] - returned[k]
-        r.update({
-            "cash_sales": str(_no_crumbs(cash[k])), "credit_sales": str(_no_crumbs(credit[k])),
-            # tax is what the bill carries over the sales: GST, FED and the rest, and the advance income tax
-            "advance_tax": str(advance[k] if k in sold else Z),
-            "sales_tax": str(_no_crumbs(net_bill - Decimal(r["net_sales"]) - advance[k]) if k in sold else Z),
-            "net_bill": str(net_bill), "received": str(received[k]), "pending": str(pending[k]),
-            "settled": str(settled[k]),
-            "settled_note": f"settlement discount {settled[k]:,.2f}" if settled[k] else "",
-        })
-    out["columns"] = ["label", "qty", "sales", "returns", "net_sales", "cash_sales", "credit_sales", "sales_tax", "advance_tax", "net_bill", "received", "pending",
-                      "company_share", "cogs", "gross_margin", "margin_pct", "invoices"]
-    out["header_groups"] = [{"label": "", "span": 1}, {"label": "Sales (before tax)", "span": 4, "prefix": False},
-                            {"label": "Net Sales by", "span": 2, "prefix": False}, {"label": "Money (with tax)", "span": 5, "prefix": False},
-                            {"label": "Margin", "span": 4, "prefix": False}, {"label": "", "span": 1}]
+        # to the paisa first, so the columns add up as they read (the books keep 4 decimals: 1,542,614.31 read one short)
+        c, cr, back, got, short, owed = (v.quantize(paisa) for v in (cash[k], credit[k], returned[k], received[k], settled[k], pending[k]))
+        r.update({"cash_sale": str(c), "credit_sale": str(cr), "total_sale": str(c + cr), "returns": str(back), "net_sale": str(c + cr - back),
+                  "received": str(got), "pending": str(owed), "settled": str(short),
+                  "settled_note": f"settlement discount {short:,.2f}" if short else ""})
+    out["rows"].sort(key=lambda r: -Decimal(r["net_sale"]))
+    out["columns"] = ["label", "qty", "cash_sale", "credit_sale", "total_sale", "returns", "net_sale", "received", "pending", "company_share", "invoices"]
     out["column_lines"] = True
-    out["column_labels"] = {**MARGIN_LABELS, "label": "Sale Person", "qty": "Net Qty", "cash_sales": "Cash", "credit_sales": "Credit",
-                            "sales_tax": "Sales Tax", "advance_tax": "Advance Income Tax", "net_bill": "Net Bill", "received": "Received", "pending": "Pending"}
+    out["column_labels"] = {"label": "Sale Person", "qty": "Net Qty", "cash_sale": "Cash", "credit_sale": "Credit", "total_sale": "Total Sale",
+                            "returns": "Returns", "net_sale": "Net Sales", "received": "Received", "pending": "Pending", "company_share": "Company Share", "invoices": "Invoices"}
     out["notes"] = {"received": "settled_note"}
-    out["totals"] = _sales_totals(out, ("sales", "returns", "net_sales", "cash_sales", "credit_sales", "sales_tax", "advance_tax", "net_bill", "received", "pending",
-                                        "company_share", "cogs", "gross_margin"))
+    out["totals"] = {c: str(sum((Decimal(str(r[c])) for r in out["rows"]), Z)) for c in out["columns"][1:]}
     return out
 
 
