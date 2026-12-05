@@ -178,3 +178,30 @@ def test_scenario_3_cancel_on_the_road_the_trip_carries_on(api, tenant):
         nb = DeliveryNote.objects.get(order_id=b["id"])
     assert api.post(f"/api/v1/delivery-notes/{nb.pk}/deliver", {"receiver_name": "Shop"}, format="json").status_code == 200
     assert api.get(f"/api/v1/trips/{trip.data['id']}").data["status"] == "completed", "the other stop ends it"
+
+
+def test_a_cancelled_delivery_note_cannot_be_marked_delivered(api, tenant):
+    """Stock count, 5 Dec 2026: TDN-DN-00042's order was cancelled on 24 Oct, its goods back on the shelf, and the empty
+    note was still marked Delivered on 12 Nov."""
+    from apps.core.exceptions import DomainError
+    from apps.delivery.models import DeliveryNote
+    from apps.delivery.services import DeliveryService
+
+    wh, _s, v, cust = seed_basic(tenant)
+    o = _confirmed(api, wh, v, cust, "5")
+    issue_order(api, o["id"])
+    assert api.post(f"/api/v1/sales-orders/{o['id']}/cancel", {"reason": "customer asked"}, format="json").status_code == 200
+    with tenant_context(tenant, tenant.owner):
+        dn = DeliveryNote.objects.get(order_id=o["id"])
+        assert dn.status == "cancelled"
+        with pytest.raises(DomainError, match="cancelled"):
+            DeliveryService.deliver(dn)
+        dn.refresh_from_db()
+        assert dn.status == "cancelled"
+    tenant.settings = {**(tenant.settings or {}), "delivery_needs_trip": True}
+    tenant.save(update_fields=["settings"])
+    r = api.post(f"/api/v1/delivery-notes/{dn.pk}/deliver", {"receiver_name": "Shop"}, format="json")
+    assert r.status_code == 422 and "cancelled" in r.data["detail"], r.content
+    with tenant_context(tenant):
+        dn.refresh_from_db()
+        assert dn.status == "cancelled" and dn.trip_id is None, "no trip made for it either"

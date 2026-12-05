@@ -491,6 +491,10 @@ class DeliveryService:
         """
         if dn.status in ("delivered", "partially_delivered", "returned"):
             raise DomainError("Delivery note already completed.")
+        # a cancelled note's goods went back on the shelf with its order: TDN-DN-00042 (order cancelled 24 Oct) was
+        # still marked Delivered on 12 Nov, with nothing on it (stock count, 5 Dec 2026)
+        if dn.status == "cancelled":
+            raise DomainError(f"{dn.number} was cancelled with its order, so nothing on it can be delivered.", code="cancelled")
         tenant = get_current_tenant()
         # a delivery is recorded on a trip (owner, 11 Nov 2026): 20 TDN deliveries that afternoon had no vehicle on record
         if tenant.setting("delivery_needs_trip") and not dn.trip_id:
@@ -1009,6 +1013,8 @@ class DeliveryService:
     def trip_on_the_spot(dn, *, driver=None, vehicle=None, delivery_rep=None):
         """A note delivered with no trip gets one there and then, with the driver, vehicle and delivery person the
         delivery names (owner, 11 Nov 2026). Nothing to do when it has a trip or the company does not ask for one."""
+        if dn.status == "cancelled":   # say why first, not "choose the delivery person" for a note that cannot go
+            raise DomainError(f"{dn.number} was cancelled with its order, so nothing on it can be delivered.", code="cancelled")
         if dn.trip_id or not get_current_tenant().setting("delivery_needs_trip"):
             return None
         if driver is None:   # the driver is the delivery person (owner, 29 Nov 2026)

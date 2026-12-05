@@ -406,7 +406,15 @@ def test_a_thousand_items_counted_in_two_sittings_is_one_receipt_of_a_thousand(a
                                            lines=[{"variant": variant, "po_line": po_line, "qty_accepted": Decimal("500")}])
         assert first.lines.count() == 1 and first.lines.first().qty_accepted == 500
 
-        # back from the break, keyed as a fresh receipt — the app's "New GRN" route
+        # back from the break, keyed as a fresh receipt — the app's "New GRN" route (a break: the same rows sent
+        # again within seconds are one double click, see the test below)
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from apps.purchasing.models import GoodsReceipt
+
+        GoodsReceipt.objects.filter(pk=first.pk).update(created_at=timezone.now() - timedelta(minutes=5), updated_at=timezone.now() - timedelta(minutes=5))
         second = GoodsReceiptService.create(supplier=supplier, warehouse=wh, po=po, supplier_challan_no="DC-700",
                                             lines=[{"variant": variant, "po_line": po_line, "qty_accepted": Decimal("500")}])
         assert second.pk == first.pk, "the same open record, not a second receipt"
@@ -511,3 +519,28 @@ def test_the_same_delivery_note_cannot_start_a_second_receipt(api, tenant):
                                         confirm_duplicate_challan=True,
                                         lines=[{"variant": variant, "po_line": po2_line, "qty_accepted": Decimal("40")}])
         assert ok.pk != first.pk
+
+
+def test_a_double_click_on_save_is_one_delivery_not_two(api, tenant):
+    """
+    Stock count, 5 Dec 2026: TDN-GRN-00011 received 4,800 Cream Bleach against an order of 2,400 — the Save button
+    sent the form twice, 0.2 s apart, and the second request was added to the receipt the first had just opened.
+    """
+    from decimal import Decimal
+
+    from apps.core.tenancy import tenant_context
+    from apps.purchasing.services import GoodsReceiptService
+
+    from .conftest import seed_basic
+
+    wh, supplier, variant, _c = seed_basic(tenant)
+    with tenant_context(tenant, tenant.owner):
+        po, po_line = _po_with(tenant, wh, supplier, variant)
+        rows = [{"variant": variant, "po_line": po_line, "qty_accepted": Decimal("500")}]
+        first = GoodsReceiptService.create(supplier=supplier, warehouse=wh, po=po, lines=rows)
+        again = GoodsReceiptService.create(supplier=supplier, warehouse=wh, po=po, lines=[dict(r) for r in rows])
+        assert again.pk == first.pk and again.lines.get().qty_accepted == 500, "the repeat adds nothing"
+
+        # different rows moments later are still keyed in: only the very same form twice is a repeat
+        more = GoodsReceiptService.create(supplier=supplier, warehouse=wh, po=po, lines=[{"variant": variant, "po_line": po_line, "qty_accepted": Decimal("20")}])
+        assert more.lines.get().qty_accepted == 520

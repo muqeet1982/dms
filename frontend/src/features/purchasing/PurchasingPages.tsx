@@ -547,7 +547,17 @@ export function GrnFormPage() {
    * already open on it, so five hundred counted before the break and five hundred after end up as one receipt of
    * a thousand. The replacing path is only ever used by `saveFix` and by the header, which carries no rows.
    */
+  // one save at a time (stock count, 5 Dec 2026): a double click sent the form twice, and the second was added to the
+  // receipt the first had just opened — TDN-GRN-00011 took 4,800 Cream Bleach against an order of 2,400
+  const inFlight = useRef(false);
+  const [saving, setSaving] = useState(false);
   const submit = async (post: boolean, confirmChallan = false) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setSaving(true);
+    try { await submitOnce(post, confirmChallan); } finally { inFlight.current = false; setSaving(false); }
+  };
+  const submitOnce = async (post: boolean, confirmChallan = false) => {
     setErr(null);
     setDup(null);
     const lines = rows
@@ -643,7 +653,7 @@ export function GrnFormPage() {
               <div className="fs-12">Record it anyway only if the supplier really has printed the same number on two separate deliveries.</div>
             </div>
             <button className="btn btn-light" onClick={() => setDup(null)}>Change the challan</button>
-            <button className="btn btn-outline-danger" onClick={() => submit(dup.post, true)}>Record it anyway</button>
+            <button className="btn btn-outline-danger" disabled={saving} onClick={() => submit(dup.post, true)}>Record it anyway</button>
           </div>
         </Alert>
       )}
@@ -786,7 +796,7 @@ export function GrnFormPage() {
       <div className="d-flex flex-wrap gap-2 justify-content-end align-items-center">
         <span className="fs-12 text-muted me-auto">{rows.length} item(s) · {qty(sittingUnits)} unit(s) · {scans} scan(s){editing ? ` keyed now · ${qty(receiptUnits)} unit(s) on ${g0?.number} after saving` : ""}{form.po && recvLines.length > 0 ? ` · ${qty(blankLines.length)} of ${qty(recvLines.length)} order line(s) with nothing on them` : ""}</span>
         <button className="btn btn-light" onClick={() => nav(-1)}>Cancel</button>
-        <button className="btn btn-outline-primary" onClick={() => submit(false)}>{editing ? (rows.length ? `Add to ${g0?.number}` : "Save changes") : "Save as draft"}</button>
+        <button className="btn btn-outline-primary" disabled={saving} onClick={() => submit(false)}>{editing ? (rows.length ? `Add to ${g0?.number}` : "Save changes") : "Save as draft"}</button>
         {/* Posting moves the stock and writes the journal, and it cannot be undone except by cancelling the whole
             receipt — so it is not offered until the receipt exists as a saved draft. Save first, check what is on
             it, then post it. */}
@@ -821,10 +831,10 @@ export function GrnFormPage() {
       <Modal open={posting} onClose={() => setPosting(false)} title={`Post ${g0?.number || "this receipt"}?`} size="md"
         footer={<>
           <button className="btn btn-light" onClick={() => setPosting(false)}>Cancel</button>
-          <button className="btn btn-outline-primary" onClick={() => { setPosting(false); submit(false); }}>
+          <button className="btn btn-outline-primary" disabled={saving} onClick={() => { setPosting(false); submit(false); }}>
             {rows.length ? "Just save, do not post" : "Leave it as a draft"}
           </button>
-          <button className="btn btn-success" onClick={() => { setPosting(false); if (shortLines.length || overLines.length) setConfirming(true); else submit(true); }}>
+          <button className="btn btn-success" disabled={saving} onClick={() => { setPosting(false); if (shortLines.length || overLines.length) setConfirming(true); else submit(true); }}>
             <i className="ti ti-check me-1" />Post it
           </button>
         </>}>
@@ -840,7 +850,7 @@ export function GrnFormPage() {
       </Modal>
 
       <Modal open={confirming} onClose={() => setConfirming(false)} title="The receipt does not match the order" size="md"
-        footer={<><button className="btn btn-light" onClick={() => setConfirming(false)}>Back to scanning</button><button className="btn btn-success" onClick={() => { setConfirming(false); submit(true); }}>Confirm anyway</button></>}>
+        footer={<><button className="btn btn-light" onClick={() => setConfirming(false)}>Back to scanning</button><button className="btn btn-success" disabled={saving} onClick={() => { setConfirming(false); submit(true); }}>Confirm anyway</button></>}>
         {overLines.length > 0 && (
           <>
             <p className="fs-13 mb-1 text-danger"><strong>More than ordered:</strong></p>

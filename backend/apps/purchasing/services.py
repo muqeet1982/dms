@@ -375,6 +375,26 @@ class GoodsReceiptService:
         AuditService.log("created", grn, after={"supplier": supplier.name, "lines": len(lines)})
         return grn
 
+    REPEAT_SECONDS = 10
+
+    @staticmethod
+    def _is_repeat(grn, lines):
+        """The same person sending exactly the rows the open receipt already holds, moments after it was written."""
+        user = get_current_user()
+        if user is None or grn.received_by_id != getattr(user, "pk", None):
+            return False
+        if timezone.now() - max(grn.created_at, grn.updated_at) > timezone.timedelta(seconds=GoodsReceiptService.REPEAT_SECONDS):
+            return False
+
+        def key(variant, po_line, packaging, batch, accepted, damaged, short):
+            return (str(getattr(variant, "pk", variant)), str(getattr(po_line, "pk", po_line) or ""), str(getattr(packaging, "pk", packaging) or ""),
+                    (batch or "").strip(), Decimal(accepted).normalize(), Decimal(damaged).normalize(), Decimal(short).normalize())
+
+        sent = sorted(key(l["variant"], l.get("po_line"), l.get("packaging"), l.get("batch_no"), _base_qty(l.get("qty_accepted") or 0, l.get("packaging")),
+                          _base_qty(l.get("qty_damaged") or 0, l.get("packaging")), _base_qty(l.get("qty_short") or 0, l.get("packaging"))) for l in lines)
+        held = sorted(key(r.variant_id, r.po_line_id, r.packaging_id, r.batch_no, r.qty_accepted, r.qty_damaged, r.qty_short) for r in grn.lines.all())
+        return sent == held
+
     @staticmethod
     def _refill(grn, *, warehouse, lines, date, supplier_challan_no, notes, landed_costs):
         """
@@ -388,6 +408,12 @@ class GoodsReceiptService:
         Keying nothing (the scanning screen opens an empty receipt and scans into it afterwards) leaves the
         rows alone.
         """
+        # the same screen sent twice is one delivery, not two sittings (5 Dec 2026): a double click on Save made
+        # TDN-GRN-00011 out of two requests 0.2 s apart — 2,400 Cream Bleach keyed once, 4,800 received against
+        # an order of 2,400. A second sitting comes back after a break; the same rows again within seconds do not.
+        if lines and GoodsReceiptService._is_repeat(grn, lines):
+            grn.reused = True
+            return grn
         fields = ["date", "supplier_challan_no", "notes", "updated_at"]
         grn.date = date or grn.date
         grn.supplier_challan_no = supplier_challan_no or grn.supplier_challan_no
