@@ -425,6 +425,7 @@ class PaymentViewSet(DocumentViewSet):
         "money_accounts": "accounting.view_payment",
         "legs": "accounting.view_payment",
         "print": "accounting.view_payment",
+        "edit": extra_perm("payments", "edit_receipt"),   # the owner has every switch; checked again in the action
     }, also={"create": [extra_perm("payments", "receive"), extra_perm("payments", "pay")]})
     filterset_fields = ["direction", "partner_type", "partner_id", "method", "status", "cheque_status", "bank_account", "cash_account", "collected_by", "trip"]
     search_fields = ["number", "partner_name", "reference", "cheque_no", "notes"]
@@ -469,6 +470,21 @@ class PaymentViewSet(DocumentViewSet):
         raise DomainError("Payments are immutable; cancel and re-enter.")
 
     @action(detail=True, methods=["post"])
+    def edit(self, request, pk=None):
+        """Edit a posted receipt — the owner, or a role given "Edit a receipt" (owner, 6 Dec 2026)."""
+        m = request.membership
+        if not (m.is_owner or m.has_perm("cash.edit_receipt")):
+            raise DomainError("Only the owner, or a role given Edit a receipt, can edit a receipt.", code="forbidden", status_code=403)
+        d = request.data
+        allocations = [{"document_type": a.get("document_type"), "document_id": a.get("document_id"), "amount": a.get("amount") or 0, "settlement": a.get("settlement") or 0}
+                       for a in (d.get("allocations") or [])]
+        pay = PaymentService.edit(
+            self.get_object(), amount=d.get("amount") or 0, date_=d.get("date") or None, money_account=d.get("money_account") or None, method=d.get("method") or None,
+            reference=d.get("reference"), notes=d.get("notes"), withholding_amount=d.get("withholding_amount"), allocations=allocations,
+            settle_over_limit=bool(m.is_owner or m.has_perm("cash.settlement_over_limit")), actor=request.user)
+        return Response(PaymentSerializer(Payment.objects.get(pk=pay.pk)).data)
+
+    @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
         return Response(PaymentSerializer(PaymentService.cancel(self.get_object(), request.data.get("reason", ""))).data)
 
@@ -492,6 +508,18 @@ class PaymentViewSet(DocumentViewSet):
     def open_documents(self, request):
         pt, pid = request.query_params.get("partner_type"), request.query_params.get("partner_id")
         docs = PaymentService._open_documents(pt, pid)
+        if request.query_params.get("payment"):
+            # editing a receipt: its own invoices are open again by what it paid them, even one it paid off
+            pay = Payment.objects.filter(pk=request.query_params["payment"], status="posted").prefetch_related("allocations").first()
+            back = {a.document_id: a.amount + (a.settlement or 0) for a in pay.allocations.all()} if pay else {}
+            seen = {str(d.pk) for d, _b, _t in docs}
+            docs = [(d, b + back.get(str(d.pk), 0), t) for d, b, t in docs]
+            for a in (pay.allocations.all() if pay else []):
+                if a.document_id not in seen:
+                    seen.add(a.document_id)
+                    d = PaymentService._load(a.document_type, a.document_id)
+                    docs.append((d, d.total - d.paid_amount + back[a.document_id], a.document_type))
+            docs.sort(key=lambda x: (getattr(x[0], "date", None) or getattr(x[0], "bill_date", None), x[0].number))
         return Response([{"document_type": t, "document_id": str(d.pk), "number": d.number, "date": getattr(d, "date", None) or getattr(d, "bill_date", None), "due_date": d.due_date, "total": str(d.total), "paid": str(d.paid_amount), "balance": str(b)} for d, b, t in docs])
 
     @action(detail=False, methods=["get"], url_path="money-accounts")

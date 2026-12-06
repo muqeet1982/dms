@@ -822,7 +822,24 @@ class PaymentService:
                 allocations.append({"document_type": dtype, "document_id": str(doc.pk), "amount": take})
                 remaining -= take
         allocations = allocations + claim_allocs
-        remaining = amount + deduction_total
+        remaining = PaymentService._allocate_into(pay, allocations, amount + deduction_total, settle_over_limit)
+        pay.unallocated = max(remaining, Decimal("0"))
+        pay.journal = PostingService.post_payment(pay)
+        pay.save(update_fields=["unallocated", "journal"])
+        AuditService.log("payment.recorded", pay, after={"amount": str(amount), "method": method, "partner": partner_name, "allocations": len(allocations)})
+        from apps.core.events import emit
+
+        emit("payment.received" if direction == "in" else "payment.made", payment=pay)
+        return pay
+
+    @staticmethod
+    def _allocate_into(pay, allocations, budget, settle_over_limit):
+        """Settle these documents from the payment (and a settlement discount where asked); what is left of `budget`."""
+        remaining = budget
+        # a supplier payment's deducted claims are inside the budget already (they settle bills like cash does)
+        taken = sum((q4(a["amount"]) for a in allocations if q4(a["amount"]) > 0 and not (pay.direction == "out" and a["document_type"] == "company_claim")), Decimal("0"))
+        if taken > budget + Decimal("0.01"):
+            raise DomainError(f"The invoices take more than the {budget:,.2f} received.", code="over_allocated")
         for a in allocations:
             amt = q4(a["amount"])
             if amt <= 0:
@@ -842,13 +859,71 @@ class PaymentService:
                 doc.settled_amount = (doc.settled_amount or 0) + settle
                 doc.save(update_fields=["settled_amount"])
             remaining -= amt
+        return remaining
+
+    @staticmethod
+    @transaction.atomic
+    def edit(payment, *, amount, date_=None, money_account=None, method=None, reference=None, notes=None, withholding_amount=None,
+             allocations=None, settle_over_limit=False, actor=None):
+        """
+        Put a posted receipt right in place (owner, 6 Dec 2026: "Payment receipt edit option just for Owner Account or whoever
+        has permission in role"): its invoices get back what it paid, its journal is reversed on its own date, and it is
+        entered again with the new amount, date, cash or bank account and invoices — the same number, the change in its
+        history. A cheque is cancelled and entered again (its deposit and clearing have their own entries).
+        """
+        from .models import BankStatementLine
+
+        pay = Payment.objects.select_for_update().get(pk=payment.pk)
+        if pay.direction != "in":
+            raise DomainError("Only a receipt can be edited — cancel a payment and enter it again.", code="not_receipt")
+        if pay.status != "posted":
+            raise DomainError(f"{pay.number} is {pay.get_status_display().lower()} — only a posted receipt can be edited.", code="not_posted")
+        if pay.method == "cheque" or method == "cheque":
+            raise DomainError("A cheque receipt cannot be edited — cancel it and enter it again.", code="cheque")
+        live = JournalEntry.objects.filter(source_type="Payment", source_id=str(pay.pk), status="posted")
+        if BankStatementLine.objects.filter(reconciled=True, matched_line__entry__in=live).exists():
+            raise DomainError(f"{pay.number} is matched on a bank statement — unmatch it first.", code="reconciled")
+        cash_acc, bank_acc = PaymentService.money_account(money_account) if money_account else (pay.cash_account, pay.bank_account)
+        if cash_acc is None and bank_acc is None:
+            raise DomainError("Pick where the money went — a cash or bank account.", code="money_account")
+        method = "cash" if cash_acc is not None else (method if method in ("bank_transfer", "online") else (pay.method if pay.method in ("bank_transfer", "online") else "bank_transfer"))
+        amount = q4(amount)
+        if amount <= 0:
+            raise DomainError("Amount must be positive.")
+        shape = lambda p: {"amount": str(p.amount), "date": str(p.date), "method": p.method,   # noqa: E731
+                           "account": (p.cash_account.name if p.cash_account_id else p.bank_account.name if p.bank_account_id else ""),
+                           "reference": p.reference, "invoices": {a.document_number: str(a.amount + (a.settlement or 0)) for a in p.allocations.all()}}
+        before = shape(pay)
+        old_amount, old_date = pay.amount, pay.date
+        for a in pay.allocations.all():
+            doc = PaymentService._load(a.document_type, a.document_id)
+            PaymentService._unsettle(doc, a)
+            PaymentService._apply(doc, a.document_type, -(a.amount + (a.settlement or 0)))
+        pay.allocations.all().delete()
+        for je in live:
+            PostingService.reverse(je, date_=old_date, memo=f"Edited {pay.number}")
+        pay.amount, pay.date, pay.method = amount, date_ or pay.date, method
+        pay.cash_account, pay.bank_account = (cash_acc, None) if cash_acc is not None else (None, bank_acc)
+        if reference is not None:
+            pay.reference = reference
+        if notes is not None:
+            pay.notes = notes
+        if withholding_amount is not None:
+            pay.withholding_amount = q4(withholding_amount or 0)
+        pay.save()
+        remaining = PaymentService._allocate_into(pay, list(allocations or []), amount, settle_over_limit)
         pay.unallocated = max(remaining, Decimal("0"))
         pay.journal = PostingService.post_payment(pay)
-        pay.save(update_fields=["unallocated", "journal"])
-        AuditService.log("payment.recorded", pay, after={"amount": str(amount), "method": method, "partner": partner_name, "allocations": len(allocations)})
-        from apps.core.events import emit
-
-        emit("payment.received" if direction == "in" else "payment.made", payment=pay)
+        pay.save(update_fields=["unallocated", "journal", "updated_at"])
+        if amount != old_amount and pay.delivery_note_id:
+            # cash taken at a stop: the stop and its trip say what the receipt says
+            dn = pay.delivery_note
+            dn.cash_collected = max((dn.cash_collected or 0) + amount - old_amount, Decimal("0"))
+            dn.save(update_fields=["cash_collected"])
+            if dn.trip_id:
+                dn.trip.cash_collected = max((dn.trip.cash_collected or 0) + amount - old_amount, Decimal("0"))
+                dn.trip.save(update_fields=["cash_collected"])
+        AuditService.log("payment.edited", pay, before=before, after=shape(pay), actor=actor)
         return pay
 
     @staticmethod
