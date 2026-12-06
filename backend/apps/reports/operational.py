@@ -1383,10 +1383,13 @@ def count_variance_history(date_from=None, date_to=None, **_):
 
 
 # ---------------------------------------------------------------------- delivery
-def trip_register(date_from=None, date_to=None, **_):
+def trip_register(date_from=None, date_to=None, rider=None, **_):
+    """`rider` (a login): only the trips that person drove — the phone's My Trips (6 Dec 2026)."""
     from apps.delivery.models import DeliveryTrip
 
     qs = _window(DeliveryTrip.objects.filter(scope.trip_q()), "date", date_from, date_to).select_related("driver", "vehicle", "rep", "warehouse")
+    if rider:
+        qs = qs.filter(Q(delivery_rep_id=rider) | Q(driver__user_id=rider))
     rows = [{"number": t.number, "date": t.date, "driver": t.driver.name if t.driver_id else "", "vehicle": t.vehicle.reg_no if t.vehicle_id else "", "rep": t.rep.name if t.rep_id else "", "status": t.status, "stops": t.stops_count, "delivered": t.delivery_notes.filter(status__in=["delivered", "partially_delivered"]).count(), "cash": str(t.cash_collected), "loaded_value": str(t.loaded_value)} for t in qs]
     return {"columns": ["number", "date", "driver", "vehicle", "rep", "status", "stops", "delivered", "cash", "loaded_value"], "rows": rows, "totals": {"trips": len(rows), "cash": str(sum((Decimal(r["cash"]) for r in rows), Z))}}
 
@@ -1426,7 +1429,8 @@ def rider_performance(date_from=None, date_to=None, rider=None, **_):
     moved = dict(DeliveryNote.objects.filter(moved_from__in=qs).values_list("moved_from").annotate(n=Count("id")))
     rates = {}
     if rider:
-        qs = qs.filter(delivery_rep_id=rider)
+        # the driver is the delivery person (29 Nov 2026): a trip whose driver is this login counts as theirs too
+        qs = qs.filter(Q(delivery_rep_id=rider) | Q(driver__user_id=rider))
     out = {}
     for t in qs:
         # the driver is the delivery person (owner, 29 Nov 2026)

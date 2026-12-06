@@ -1,0 +1,206 @@
+"""
+My reports on the phone (owner, 6 Dec 2026: "i want to show report related to it own data to user in mobile app as well.
+like sale report, overude report etc."). The web's own reports, run for one person only:
+
+- a sales rep sees what they sold and what their shops owe — the Sale Person filter is fixed to them, whatever the
+  phone sends, and cost, margin and the company's share never leave the server;
+- a delivery person sees their own days and trips;
+- office staff on the phone see the company's figures, as far as their web report rights go.
+
+GET /ext/v1/reports           — the reports this login may open, with their filters
+GET /ext/v1/reports/<key>     — one report: columns (key, label, type), rows, totals, summary cards
+"""
+import re
+from datetime import date
+
+from django.utils import timezone
+from rest_framework.response import Response
+
+from apps.core.exceptions import DomainError
+from apps.core.permissions import has_tenant_perm
+
+from .ext_views import ExtBase
+
+SALES = ["external.view_own_orders", "external.view_prices"]
+OWED = ["external.view_customer_outstanding"]
+ORDERS = ["external.view_own_orders"]
+INSIDE = ["company_share", "cogs", "gross_margin", "margin_pct", "cost_value", "fuel_cost"]   # the business's own figures
+
+# key: (title, group, web report, who, phone permissions, columns left out, what it shows)
+MY_REPORTS = {
+    "my_sales": ("My Sales", "Sales", "sales_by_rep", "rep", SALES, ["label"],
+                 "Cash and credit sales, returns, net sales, received and pending for the dates."),
+    "daily_sales": ("Daily Sales", "Sales", "daily_sales", "rep", SALES, ["sale_person", "pdf"],
+                    "Every invoice and return, one by one, with its payment status."),
+    "sales_by_day": ("Sales by Day / Month", "Sales", "sales_by_period", "rep", SALES, [],
+                     "Sales day by day (or month by month)."),
+    "sales_by_shop": ("Sales by Shop", "Sales", "sales_by_customer", "rep", SALES, ["sale_person"],
+                      "What each shop bought, less what it returned."),
+    "sales_by_product": ("Sales by Product", "Sales", "product_by_rep", "rep", SALES, ["sale_person"],
+                         "Each product sold, less returns."),
+    "daily_sheet": ("Daily Sheet", "Sales", "rep_daily_sheet", "rep", SALES, ["name"],
+                    "The daily sheet: shops visited, productive and new, units by product family, total today and till date."),
+    "overdue": ("Overdue Invoices", "Money owed", "overdue_list", "rep", OWED, ["sale_person"],
+                "Invoices past their due date, oldest first, with the shop's phone."),
+    "pending_payments": ("Pending Payments", "Money owed", "pending_payments", "rep", OWED, ["sale_person", "view"],
+                         "Unpaid invoices, cash and credit, and when each falls due."),
+    "shop_balances": ("Shop Balances by Age", "Money owed", "ar_ageing", "rep", OWED, [],
+                      "What each shop owes: current, 1-30, 31-60, 61-90 and 90+ days."),
+    "credit_limits": ("Credit Limits", "Money owed", "credit_utilisation", "rep", OWED, [],
+                      "Each shop's credit limit, what it owes and what is left."),
+    "returns": ("Returns", "Orders", "returns_report", "rep", ORDERS, ["rep"],
+                "Goods that came back, back to stock or wastage, with the reason."),
+    "pending_orders": ("Orders Not Delivered Yet", "Orders", "pending_orders", "rep", ORDERS, ["rep"],
+                       "Orders still waiting to be delivered, and how old they are."),
+    "cancelled_orders": ("Cancelled / Rejected Orders", "Orders", "rejected_orders", "rep", ORDERS, ["rep"],
+                         "Orders cancelled or rejected, with the reason."),
+    "my_deliveries": ("My Deliveries by Day", "Delivery", "rider_performance", "rider", [], ["rider"],
+                      "Each day: trips, stops delivered, refused or shop closed, km, hours and cash collected."),
+    "my_trips": ("My Trips", "Delivery", "trip_register", "rider", [], ["driver"],
+                 "Every trip: stops, delivered, cash collected and the value loaded."),
+}
+
+# whole numbers and units, not money; percentages; dates
+COUNTS = {"qty", "invoices", "trips", "stops", "delivered", "refused", "shop_closed", "sent_later", "moved", "receipts", "days_overdue",
+          "age_days", "qty_pending", "visited_count", "productive_count", "new_count", "count", "planned_km", "actual_km", "hours",
+          "avg_minutes_per_stop", "bills"}
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+NOT_FILTERS = {"sale_person", "rep", "rider"}   # who it is about is never the phone's to choose
+
+
+def _people(request):
+    """Who this login is on the phone: ("rep", rep) / ("rider", user) — either, both, or ("staff", None)."""
+    out = []
+    m = getattr(request, "membership", None)
+    key = getattr(request, "api_key", None)
+    rep = m.supplier_rep if (m is not None and m.supplier_rep_id) else (key.rep if key is not None and key.rep_id else None)
+    if rep is not None:
+        out.append(("rep", rep))
+    if m is not None:
+        from apps.delivery.models import DeliveryTrip, Driver
+
+        # a driver linked to this login, or a delivery person named on a trip (never by permission: the owner holds every one)
+        if Driver.objects.filter(user=request.user, is_active=True).exists() or DeliveryTrip.objects.filter(delivery_rep=request.user).exists():
+            out.append(("rider", request.user))
+    return out
+
+
+def _allowed(request, view, who, perms, spec):
+    roles = dict(_people(request))
+    if roles:
+        if who not in roles:
+            return False
+        try:
+            for p in perms:
+                view.perm(request, p)
+        except DomainError:
+            return False
+        return True
+    # office staff on the phone: the company's figures, as far as their web report rights go
+    from apps.reports.registry import may_see
+
+    m = getattr(request, "membership", None)
+    if m is None or any(p.startswith("external.") for p in m.permission_codenames()):
+        return False   # a field login with no rep or driver behind it has no figures of its own
+    return has_tenant_perm(request, "reports.view_report") and may_see(request, spec["perm"])
+
+
+def _col_type(key, rows):
+    if key.endswith("_pct") or key == "success_rate":
+        return "pct"
+    if key in COUNTS:
+        return "number"
+    sample = next((r.get(key) for r in rows if r.get(key) not in (None, "")), None)
+    if isinstance(sample, date) or (isinstance(sample, str) and DATE_RE.match(sample)):
+        return "date"
+    if isinstance(sample, (int, float)) or (isinstance(sample, str) and re.match(r"^-?\d+(\.\d+)?$", sample)):
+        return "money"
+    return "text"
+
+
+def _filters(spec):
+    from apps.reports.scope import SCOPE_PARAMS
+
+    params = [p for p in spec["params"] if p["name"] not in NOT_FILTERS]
+    if not any(p["name"] == "customer_type" for p in params):
+        params += [p for p in SCOPE_PARAMS if p["name"] == "customer_type"]
+    return [{k: v for k, v in p.items() if k in ("name", "type", "label", "options", "multi", "default")} for p in params]
+
+
+class ExtReportsView(ExtBase):
+    def get(self, request):
+        from apps.reports.registry import REPORTS
+
+        out = []
+        for key, (title, group, base, who, perms, _hide, about) in MY_REPORTS.items():
+            spec = REPORTS[base]
+            if _allowed(request, self, who, perms, spec):
+                out.append({"key": key, "title": title, "group": group, "about": about, "filters": _filters(spec)})
+        return Response({"results": out, "as": [w for w, _ in _people(request)] or ["staff"]})
+
+
+class ExtReportRunView(ExtBase):
+    def get(self, request, key):
+        from apps.reports.exporters import plain_figures
+        from apps.reports.registry import REPORTS
+        from apps.reports.views import DATE_PARAMS
+        from apps.reports.scope import scoped
+
+        if key not in MY_REPORTS:
+            raise DomainError(f"Unknown report {key}.", status_code=404)
+        title, _group, base, who, perms, hide, _about = MY_REPORTS[key]
+        spec = REPORTS[base]
+        if not _allowed(request, self, who, perms, spec):
+            raise DomainError("You cannot open this report.", status_code=403)
+        roles = dict(_people(request))
+        today = timezone.localdate()
+        q, params = request.query_params, {}
+        names = {p["name"] for p in spec["params"]}
+        for p in spec["params"]:
+            name = p["name"]
+            if name in NOT_FILTERS:
+                continue
+            v = q.get(name)
+            if v in (None, ""):
+                d = p.get("default")
+                if name in ("date_from", "date_to", "as_of") and d in (None, "today"):
+                    params[name] = today   # the phone opens on today; a report whose dates may be left out ("") runs on all
+                elif d not in (None, ""):
+                    params[name] = d
+                continue
+            if p["type"] == "date" or name in DATE_PARAMS:
+                try:
+                    v = date.fromisoformat(v)
+                except ValueError:
+                    raise DomainError(f"{name} must be a date like 2026-12-06.", status_code=400) from None
+            elif p["type"] == "number":
+                v = int(v)
+            params[name] = v
+        if "date_from" in params and "date_to" in params and params["date_from"] > params["date_to"]:
+            raise DomainError("date_from is after date_to.", status_code=400)
+        reps = None
+        if roles:
+            if who == "rep":
+                rep = roles["rep"]
+                reps = [str(rep.pk)]
+                if "rep" in names or base in ("product_by_rep", "rep_daily_sheet"):
+                    params["rep"] = str(rep.pk)
+            else:
+                params["rider"] = str(roles["rider"].pk)
+        with scoped(q.get("customer_type"), reps):
+            result = plain_figures(spec["query"](**params))
+        leave_out = set(hide) | (set(INSIDE) if roles else set())
+        labels = result.get("column_labels") or {}
+        cols = [c for c in result.get("columns", []) if c not in leave_out]
+        rows = [{**{c: r.get(c) for c in cols}, **{k: v for k, v in r.items() if k.endswith("_id") and v}} for r in result.get("rows", [])]
+        totals = {k: v for k, v in (result.get("totals") or {}).items() if k not in leave_out}
+        summary = result.get("summary")
+        if base == "sales_by_rep" and not summary:
+            r = rows[0] if rows else {}
+            summary = [{"label": labels.get(c, c), "value": str(r.get(c) or 0)} for c in
+                       ("total_sale", "cash_sale", "credit_sale", "returns", "net_sale", "received", "pending", "invoices")]
+        return Response({
+            "key": key, "title": title, "params": {k: str(v) for k, v in params.items() if k not in NOT_FILTERS},
+            "columns": [{"key": c, "label": labels.get(c) or c.replace("_", " ").title(), "type": _col_type(c, rows)} for c in cols],
+            "rows": rows, "totals": totals, "summary": summary or [],
+        })

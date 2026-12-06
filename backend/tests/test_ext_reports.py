@@ -1,0 +1,166 @@
+"""
+My reports on the phone (owner, 6 Dec 2026: "i want to show report related to it own data to user in mobile app as well.
+like sale report, overude report etc."). A rep sees only their own sales and their shops' money, never cost or margin;
+a delivery person sees their own days and trips.
+"""
+from datetime import timedelta
+from decimal import Decimal as D
+
+import pytest
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from apps.core.tenancy import tenant_context
+
+from .conftest import deliver_invoice, issue_order, seed_basic
+
+pytestmark = pytest.mark.django_db
+
+REP_PERMS = ["external.view_assigned_customers", "external.submit_order", "external.view_own_orders", "external.view_prices",
+             "external.view_customer_outstanding"]
+
+
+def _login(tenant, email, role):
+    from apps.accounts.models import User
+    from apps.accounts.services import UserService
+
+    UserService.create_tenant_user(tenant, email.split("@")[0], email=email, password="Abcd-1234", roles=[role], warehouses=[])
+    user = User.objects.get(email=email)
+    User.objects.filter(pk=user.pk).update(must_change_password=False)
+    return user
+
+
+def _phone(tenant, email):
+    c = APIClient()
+    login = c.post("/api/v1/auth/login", {"identifier": email, "password": "Abcd-1234"}, format="json")
+    assert login.status_code == 200, login.content
+    c.credentials(HTTP_AUTHORIZATION=f"Bearer {login.data['access']}", HTTP_X_TENANT_ID=str(tenant.id))
+    return c
+
+
+@pytest.fixture
+def world(api, tenant):
+    """Two reps, each with a shop and a sale; Talha's is three days overdue."""
+    from apps.accounts.models import TenantMembership
+    from apps.accounts.services import RoleService
+    from apps.partners.models import Customer, SupplierRep
+    from apps.sales.models import SalesInvoice
+
+    wh, sup, v, cust = seed_basic(tenant)
+    with tenant_context(tenant, tenant.owner):
+        talha = SupplierRep.objects.create(supplier=sup, code="R-T", name="Talha")
+        anza = SupplierRep.objects.create(supplier=sup, code="R-A", name="Anza")
+        other = Customer.objects.create(code="C-OTHER", name="Anza Shop", phone="03001234567")
+        cust.assigned_reps.add(talha)
+        other.assigned_reps.add(anza)
+        role = RoleService.create_role(tenant, "Field", REP_PERMS, role_type="external")
+        for rep, email in ((talha, "talha@probe.pk"), (anza, "anza@probe.pk")):
+            user = _login(tenant, email, role)
+            rep.user, rep.role = user, role
+            rep.save(update_fields=["user", "role"])
+            TenantMembership.objects.filter(user=user, tenant=tenant).update(supplier_rep=rep)
+    invs = {}
+    for rep, shop, qty in ((talha, cust, "2"), (anza, other, "1")):
+        o = api.post("/api/v1/sales-orders", {"customer": str(shop.id), "warehouse": str(wh.id), "confirm": True, "rep": str(rep.id), "payment_mode": "cash",
+                                              "lines": [{"variant": str(v.id), "qty": qty}]}, format="json").data
+        issue_order(api, o["id"])
+        inv = api.post(f"/api/v1/sales-orders/{o['id']}/invoice", {"post": True}, format="json").data[0]
+        deliver_invoice(api, inv["id"])
+        invs[rep.name] = inv
+    with tenant_context(tenant, tenant.owner):
+        SalesInvoice.objects.filter(pk=invs["Talha"]["id"]).update(due_date=timezone.localdate() - timedelta(days=3))
+    return {"talha": _phone(tenant, "talha@probe.pk"), "anza": _phone(tenant, "anza@probe.pk"), "invs": invs, "cust": cust, "other": other}
+
+
+def test_a_rep_sees_the_list_of_their_reports(world):
+    data = world["talha"].get("/ext/v1/reports").data
+    keys = [r["key"] for r in data["results"]]
+    assert data["as"] == ["rep"]
+    assert keys[:3] == ["my_sales", "daily_sales", "sales_by_day"] and "overdue" in keys and "pending_payments" in keys
+    assert not {"my_deliveries", "my_trips"} & set(keys), "not a delivery person"
+    flt = {r["key"]: [f["name"] for f in r["filters"]] for r in data["results"]}
+    assert "sale_person" not in flt["my_sales"] and "customer_type" in flt["my_sales"] and "date_from" in flt["my_sales"]
+
+
+def test_my_sales_is_mine_only_and_keeps_cost_and_margin_in(world):
+    on = timezone.localdate().isoformat()
+    data = world["talha"].get("/ext/v1/reports/my_sales", {"date_from": on, "date_to": on, "sale_person": "everyone"}).data
+    assert len(data["rows"]) == 1 and D(data["rows"][0]["total_sale"]) == D("300")
+    keys = [c["key"] for c in data["columns"]]
+    assert not {"cogs", "margin_pct", "company_share", "label"} & set(keys) and not {"cogs", "margin_pct", "company_share"} & set(data["totals"])
+    assert {c["key"]: c["type"] for c in data["columns"]}["total_sale"] == "money" and {c["key"]: c["type"] for c in data["columns"]}["qty"] == "number"
+    assert [s["label"] for s in data["summary"]][:3] == ["Total Sale", "Cash", "Credit"]
+    anza = world["anza"].get("/ext/v1/reports/my_sales", {"date_from": on, "date_to": on}).data
+    assert D(anza["rows"][0]["total_sale"]) == D("150")
+
+
+def test_overdue_and_balances_are_only_my_shops(world):
+    mine = world["talha"].get("/ext/v1/reports/overdue").data
+    assert [r["invoice"] for r in mine["rows"]] == [world["invs"]["Talha"]["number"]] and mine["rows"][0]["days_overdue"] == 3
+    assert "sale_person" not in [c["key"] for c in mine["columns"]]
+    assert world["anza"].get("/ext/v1/reports/overdue").data["rows"] == []
+    ageing = world["anza"].get("/ext/v1/reports/shop_balances").data
+    assert [r["customer"] for r in ageing["rows"]] == ["Anza Shop"]
+    pending = world["talha"].get("/ext/v1/reports/pending_payments", {"due_within": "All pending"}).data
+    assert [r["invoice"] for r in pending["rows"]] == [world["invs"]["Talha"]["number"]] and pending["summary"]
+
+
+def test_sales_by_shop_and_product_leave_out_cost(world):
+    on = timezone.localdate().isoformat()
+    for key in ("sales_by_shop", "sales_by_product", "daily_sales", "sales_by_day", "daily_sheet", "returns", "pending_orders", "cancelled_orders", "credit_limits"):
+        r = world["talha"].get(f"/ext/v1/reports/{key}", {"date_from": on, "date_to": on})
+        assert r.status_code == 200, (key, r.content)
+        cols = {c["key"] for c in r.data["columns"]}
+        assert not {"cogs", "gross_margin", "margin_pct", "company_share", "cost_value", "sale_person"} & cols, key
+    shops = world["talha"].get("/ext/v1/reports/sales_by_shop", {"date_from": on, "date_to": on}).data
+    assert [r["label"] for r in shops["rows"]] == [world["cust"].name]
+
+
+def test_what_a_rep_cannot_open(world, tenant):
+    assert world["talha"].get("/ext/v1/reports/my_trips").status_code == 403, "a rep's login is not a delivery person"
+    assert world["talha"].get("/ext/v1/reports/no_such").status_code == 404
+    from apps.accounts.services import RoleService
+    from apps.accounts.models import TenantMembership
+
+    with tenant_context(tenant, tenant.owner):
+        bare = RoleService.create_role(tenant, "Orders only", ["external.view_own_orders", "external.submit_order"], role_type="external")
+        m = TenantMembership.objects.get(user__email="anza@probe.pk", tenant=tenant)
+        m.groups.set([bare.group])
+        m.permissions_version += 1
+        m.save(update_fields=["permissions_version"])
+    phone = _phone(tenant, "anza@probe.pk")
+    keys = [r["key"] for r in phone.get("/ext/v1/reports").data["results"]]
+    assert "overdue" not in keys and "my_sales" not in keys and "returns" in keys, "no prices, no outstanding"
+    assert phone.get("/ext/v1/reports/overdue").status_code == 403
+
+
+def test_a_delivery_person_sees_their_own_days_and_trips(api, tenant, world):
+    from apps.accounts.services import RoleService
+    from apps.delivery.models import DeliveryTrip, Driver
+
+    with tenant_context(tenant, tenant.owner):
+        role = RoleService.create_role(tenant, "Rider", ["delivery.view_trip", "delivery.report_arrival", "tracking.view_own"])
+        user = _login(tenant, "rider@probe.pk", role)
+        driver = Driver.objects.create(name="Bilal", user=user)
+        other = Driver.objects.create(name="Someone Else")
+        from apps.inventory.models import Warehouse
+
+        wh = Warehouse.objects.first()
+        DeliveryTrip.objects.create(number="TRIP-MINE", date=timezone.localdate(), warehouse=wh, driver=driver, status="completed")
+        DeliveryTrip.objects.create(number="TRIP-OTHER", date=timezone.localdate(), warehouse=wh, driver=other, status="completed")
+    phone = _phone(tenant, "rider@probe.pk")
+    data = phone.get("/ext/v1/reports").data
+    assert data["as"] == ["rider"] and [r["key"] for r in data["results"]] == ["my_deliveries", "my_trips"]
+    trips = phone.get("/ext/v1/reports/my_trips").data
+    assert [r["number"] for r in trips["rows"]] == ["TRIP-MINE"] and "driver" not in [c["key"] for c in trips["columns"]]
+    days = phone.get("/ext/v1/reports/my_deliveries").data
+    assert [r["trips"] for r in days["rows"]] == [1] and "fuel_cost" not in [c["key"] for c in days["columns"]]
+    assert phone.get("/ext/v1/reports/my_sales").status_code == 403
+
+
+def test_the_owner_on_the_phone_sees_the_company(api, world):
+    on = timezone.localdate().isoformat()
+    data = api.get("/ext/v1/reports").data
+    assert data["as"] == ["staff"] and "my_sales" in [r["key"] for r in data["results"]]
+    rows = api.get("/ext/v1/reports/my_sales", {"date_from": on, "date_to": on}).data["rows"]
+    assert sum(D(r["total_sale"]) for r in rows) == D("450"), "both reps"
