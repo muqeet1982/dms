@@ -41,7 +41,7 @@ export function PurchaseOrdersPage() {
     <>
       <ListPage page="purchase_orders" title="Purchase orders" endpoint="/api/v1/purchase-orders" columns={cols} rowLink={(p) => `/app/purchasing/orders/${p.id}`} createTo="/app/purchasing/orders/new" createLabel="New PO" defaultOrdering="-date"
         actions={pageRights("purchase_orders").add && <ImportButton type="purchase_order" label="Import order sheet (Excel)" onDone={setImported} />}
-        filters={[{ name: "status", label: "Status", type: "select", options: ["draft", "sent", "partially_received", "received", "cancelled"].map((s) => ({ value: s, label: s.replace(/_/g, " ") })) }, supFilter, { name: "date_from", label: "From", type: "date" }, { name: "date_to", label: "To", type: "date" }]}
+        filters={[{ name: "period", label: "Date", type: "period" }, { name: "status", label: "Status", type: "select", options: ["draft", "sent", "partially_received", "received", "cancelled"].map((s) => ({ value: s, label: s.replace(/_/g, " ") })) }, supFilter]}
         stats={stats.data && <div className="row g-3 mb-3"><div className="col-6 col-md-3"><StatCard label="Draft" value={stats.data.draft} icon="ti-file" color="secondary" /></div><div className="col-6 col-md-3"><StatCard label="Open (sent / partial)" value={stats.data.open} icon="ti-clock" color="warning" /></div><div className="col-6 col-md-3"><StatCard label="Received this month" value={stats.data.received_month} icon="ti-package-import" color="success" /></div><div className="col-6 col-md-3"><StatCard label="Value this month" value={money(stats.data.value_month, 0)} icon="ti-coins" color="primary" /></div></div>} />
       <ImportResultModal job={imported} onClose={() => setImported(null)} />
     </>
