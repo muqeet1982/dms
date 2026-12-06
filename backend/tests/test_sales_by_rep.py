@@ -327,7 +327,7 @@ def test_the_original_report_is_back_and_its_names_open_the_sheet(api, tenant, w
     assert api.post(f"/api/v1/sales-orders/{order.pk}/invoice", {"post": True}, format="json").status_code == 201
 
     summary = api.get("/api/v1/reports/sales_by_rep", {"date_from": on.isoformat(), "date_to": on.isoformat()}).data
-    assert summary["columns"] == ["label", "qty", "cash_sale", "credit_sale", "total_sale", "returns", "net_sale", "received", "pending", "company_share", "invoices"], "the owner's sheet, 4 Dec 2026"
+    assert summary["columns"] == ["label", "qty", "cash_sale", "credit_sale", "total_sale", "returns", "net_sale", "received", "pending", "company_share", "cogs", "margin_pct", "invoices"], "the owner's sheet, 4 Dec 2026, with COGS and Margin % (6 Dec)"
     assert summary["totals"] and not summary.get("totals_in_rows") and not summary.get("header_groups")
     row = next(r for r in summary["rows"] if r["label"] == "Talha")
     assert D(row["total_sale"]) == 400 and D(row["cash_sale"]) == 400
@@ -360,8 +360,8 @@ def _billed(api, tenant, w, rep, qty, mode, customer=None):
     return order
 
 
-def _summary(api):
-    on = timezone.localdate().isoformat()
+def _summary(api, on=None):
+    on = (on or timezone.localdate()).isoformat()
     r = api.get("/api/v1/reports/sales_by_rep", {"date_from": on, "date_to": on})
     assert r.status_code == 200, r.content
     return r.data
@@ -382,7 +382,7 @@ def test_the_main_report_shows_how_much_on_cash_and_how_much_on_credit(api, tena
     assert (D(anza["total_sale"]), D(anza["cash_sale"]), D(anza["credit_sale"])) == (D("300"), D("0"), D("300"))
     t = data["totals"]
     assert (D(t["total_sale"]), D(t["cash_sale"]), D(t["credit_sale"]), D(t["returns"]), D(t["net_sale"])) == (D("1000"), D("500"), D("500"), D("0"), D("1000"))
-    assert list(t) == ["label", "qty", "cash_sale", "credit_sale", "total_sale", "returns", "net_sale", "received", "pending", "company_share", "invoices"][1:]
+    assert list(t) == ["label", "qty", "cash_sale", "credit_sale", "total_sale", "returns", "net_sale", "received", "pending", "company_share", "cogs", "margin_pct", "invoices"][1:]
 
 
 def test_a_tax_invoice_counts_its_whole_bill(api, tenant, world):
@@ -432,14 +432,20 @@ def test_the_other_sales_reports_do_not_grow_the_columns(api, tenant):
 
 
 def test_the_owners_columns(api, tenant, world):
-    """Owner, 4 Dec 2026: "cash sale, credit sale, total sale, return, net sale … keep it simple", with a sheet to copy."""
+    """Owner, 4 Dec 2026: "cash sale, credit sale, total sale, return, net sale … keep it simple", with a sheet to copy; 6 Dec
+    2026: "COGS, PCT Margin - add these column in sale by sale person"."""
     w = world
     _billed(api, tenant, w, w["rep"], "4", "cash")
     data = _summary(api)
-    assert data["columns"] == ["label", "qty", "cash_sale", "credit_sale", "total_sale", "returns", "net_sale", "received", "pending", "company_share", "invoices"]
-    assert [data["column_labels"][c] for c in data["columns"]] == ["Sale Person", "Net Qty", "Cash", "Credit", "Total Sale", "Returns", "Net Sales", "Received", "Pending", "Company Share", "Invoices"]
-    assert not {"cogs", "gross_margin", "margin_pct", "sales_tax", "advance_tax", "net_bill"} & set(data["totals"])
+    assert data["columns"] == ["label", "qty", "cash_sale", "credit_sale", "total_sale", "returns", "net_sale", "received", "pending", "company_share", "cogs", "margin_pct", "invoices"]
+    assert [data["column_labels"][c] for c in data["columns"]] == ["Sale Person", "Net Qty", "Cash", "Credit", "Total Sale", "Returns", "Net Sales", "Received", "Pending", "Company Share", "COGS", "Margin %", "Invoices"]
+    assert not {"gross_margin", "sales_tax", "advance_tax", "net_bill"} & set(data["totals"])
     assert not data.get("header_groups")
+    row = next(r for r in data["rows"] if r["label"] == "Talha")
+    # 4 sold at 100 that cost the world's unit cost: the margin on the sale before tax, as every sales report's
+    cost = D(row["cogs"])
+    assert cost > 0 and D(row["margin_pct"]) == ((D("400") - cost) / D("400") * 100).quantize(D("0.01"))
+    assert data["totals"]["margin_pct"] == row["margin_pct"] and D(data["totals"]["cogs"]) == cost
 
 
 def test_an_invoice_with_many_lines_is_counted_once(api, tenant, world):
@@ -458,11 +464,13 @@ def test_an_invoice_with_many_lines_is_counted_once(api, tenant, world):
     assert D(row["total_sale"]) == D("300"), "not 600"
 
 
-def test_a_return_comes_off_the_sale_it_returns_and_every_column_adds_up(api, tenant, world):
+def test_a_return_counts_on_the_day_the_goods_came_back(api, tenant, world):
     """
     A cash sale of 400 and a credit sale of 200; 100 of the cash sale comes back NEXT month and 150 is paid on the credit
-    one. This month reads Cash 400 + Credit 200 = Total Sale 600, Returns 100, Net Sales 500 = Received 150 + Pending 350:
-    the return is on this month's sale whenever it came back (3 Dec 2026), in the owner's columns (4 Dec 2026).
+    one. This month reads Cash 400 + Credit 200 = Total Sale 600, no returns, Net Sales 600; what is left on its bills is
+    Received 150 + Pending 350. Next month reads the 100 back: Returns 100, Net Sales -100 — as the sale person counts them
+    (owner, 6 Dec 2026: Naveed's November "returns should be 16,444 as per sale person"; the 3 Dec rule put a return on the
+    month of its sale).
     """
     from datetime import timedelta
 
@@ -489,6 +497,8 @@ def test_a_return_comes_off_the_sale_it_returns_and_every_column_adds_up(api, te
     data = _summary(api)
     r = next(x for x in data["rows"] if x["label"] == "Talha")
     got = {k: D(r[k]) for k in ("cash_sale", "credit_sale", "total_sale", "returns", "net_sale", "received", "pending")}
-    assert got == {"cash_sale": 400, "credit_sale": 200, "total_sale": 600, "returns": 100, "net_sale": 500, "received": 150, "pending": 350}, got
-    assert D(r["qty"]) == 5 and r["invoices"] == 2, "the unit that came back is off the quantity too"
+    assert got == {"cash_sale": 400, "credit_sale": 200, "total_sale": 600, "returns": 0, "net_sale": 600, "received": 150, "pending": 350}, got
+    assert D(r["qty"]) == 6 and r["invoices"] == 2
     assert data["column_lines"]
+    later = next(x for x in _summary(api, timezone.localdate() + timedelta(days=40))["rows"] if x["label"] == "Talha")
+    assert (D(later["total_sale"]), D(later["returns"]), D(later["net_sale"]), D(later["qty"]), later["invoices"]) == (0, 100, -100, -1, 0), later

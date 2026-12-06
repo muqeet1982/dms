@@ -327,9 +327,12 @@ def sales_by_rep(date_from=None, date_to=None, **_):
         Cash + Credit = Total Sale;   Total Sale − Returns = Net Sales = Received + Pending   (a settlement discount noted)
 
     Total Sale is the period's posted invoices; Cash or Credit is the invoice's (SalesInvoice.payment_mode: as its order was
-    taken, else the shop's credit days). Returns are the credit notes on those invoices, whenever the goods came back (3 Dec
-    2026: every column about the same invoices), and a credit note with no invoice by its own date. Net Qty and Company
-    Share are after those returns.
+    taken, else the shop's credit days). Returns are the goods that came back IN the period, by the credit note's date,
+    whichever month they were sold in — as the sale person counts them and as Returns: Back To Stock / Wastage reads (owner,
+    6 Dec 2026: Naveed's November "returns should be 16,444 as per sale person"; the 3 Dec rule, returns on the period's
+    own invoices, read 7,589.60). So Received + Pending, what is left on the period's own bills, differs from Net Sales by
+    the returns that cross a month. Net Qty, Company Share and COGS are after those returns; Margin % is before tax, as
+    every sales report's (owner, 6 Dec 2026: "COGS, PCT Margin - add these column").
     """
     lines = _inv_lines(date_from, date_to).select_related("invoice__order", "invoice__customer", *SALE_PERSON_RELATED)
     names = _rep_names()
@@ -355,10 +358,10 @@ def sales_by_rep(date_from=None, date_to=None, **_):
             inv = l.credit_note.invoice
             returned[str(_sale_person(inv)[0]) if inv is not None else "None"] += l.credit_note.total
 
-    _net_of_returns(out, date_from, date_to, by_type={}, on_invoices=True, each=took_back,
+    _net_of_returns(out, date_from, date_to, by_type={}, each=took_back,
                     key_of=lambda l: (str(_sale_person(l.credit_note.invoice)[0]), names.get(str(_sale_person(l.credit_note.invoice)[0]), _sale_person(l.credit_note.invoice)[1])) if l.credit_note.invoice_id else ("None", "No Sale Person"),
                     blank={})
-    out.pop("exact", None)
+    exact = out.pop("exact", {})
     paisa = Decimal("0.01")
     for r in out["rows"]:
         k = r["key"]
@@ -366,14 +369,19 @@ def sales_by_rep(date_from=None, date_to=None, **_):
         c, cr, back, got, short, owed = (v.quantize(paisa) for v in (cash[k], credit[k], returned[k], received[k], settled[k], pending[k]))
         r.update({"cash_sale": str(c), "credit_sale": str(cr), "total_sale": str(c + cr), "returns": str(back), "net_sale": str(c + cr - back),
                   "received": str(got), "pending": str(owed), "settled": str(short),
+                  "company_share": str(Decimal(r["company_share"]).quantize(paisa)), "cogs": str(Decimal(r["cogs"]).quantize(paisa)),
                   "settled_note": f"settlement discount {short:,.2f}" if short else ""})
     out["rows"].sort(key=lambda r: -Decimal(r["net_sale"]))
-    out["columns"] = ["label", "qty", "cash_sale", "credit_sale", "total_sale", "returns", "net_sale", "received", "pending", "company_share", "invoices"]
+    out["columns"] = ["label", "qty", "cash_sale", "credit_sale", "total_sale", "returns", "net_sale", "received", "pending", "company_share", "cogs", "margin_pct", "invoices"]
     out["column_lines"] = True
     out["column_labels"] = {"label": "Sale Person", "qty": "Net Qty", "cash_sale": "Cash", "credit_sale": "Credit", "total_sale": "Total Sale",
-                            "returns": "Returns", "net_sale": "Net Sales", "received": "Received", "pending": "Pending", "company_share": "Company Share", "invoices": "Invoices"}
+                            "returns": "Returns", "net_sale": "Net Sales", "received": "Received", "pending": "Pending", "company_share": "Company Share",
+                            "cogs": "COGS", "margin_pct": "Margin %", "invoices": "Invoices"}
     out["notes"] = {"received": "settled_note"}
-    out["totals"] = {c: str(sum((Decimal(str(r[c])) for r in out["rows"]), Z)) for c in out["columns"][1:]}
+    out["totals"] = {c: str(sum((Decimal(str(r[c])) for r in out["rows"]), Z)) for c in out["columns"][1:] if c != "margin_pct"}
+    # the whole team's margin on the whole team's sales, not the rows' percentages added up
+    out["totals"]["margin_pct"] = _margin_pct(exact.get("gross_margin", Z), exact.get("net_sales", Z))
+    out["totals"] = {c: out["totals"][c] for c in out["columns"][1:]}
     return out
 
 
@@ -394,7 +402,7 @@ def product_by_rep(date_from=None, date_to=None, rep=None, **_):
     lines = [l for l in _inv_lines(date_from, date_to).select_related("invoice__order", *SALE_PERSON_RELATED) if not rep or str(person(l.invoice)[0]) == str(rep)]
     out = _group(lines, lambda l: f"{person(l.invoice)[0]}|{l.variant_id}", lambda l: l.variant.name,
                  lambda l: {"sale_person": called(l.invoice), "codes": codes(l.variant), "item_code": l.variant.product.item_code})
-    _net_of_returns(out, date_from, date_to, by_type={}, on_invoices=True,   # as Sales by Sale Person counts them (3 Dec 2026)
+    _net_of_returns(out, date_from, date_to, by_type={},   # by the day the goods came back, as Sales by Sale Person (6 Dec 2026)
                     key_of=lambda l: (f"{person(l.credit_note.invoice)[0]}|{l.variant_id}", l.variant.name,
                                       {"sale_person": called(l.credit_note.invoice), "codes": codes(l.variant), "item_code": l.variant.product.item_code}),
                     keep=(lambda l: str(person(l.credit_note.invoice)[0]) == str(rep)) if rep else None)

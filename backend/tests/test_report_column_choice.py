@@ -35,7 +35,7 @@ def test_excel_and_csv_leave_out_the_unticked_columns_and_their_totals(api, exce
     on = timezone.localdate()
 
     every = [c.value for c in _book(api, "sales_by_rep", **_params(on))[1]]   # no group headings (4 Dec 2026)
-    assert every == ["Sale Person", "Net Qty", "Cash", "Credit", "Total Sale", "Returns", "Net Sales", "Received", "Pending", "Company Share", "Invoices"]
+    assert every == ["Sale Person", "Net Qty", "Cash", "Credit", "Total Sale", "Returns", "Net Sales", "Received", "Pending", "Company Share", "COGS", "Margin %", "Invoices"]
 
     sheet = _book(api, "sales_by_rep", **_params(on, hide_columns="credit_sale,returns"))
     heads = [c.value for c in sheet[1]]
@@ -64,8 +64,8 @@ def test_print_and_pdf_leave_them_out_too(api, excel_on, world, monkeypatch):
     monkeypatch.setattr(loader, "render_to_string", spy)
     r = api.get("/api/v1/reports/sales_by_rep", _params(timezone.localdate(), format="pdf", hide_columns="credit_sale,returns"))
     assert r.status_code == 200 and r.content.startswith(b"%PDF-")
-    assert seen["cols"] == ["label", "qty", "cash_sale", "total_sale", "net_sale", "received", "pending", "company_share", "invoices"]
-    assert len(seen["rows"][0]["cells"]) == 9 and not {"credit_sale", "returns"} & set(seen["totals"])
+    assert seen["cols"] == ["label", "qty", "cash_sale", "total_sale", "net_sale", "received", "pending", "company_share", "cogs", "margin_pct", "invoices"]
+    assert len(seen["rows"][0]["cells"]) == 11 and not {"credit_sale", "returns"} & set(seen["totals"])
     assert "hide_columns" not in seen["params"], "not printed as a filter"
 
 

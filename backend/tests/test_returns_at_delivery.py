@@ -656,7 +656,7 @@ def test_sales_by_rep_shows_returns_so_the_columns_add_up(api, w):
     stop(api, dn, cash_collected="300")
     with tenant_context(w.tenant):
         rep = _rows("sales_by_rep")
-    assert rep["columns"] == ["label", "qty", "cash_sale", "credit_sale", "total_sale", "returns", "net_sale", "received", "pending", "company_share", "invoices"]
+    assert rep["columns"] == ["label", "qty", "cash_sale", "credit_sale", "total_sale", "returns", "net_sale", "received", "pending", "company_share", "cogs", "margin_pct", "invoices"]
     r = rep["rows"][0]
     assert (D(r["total_sale"]), D(r["returns"]), D(r["net_sale"]), D(r["received"]), D(r["pending"])) == (D(750), D(150), D(600), D(300), D(300))
     assert D(r["net_sale"]) == D(r["received"]) + D(r["settled"]) + D(r["pending"])
