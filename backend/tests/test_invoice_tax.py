@@ -6,7 +6,7 @@ import pytest
 
 from apps.core.tenancy import tenant_context
 
-from .conftest import deliver_invoice, issue_order
+from .conftest import cash_id, deliver_invoice, issue_order
 
 pytestmark = pytest.mark.django_db
 
@@ -245,7 +245,7 @@ def test_reopen_is_the_owners_unless_granted_and_paid_refuses(api, tenant, taxed
     assert refused.status_code == 403, refused.content
 
     # money received blocks even the owner
-    api.post("/api/v1/accounting/payments", {"direction": "in", "partner_type": "customer", "partner_id": str(cust.id),
+    api.post("/api/v1/accounting/payments", {"cash_account": cash_id(api), "direction": "in", "partner_type": "customer", "partner_id": str(cust.id),
                                              "amount": "100", "method": "cash",
                                              "allocations": [{"document_type": "sales_invoice", "document_id": inv["id"], "amount": "100"}]}, format="json")
     blocked = api.post(f"/api/v1/invoices/{inv['id']}/reopen", {}, format="json")

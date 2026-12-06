@@ -696,6 +696,25 @@ class ChequeBookService:
 
 class PaymentService:
     @staticmethod
+    def money_account(value):
+        """ "cash:<id>" / "bank:<id>" — the payment form's money-accounts pick — as (cash account, bank account)."""
+        from .models import BankAccount, CashAccount
+
+        kind, _, pk = str(value or "").partition(":")
+        if kind == "cash" and pk:
+            return CashAccount.objects.filter(pk=pk).first(), None
+        if kind == "bank" and pk:
+            return None, BankAccount.objects.filter(pk=pk).first()
+        return None, None
+
+    @staticmethod
+    def ask_money_account(value, amount):
+        """Money taken in must say where it went — never Cash in Hand by itself (owner, 6 Dec 2026: "do not do auto cash in
+        hand. always ask when receive payment")."""
+        if amount and amount > 0 and PaymentService.money_account(value) == (None, None):
+            raise DomainError("Pick where the cash collected went — a cash or bank account.", code="money_account")
+
+    @staticmethod
     def _open_documents(partner_type, partner_id):
         if partner_type == "customer":
             from apps.sales.models import SalesInvoice

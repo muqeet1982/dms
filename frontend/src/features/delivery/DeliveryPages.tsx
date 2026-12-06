@@ -219,7 +219,7 @@ const LOST_REASONS = ["damaged", "shortage"];   // a broken or missing unit cann
 export function DeliverModal({ note, onClose, onDone }: { note: any; onClose: () => void; onDone: () => void }) {
   const [lines, setLines] = useState<any[]>(note.lines.map((l: any) => ({ line_id: l.id, name: l.variant_name, loaded: l.qty_loaded, qty_delivered: l.qty_loaded, qty_returned: "0", return_reason: "", return_condition: "good" })));
   // a failed stop is either the customer refusing the whole delivery (settled now) or one to try again (owner, 13 Nov 2026)
-  const [form, setForm] = useState({ receiver_name: "", cash_collected: "", failed: Boolean(note._startFailed), refused: Boolean(note._startFailed), failure_reason: note._startFailed ? "Customer refused the delivery" : "", remarks: "", delivered_at: "" });
+  const [form, setForm] = useState({ receiver_name: "", cash_collected: "", money_account: "", failed: Boolean(note._startFailed), refused: Boolean(note._startFailed), failure_reason: note._startFailed ? "Customer refused the delivery" : "", remarks: "", delivered_at: "" });
   const [sig, setSig] = useState<File | null>(null);
   const [photo, setPhoto] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
@@ -246,12 +246,14 @@ export function DeliverModal({ note, onClose, onDone }: { note: any; onClose: ()
   const submit = async () => {
     const missing = needsCrew ? crewMissing(crew) : null;
     if (missing) return toast.error(missing);
+    const cashIn = !form.failed && Number(form.cash_collected || 0) > 0;
+    if (cashIn && !form.money_account) return toast.error("Pick where the money went — a cash or bank account");
     setBusy(true);
     try {
       const fd = new FormData();
       if (needsCrew) { fd.append("driver", crew.driver || ""); fd.append("vehicle", crew.vehicle || ""); fd.append("delivery_rep", crew.delivery_rep || ""); }
       fd.append("delivered", JSON.stringify(lines.map((l) => ({ line_id: l.line_id, qty_delivered: l.qty_delivered, qty_returned: l.qty_returned, return_reason: l.return_reason, return_condition: l.return_condition }))));
-      fd.append("receiver_name", form.receiver_name); fd.append("cash_collected", form.cash_collected || "0"); fd.append("failed", String(form.failed)); fd.append("refused", String(form.failed && form.refused)); fd.append("failure_reason", form.failure_reason);
+      fd.append("receiver_name", form.receiver_name); fd.append("cash_collected", form.cash_collected || "0"); if (cashIn) fd.append("money_account", form.money_account); fd.append("failed", String(form.failed)); fd.append("refused", String(form.failed && form.refused)); fd.append("failure_reason", form.failure_reason);
       fd.append("remarks", form.remarks); if (form.delivered_at) fd.append("delivered_at", new Date(form.delivered_at).toISOString());
       if (sig) fd.append("signature", sig); if (photo) fd.append("photo", photo);
       const saved = await api.upload(`/api/v1/delivery-notes/${note.id}/deliver`, fd);
@@ -268,6 +270,7 @@ export function DeliverModal({ note, onClose, onDone }: { note: any; onClose: ()
           <tbody>{lines.map((l, i) => { const back = Number(l.qty_returned) > 0; return <tr key={l.line_id}><td>{l.name}</td><td className="num">{qty(l.loaded)}</td><td><input type="number" step="any" min="0" max={l.loaded} className="form-control form-control-sm" value={l.qty_delivered} onChange={(e) => setReturned(i, Number(l.loaded) - Number(e.target.value || 0))} /></td><td><input type="number" step="any" min="0" max={l.loaded} className="form-control form-control-sm" value={l.qty_returned} onChange={(e) => setReturned(i, Number(e.target.value || 0))} /></td><td><select className="form-select form-select-sm" disabled={!back} value={l.return_reason} onChange={(e) => setLine(i, { return_reason: e.target.value, return_condition: LOST_REASONS.includes(e.target.value) ? "damaged" : l.return_condition })}>{!back && <option value="" />}{RETURN_REASONS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select></td><td><select className="form-select form-select-sm" disabled={!back || LOST_REASONS.includes(l.return_reason)} value={l.return_condition} onChange={(e) => setLine(i, { return_condition: e.target.value })}><option value="good">Back To Stock</option><option value="damaged">Wastage</option></select></td></tr>; })}</tbody></table>
         {preview && Number(preview.credit) > 0 && <div className="row g-3 mb-3"><InfoItem label="Credit Note" col="col-md-6"><span className="fw-semibold">{money(preview.credit)}</span></InfoItem>{preview.balance_after != null && <InfoItem label="Balance After Return" col="col-md-6"><span className="fw-semibold">{money(preview.balance_after)}</span></InfoItem>}</div>}
         <div className="row"><Field label="Receiver name" col="col-md-6"><input className="form-control" value={form.receiver_name} onChange={(e) => setForm({ ...form, receiver_name: e.target.value })} /></Field><Field label="Cash collected" col="col-md-6" hint="Creates a receipt allocated to this delivery's invoice"><input type="number" step="0.01" className="form-control" value={form.cash_collected} onChange={(e) => setForm({ ...form, cash_collected: e.target.value })} /></Field>
+          {Number(form.cash_collected || 0) > 0 && <Field label="Received into *" col="col-md-6"><EntitySelect endpoint="/api/v1/accounting/payments/money-accounts" value={form.money_account || null} onChange={(v) => setForm({ ...form, money_account: v || "" })} mapOption={(r: any) => r} placeholder="search bank or cash…" /></Field>}
           <Field label="Delivered on" col="col-md-6" hint="blank = now"><DateTimeInput className="form-control" value={form.delivered_at} onChange={(e) => setForm({ ...form, delivered_at: e.target.value })} /></Field>
           <Field label="Delivery remarks" col="col-md-6"><input className="form-control" value={form.remarks} onChange={(e) => setForm({ ...form, remarks: e.target.value })} placeholder="e.g. one carton refused — damaged corner" /></Field>
           <Field label="Signature image" col="col-md-6"><input type="file" accept="image/*" className="form-control" onChange={(e) => setSig(e.target.files?.[0] || null)} /></Field><Field label="Photo" col="col-md-6"><input type="file" accept="image/*" className="form-control" onChange={(e) => setPhoto(e.target.files?.[0] || null)} /></Field></div>

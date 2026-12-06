@@ -177,7 +177,7 @@ class TenantDashboardView(APIView):
         from apps.delivery.models import DeliveryTrip
         from apps.inventory.models import InventoryAlert
         from apps.purchasing.models import PurchaseBill
-        from apps.sales.models import RepCollection, SalesInvoice, SalesOrder
+        from apps.sales.models import RepCollection, SalesInvoice, SalesOrder, past_due_q
 
         today = timezone.localdate()
         month_start = today.replace(day=1)
@@ -205,7 +205,7 @@ class TenantDashboardView(APIView):
             cash = sum((ReportQueries.account_balance(c.account) for c in CashAccount.objects.select_related("account")), Decimal("0"))
             rec = SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).aggregate(t=Sum("total"), p=Sum("paid_amount"))
             pay = PurchaseBill.objects.filter(status__in=["posted", "partially_paid"]).aggregate(t=Sum("total"), p=Sum("paid_amount"))
-            data["cash"] = {"in_hand": str(cash), "with_reps": str(RepCollection.objects.filter(status="held_by_rep").aggregate(s=Sum("amount"))["s"] or 0), "receivables": str((rec["t"] or 0) - (rec["p"] or 0)), "receivables_overdue": str(sum((i.total - i.paid_amount for i in SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"], due_date__lt=today)), Decimal("0"))), "payables": str((pay["t"] or 0) - (pay["p"] or 0)), "collected_today": str(Payment.objects.filter(direction="in", date=today, status="posted").aggregate(s=Sum("amount"))["s"] or 0)}
+            data["cash"] = {"in_hand": str(cash), "with_reps": str(RepCollection.objects.filter(status="held_by_rep").aggregate(s=Sum("amount"))["s"] or 0), "receivables": str((rec["t"] or 0) - (rec["p"] or 0)), "receivables_overdue": str(sum((i.total - i.paid_amount for i in SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).filter(past_due_q(today))), Decimal("0"))), "payables": str((pay["t"] or 0) - (pay["p"] or 0)), "collected_today": str(Payment.objects.filter(direction="in", date=today, status="posted").aggregate(s=Sum("amount"))["s"] or 0)}
         if can("sales.view_sales_order"):
             top = SalesInvoice.objects.filter(date__gte=month_start).exclude(status="cancelled").values("customer__name").annotate(s=Sum("total")).order_by("-s")[:5]
             data["top_customers"] = [{"name": r["customer__name"], "total": str(r["s"])} for r in top]

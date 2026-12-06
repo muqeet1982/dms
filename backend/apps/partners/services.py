@@ -76,10 +76,11 @@ class CustomerService:
 
     @staticmethod
     def overdue(customer):
-        from apps.sales.models import SalesInvoice
+        from apps.sales.models import SalesInvoice, past_due_q
 
         today = timezone.localdate()
-        inv = SalesInvoice.objects.filter(customer=customer, status__in=["posted", "partially_paid", "overdue"], due_date__lt=today).aggregate(t=Sum("total"), p=Sum("paid_amount"))
+        # goods still on the road are not overdue, so they never block the shop's next order (owner, 6 Dec 2026)
+        inv = SalesInvoice.objects.filter(customer=customer, status__in=["posted", "partially_paid", "overdue"]).filter(past_due_q(today)).aggregate(t=Sum("total"), p=Sum("paid_amount"))
         return (inv["t"] or Decimal("0")) - (inv["p"] or Decimal("0"))
 
     @staticmethod
@@ -102,12 +103,12 @@ class CustomerService:
 
         as_of = as_of or timezone.localdate()
         buckets = {"current": Decimal("0"), "1-30": Decimal("0"), "31-60": Decimal("0"), "61-90": Decimal("0"), "90+": Decimal("0")}
-        qs = SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"])
+        qs = SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).select_related("delivery_note")
         if customer is not None:
             qs = qs.filter(customer=customer)
         for inv in qs:
             bal = inv.total - inv.paid_amount
-            days = (as_of - (inv.due_date or inv.date)).days
+            days = 0 if inv.awaiting_delivery else (as_of - (inv.due_date or inv.date)).days
             key = "current" if days <= 0 else "1-30" if days <= 30 else "31-60" if days <= 60 else "61-90" if days <= 90 else "90+"
             buckets[key] += bal
         buckets["total"] = sum(buckets.values(), Decimal("0"))

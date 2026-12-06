@@ -145,6 +145,16 @@ class StockReservation(TenantModel):
     released = models.BooleanField(default=False)
 
 
+# a delivery note in one of these has not reached the customer: its invoice's due date has not started to run
+AWAITING_DELIVERY = ("pending", "loaded", "dispatched", "failed")
+
+
+def past_due_q(today, prefix=""):
+    """Invoices past their due date whose goods were delivered — overdue (owner, 6 Dec 2026). `prefix` reaches the
+    invoice from another model, e.g. "invoice__"."""
+    return models.Q(**{f"{prefix}due_date__lt": today}) & ~models.Q(**{f"{prefix}delivery_note__status__in": AWAITING_DELIVERY})
+
+
 class SalesInvoice(OtherTaxTotalsMixin, DocumentModel):
     # "returned": settled by returns (credit notes) alone, no money received — never "paid" (owner, 30 Oct 2026)
     STATUS = [("draft", "Draft"), ("posted", "Posted"), ("partially_paid", "Partially paid"), ("paid", "Paid"), ("overdue", "Overdue"), ("returned", "Returned"), ("cancelled", "Cancelled")]
@@ -190,6 +200,13 @@ class SalesInvoice(OtherTaxTotalsMixin, DocumentModel):
     @property
     def balance(self):
         return self.total - self.paid_amount
+
+    @property
+    def awaiting_delivery(self):
+        """Its goods are not with the customer yet — issued, on a trip, or a stop put off (owner, 6 Dec 2026: "over due
+        will be start after item are delivered"). Such an invoice is never overdue; no delivery note counts as delivered."""
+        dn = self.delivery_note if self.delivery_note_id else None
+        return dn is not None and dn.status in AWAITING_DELIVERY
 
     @property
     def cash_paid(self):

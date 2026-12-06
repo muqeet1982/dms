@@ -765,11 +765,15 @@ class DeliveryNoteViewSet(ExportableMixin, viewsets.ReadOnlyModelViewSet):
             gps = {"lat": data.get("gps_lat"), "lng": data.get("gps_lng")}
         from django.db import transaction
 
+        from apps.accounting.services import PaymentService
+
+        if str(data.get("failed", "")).lower() not in ("1", "true", "yes"):
+            PaymentService.ask_money_account(data.get("money_account"), Decimal(str(data.get("cash_collected", 0) or 0)))
         with transaction.atomic():   # the trip made for it stands or falls with the delivery
             trip_for_delivery(request, dn)
             dn = DeliveryService.deliver(
                 dn, delivered=delivered, receiver_name=data.get("receiver_name", ""), signature_file=request.FILES.get("signature"), photo_file=request.FILES.get("photo"), gps=gps,
-                cash_collected=Decimal(str(data.get("cash_collected", 0) or 0)), delivered_at=data.get("delivered_at") or None, failure_reason=data.get("failure_reason", ""), failed=str(data.get("failed", "")).lower() in ("1", "true", "yes"), remarks=data.get("remarks", ""), refused=str(data.get("refused", "")).lower() in ("1", "true", "yes"),
+                cash_collected=Decimal(str(data.get("cash_collected", 0) or 0)), delivered_at=data.get("delivered_at") or None, failure_reason=data.get("failure_reason", ""), failed=str(data.get("failed", "")).lower() in ("1", "true", "yes"), remarks=data.get("remarks", ""), money_account=data.get("money_account") or None, refused=str(data.get("refused", "")).lower() in ("1", "true", "yes"),
             )
         dn = self.get_queryset().get(pk=dn.pk)   # its lines and its credit note as they now stand, not the copy read before
         return Response(DeliveryNoteSerializer(dn, context={"request": request}).data)

@@ -347,14 +347,15 @@ def ar_ageing(as_of=None, customer=None, **_):
     rows, tot = [], defaultdict(Decimal)
     from apps.reports import scope
 
-    qs = SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).filter(scope.invoice_q()).select_related("customer")
+    qs = SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).filter(scope.invoice_q()).select_related("customer", "delivery_note")
     if customer:
         qs = qs.filter(customer_id=customer)
     per = defaultdict(lambda: defaultdict(Decimal))
     names = {}
     for inv in qs:
         bal = inv.total - inv.paid_amount
-        days = (as_of - (inv.due_date or inv.date)).days
+        # goods not delivered yet are Current: the days to pay start at delivery (owner, 6 Dec 2026)
+        days = 0 if inv.awaiting_delivery else (as_of - (inv.due_date or inv.date)).days
         key = "current" if days <= 0 else "1-30" if days <= 30 else "31-60" if days <= 60 else "61-90" if days <= 90 else "90+"
         per[inv.customer_id][key] += bal
         per[inv.customer_id]["total"] += bal

@@ -14,7 +14,7 @@ import pytest
 
 from apps.core.tenancy import tenant_context
 
-from .conftest import issue_order, seed_basic
+from .conftest import cash_id, issue_order, seed_basic
 
 pytestmark = pytest.mark.django_db
 SALES = "Sales – Products"
@@ -68,6 +68,8 @@ def out(api, w, invoice="post", trip=True, qty="5"):
 def stop(api, dn, back="1", reason="rejected", condition="good", **extra):
     note = api.get(f"/api/v1/delivery-notes/{dn['id']}").data
     lines = [{"line_id": l["id"], "qty_delivered": str(D(l["qty_loaded"]) - D(back)), "qty_returned": back, "return_reason": reason, "return_condition": condition} for l in note["lines"]]
+    if D(str(extra.get("cash_collected") or 0)) > 0:
+        extra.setdefault("money_account", "cash:" + cash_id(api))   # the office says where the cash went (owner, 6 Dec 2026)
     return api.post(f"/api/v1/delivery-notes/{dn['id']}/deliver", {"delivered": lines, "receiver_name": "Shop", **extra}, format="json")
 
 
@@ -255,7 +257,7 @@ def test_cash_taken_at_the_stop_settles_what_is_left(api, w):
 
 def test_already_paid_the_credit_is_the_customers_to_keep_or_refund(api, w):
     _o, inv, _t, dn = out(api, w)
-    api.post("/api/v1/accounting/payments", {"direction": "in", "partner_type": "customer", "partner_id": str(w.cust.id), "amount": "750", "method": "cash",
+    api.post("/api/v1/accounting/payments", {"cash_account": cash_id(api), "direction": "in", "partner_type": "customer", "partner_id": str(w.cust.id), "amount": "750", "method": "cash",
                                              "allocations": [{"document_type": "sales_invoice", "document_id": inv["id"], "amount": "750"}]}, format="json")
     r = stop(api, dn)
     assert r.status_code == 200, r.content
@@ -468,7 +470,7 @@ def test_one_item_all_back_and_another_kept_on_a_posted_invoice(api, w):
 
 def test_undo_is_refused_once_the_credit_has_gone_somewhere_else(api, w):
     _o, inv, _t, dn = out(api, w)
-    api.post("/api/v1/accounting/payments", {"direction": "in", "partner_type": "customer", "partner_id": str(w.cust.id), "amount": "750", "method": "cash",
+    api.post("/api/v1/accounting/payments", {"cash_account": cash_id(api), "direction": "in", "partner_type": "customer", "partner_id": str(w.cust.id), "amount": "750", "method": "cash",
                                              "allocations": [{"document_type": "sales_invoice", "document_id": inv["id"], "amount": "750"}]}, format="json")
     r = stop(api, dn)
     rf = api.post(f"/api/v1/credit-notes/{r.data['credit_note']['id']}/refund", {"amount": "150", "method": "cash"}, format="json")
@@ -547,7 +549,7 @@ def test_damaged_goods_do_not_go_out_again_as_they_were(api, w):
 @pytest.mark.parametrize("first", ["close", "credit note"])
 def test_a_paid_refused_damaged_stop_is_expensed_once_whichever_comes_first(api, w, first):
     _o, inv, t, dn = out(api, w)
-    api.post("/api/v1/accounting/payments", {"direction": "in", "partner_type": "customer", "partner_id": str(w.cust.id), "amount": "750", "method": "cash",
+    api.post("/api/v1/accounting/payments", {"cash_account": cash_id(api), "direction": "in", "partner_type": "customer", "partner_id": str(w.cust.id), "amount": "750", "method": "cash",
                                              "allocations": [{"document_type": "sales_invoice", "document_id": inv["id"], "amount": "750"}]}, format="json")
     r = stop(api, dn, back="5", reason="rejected", condition="damaged")
     assert r.data["credit_note"], "the stop credits it: the 750 paid is the customer's credit now"
@@ -566,7 +568,7 @@ def test_a_paid_refused_damaged_stop_is_expensed_once_whichever_comes_first(api,
 
 def test_a_paid_refused_stop_credited_with_its_trip_still_open_is_back_on_the_shelf_now(api, w):
     _o, inv, t, dn = out(api, w)
-    api.post("/api/v1/accounting/payments", {"direction": "in", "partner_type": "customer", "partner_id": str(w.cust.id), "amount": "750", "method": "cash",
+    api.post("/api/v1/accounting/payments", {"cash_account": cash_id(api), "direction": "in", "partner_type": "customer", "partner_id": str(w.cust.id), "amount": "750", "method": "cash",
                                              "allocations": [{"document_type": "sales_invoice", "document_id": inv["id"], "amount": "750"}]}, format="json")
     assert api.post(f"/api/v1/delivery-notes/{dn['id']}/deliver", {"failed": True, "failure_reason": "Refused"}, format="json").status_code == 200
     r = api.post("/api/v1/credit-notes", {"customer": str(w.cust.id), "invoice": inv["id"], "post": True, "reason": "refused",

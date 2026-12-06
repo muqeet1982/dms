@@ -632,6 +632,9 @@ def pending_payments(due_within="Next 7 days", pay_type=None, rep=None, customer
         on = inv.due_date or inv.date
         days = (on - today).days
         when = "Due today" if days == 0 else (f"Due in {days} day{'' if days == 1 else 's'}" if days > 0 else f"{-days} day{'' if days == -1 else 's'} overdue")
+        if inv.awaiting_delivery:
+            # not overdue while the goods are on the road: the days to pay start at delivery (owner, 6 Dec 2026)
+            days, when = max(days, 0), "Not delivered yet"
         pending.append({"date": inv.date, "invoice": inv.number, "customer": inv.customer.name, "sale_person": names.get(str(rep_id), person),
                         "pay_type": kind, "due_date": on, "when": when, "cash_due": str(due) if kind == "Cash" else "", "credit_due": str(due) if kind == "Credit" else "",
                         "due": str(due), "view": "View", "invoice_id": str(inv.pk), "_days": days, "_due": due, "_kind": kind})
@@ -1565,13 +1568,14 @@ def collection_report(date_from=None, date_to=None, **_):
 
 
 def overdue_list(**_):
-    """Every invoice past its due date with money still owed, the oldest first — with who sold it (owner, 26 Nov 2026)."""
-    from apps.sales.models import SalesInvoice
+    """Every invoice past its due date with money still owed, the oldest first — with who sold it (owner, 26 Nov 2026).
+    Goods not delivered yet are not overdue (owner, 6 Dec 2026)."""
+    from apps.sales.models import SalesInvoice, past_due_q
 
     today = timezone.localdate()
     names = _rep_names()
     rows = []
-    for i in SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"], due_date__lt=today).filter(scope.invoice_q()).select_related("customer", *[f[len("invoice__"):] for f in SALE_PERSON_RELATED]).order_by("due_date"):
+    for i in SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).filter(past_due_q(today)).filter(scope.invoice_q()).select_related("customer", *[f[len("invoice__"):] for f in SALE_PERSON_RELATED]).order_by("due_date"):
         rep_id, person = _sale_person(i)
         rows.append({"invoice": i.number, "date": i.date, "due_date": i.due_date, "days_overdue": (today - i.due_date).days if i.due_date else 0, "customer": i.customer.name,
                      "sale_person": names.get(str(rep_id), person) if rep_id else person, "phone": phone_shape(i.customer.phone), "balance": str(i.total - i.paid_amount)})

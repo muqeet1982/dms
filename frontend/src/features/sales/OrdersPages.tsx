@@ -105,7 +105,7 @@ export function OrderDetailPage() {
   const { run, busy } = useAction("/api/v1/sales-orders", id, [["orders-stats"], ["orders-stats-badge"], ["dashboard"]]);
   const [dlg, setDlg] = useState<null | "cancel" | "hold" | "deliver" | "confirm" | "rejected" | "again" | "close">(null);
   const overlap = useOverlapGuard();
-  const [deliver, setDeliver] = useState({ receiver_name: "", cash_collected: "" });
+  const [deliver, setDeliver] = useState({ receiver_name: "", cash_collected: "", money_account: "" });
   const avail = useQuery({ queryKey: ["availability", id], queryFn: () => api.get(`/api/v1/sales-orders/${id}/availability`), enabled: Boolean(q.data && ["submitted", "under_review", "on_hold", "on_hold_stock", "on_hold_credit", "confirmed"].includes(q.data.status)) });
   if (q.isLoading) return <Spinner />;
   const o = q.data;
@@ -257,9 +257,10 @@ export function OrderDetailPage() {
       <ConfirmDialog open={dlg === "cancel"} title="Cancel order" message={["issued", "dispatched"].includes(o.status) ? "The goods the warehouse issued come back into stock, and the load form and delivery note are cancelled with the order." : undefined} withReason danger confirmText="Cancel order" onClose={() => setDlg(null)} onConfirm={async (r) => { await run("cancel", { reason: r }); setDlg(null); }} />
       <ConfirmDialog open={dlg === "hold"} title="Put on hold" withReason confirmText="Hold" onClose={() => setDlg(null)} onConfirm={async (r) => { await run("hold", { reason: r }); setDlg(null); }} />
       <ConfirmDialog open={dlg === "confirm"} title="Override credit hold?" message={<>{o.hold_reason}<br />Confirming will override the credit check.</>} confirmText="Override & confirm" onClose={() => setDlg(null)} onConfirm={async () => { await run("confirm", { override_credit: true }); setDlg(null); }} />
-      <Modal open={dlg === "deliver"} title={`Mark ${o.number} delivered`} onClose={() => setDlg(null)} size="sm" footer={<><button className="btn btn-light" onClick={() => setDlg(null)}>Cancel</button><button className="btn btn-primary" disabled={!!busy} onClick={async () => { await run("mark-delivered", { receiver_name: deliver.receiver_name, cash_collected: deliver.cash_collected || 0 }, { success: "Delivered — review the draft invoice, then post it" }); setDlg(null); }}>Mark delivered</button></>}>
+      <Modal open={dlg === "deliver"} title={`Mark ${o.number} delivered`} onClose={() => setDlg(null)} size="sm" footer={<><button className="btn btn-light" onClick={() => setDlg(null)}>Cancel</button><button className="btn btn-primary" disabled={!!busy} onClick={async () => { if (Number(deliver.cash_collected || 0) > 0 && !deliver.money_account) return toast.error("Pick where the money went — a cash or bank account"); await run("mark-delivered", { receiver_name: deliver.receiver_name, cash_collected: deliver.cash_collected || 0, money_account: Number(deliver.cash_collected || 0) > 0 ? deliver.money_account : "" }, { success: "Delivered — review the draft invoice, then post it" }); setDlg(null); }}>Mark delivered</button></>}>
         <Field label="Receiver name"><input className="form-control" value={deliver.receiver_name} onChange={(e) => setDeliver({ ...deliver, receiver_name: e.target.value })} /></Field>
         <Field label="Cash collected now" hint="Receipted on the customer — applied to the invoice once it is posted"><input type="number" step="0.01" className="form-control" value={deliver.cash_collected} onChange={(e) => setDeliver({ ...deliver, cash_collected: e.target.value })} /></Field>
+        {Number(deliver.cash_collected || 0) > 0 && <Field label="Received into *"><EntitySelect endpoint="/api/v1/accounting/payments/money-accounts" value={deliver.money_account || null} onChange={(v) => setDeliver({ ...deliver, money_account: v || "" })} mapOption={(r: any) => r} placeholder="search bank or cash…" /></Field>}
       </Modal>
     </>
   );

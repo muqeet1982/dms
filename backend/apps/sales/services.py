@@ -912,7 +912,7 @@ class OrderService:
 
     @staticmethod
     @transaction.atomic
-    def mark_delivered(order, receiver_name="", cash_collected=Decimal("0"), delivered_at=None):
+    def mark_delivered(order, receiver_name="", cash_collected=Decimal("0"), delivered_at=None, money_account=None):
         """
         Mark delivered from the order: delivers what the warehouse issued (owner, 5 Nov 2026: no load form, no issue, no
         delivery). It used to make a note of its own and take the stock itself, which is how TDN-DN-00149-2 went out.
@@ -926,7 +926,7 @@ class OrderService:
         dn = DeliveryNote.objects.filter(order=order, stock_out_done=True, status__in=("pending", "loaded", "dispatched")).order_by("created_at").first()
         if dn is None:
             raise DomainError(f"{order.number} has nothing issued to deliver — issue its load form first.", code="not_issued")
-        DeliveryService.deliver(dn, receiver_name=receiver_name, cash_collected=cash_collected, delivered_at=delivered_at)
+        DeliveryService.deliver(dn, receiver_name=receiver_name, cash_collected=cash_collected, delivered_at=delivered_at, money_account=money_account)
         return order
 
     @staticmethod
@@ -1773,7 +1773,34 @@ class InvoiceService:
             return "paid" if cash > Decimal("0.005") else "returned"
         if cash > Decimal("0.005"):
             return "partially_paid"
-        return "overdue" if inv.due_date and inv.due_date < timezone.localdate() else "posted"
+        # the due date runs from delivery: goods still on the road are never overdue (owner, 6 Dec 2026)
+        return "overdue" if inv.due_date and inv.due_date < timezone.localdate() and not inv.awaiting_delivery else "posted"
+
+    @staticmethod
+    def start_due_clock(dn, invoice=None):
+        """
+        Goods delivered: the invoice's days to pay count from the delivery day, not the day it was billed (owner, 6 Dec
+        2026: "order is out for delivery and invoice showing over due. over due will be start after item are delivered").
+        A due date is only ever moved later; an Overdue invoice that is no longer past due goes back to Posted.
+        """
+        inv = invoice if invoice is not None else getattr(dn, "invoice", None)
+        if inv is None or inv.status in ("draft", "cancelled", "paid", "returned"):
+            return inv
+        if isinstance(dn.delivered_at, str):
+            dn.refresh_from_db(fields=["delivered_at"])   # it may have been given as text
+        on = timezone.localtime(dn.delivered_at).date() if dn.delivered_at else timezone.localdate()
+        due = on + timedelta(days=InvoiceService.days_to_pay(inv.order, inv.customer))
+        if inv.due_date and inv.due_date >= due:
+            return inv
+        before = inv.due_date
+        inv.due_date = due
+        fields = ["due_date", "updated_at"]
+        if inv.status == "overdue":
+            inv.status = InvoiceService.settle_status(inv)
+            fields.append("status")
+        inv.save(update_fields=fields)
+        AuditService.log("invoice.due_from_delivery", inv, before={"due_date": str(before) if before else None}, after={"due_date": str(due), "delivery_note": dn.number})
+        return inv
 
     @staticmethod
     def reversal_blockers(inv):
@@ -2123,8 +2150,16 @@ class InvoiceService:
 
     @staticmethod
     def mark_overdue():
+        """Daily: invoices past due with their goods delivered turn Overdue; an Overdue one whose goods are still on the
+        road (or whose due date moved on) goes back to Posted / Partially paid (owner, 6 Dec 2026)."""
+        from apps.sales.models import past_due_q
+
         today = timezone.localdate()
-        return SalesInvoice.objects.filter(status__in=["posted", "partially_paid"], due_date__lt=today).update(status="overdue")
+        n = SalesInvoice.objects.filter(status__in=["posted", "partially_paid"]).filter(past_due_q(today)).update(status="overdue")
+        for inv in SalesInvoice.objects.filter(status="overdue").exclude(past_due_q(today)).select_related("delivery_note"):
+            inv.status = InvoiceService.settle_status(inv)
+            inv.save(update_fields=["status", "updated_at"])
+        return n
 
 
 def returned_company_shares(cn):

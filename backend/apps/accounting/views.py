@@ -449,6 +449,10 @@ class PaymentViewSet(DocumentViewSet):
             needed = extra_perm("payments", "receive") if d["direction"] == "in" else extra_perm("payments", "pay")
             if not m.has_perm(needed):
                 raise DomainError("You cannot receive payments." if d["direction"] == "in" else "You cannot make payments.", code="forbidden", status_code=403)
+        # never Cash in Hand by itself: the person recording it says where the money went (owner, 6 Dec 2026: "do not do
+        # auto cash in hand. always ask when receive payment")
+        if not d.get("cash_account") and not d.get("bank_account"):
+            raise DomainError("Pick where the money went — a cash or bank account." if d["direction"] == "in" else "Pick where the money came from — a cash or bank account.", code="money_account")
         allocations = [{"document_type": a["document_type"], "document_id": a["document_id"], "amount": a["amount"], "settlement": a.get("settlement") or 0} for a in d.pop("allocations", [])]
         claim_deductions = self.request.data.get("claim_deductions") or []
         if claim_deductions and not (m.has_perm("sales.settle_company_claim") or m.is_owner):
@@ -612,7 +616,7 @@ class AccountingDashboardView(APIView):
 
     def get(self, request):
         from apps.purchasing.models import PurchaseBill
-        from apps.sales.models import RepCollection, SalesInvoice
+        from apps.sales.models import RepCollection, SalesInvoice, past_due_q
 
         today = timezone.localdate()
         week = today + timezone.timedelta(days=7)
@@ -627,7 +631,7 @@ class AccountingDashboardView(APIView):
 
         return Response({
             "cash": cash, "bank": bank,
-            "receivables": {"total": bal(rec), "due_today": bal(rec.filter(due_date=today)), "due_week": bal(rec.filter(due_date__lte=week, due_date__gte=today)), "overdue": bal(rec.filter(due_date__lt=today))},
+            "receivables": {"total": bal(rec), "due_today": bal(rec.filter(due_date=today)), "due_week": bal(rec.filter(due_date__lte=week, due_date__gte=today)), "overdue": bal(rec.filter(past_due_q(today)))},
             "payables": {"total": bal(pay), "due_today": bal(pay.filter(due_date=today)), "due_week": bal(pay.filter(due_date__lte=week, due_date__gte=today)), "overdue": bal(pay.filter(due_date__lt=today))},
             "cash_with_reps": str(RepCollection.objects.filter(status="held_by_rep").aggregate(s=Sum("amount"))["s"] or 0),
             "unreconciled_bank_lines": BankStatementLine.objects.filter(reconciled=False).count(),

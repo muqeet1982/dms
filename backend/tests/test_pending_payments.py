@@ -9,7 +9,7 @@ from django.utils import timezone
 
 from apps.core.tenancy import tenant_context
 
-from .conftest import issue_order, seed_basic
+from .conftest import deliver_invoice, issue_order, seed_basic
 
 pytestmark = pytest.mark.django_db
 
@@ -18,7 +18,9 @@ def _bill(api, wh, cust, v, qty, mode):
     o = api.post("/api/v1/sales-orders", {"customer": str(cust.id), "warehouse": str(wh.id), "confirm": True, "payment_mode": mode,
                                           "lines": [{"variant": str(v.id), "qty": qty}]}, format="json").data
     issue_order(api, o["id"])
-    return api.post(f"/api/v1/sales-orders/{o['id']}/invoice", {"post": True}, format="json").data[0]
+    inv = api.post(f"/api/v1/sales-orders/{o['id']}/invoice", {"post": True}, format="json").data[0]
+    deliver_invoice(api, inv["id"])   # the days to pay run from delivery (owner, 6 Dec 2026)
+    return inv
 
 
 @pytest.fixture

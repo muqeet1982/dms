@@ -11,7 +11,7 @@ from django.db.models import Sum
 from apps.core.exceptions import DomainError
 from apps.core.tenancy import tenant_context
 
-from .conftest import issue_order, seed_basic
+from .conftest import cash_id, issue_order, seed_basic
 
 pytestmark = pytest.mark.django_db
 
@@ -30,7 +30,7 @@ def _receive(api, cust, inv, amount, settlement=None, **extra):
     a = {"document_type": "sales_invoice", "document_id": inv["id"], "amount": amount}
     if settlement is not None:
         a["settlement"] = settlement
-    return api.post("/api/v1/accounting/payments", {"direction": "in", "partner_type": "customer", "partner_id": str(cust.id), "amount": amount,
+    return api.post("/api/v1/accounting/payments", {"cash_account": cash_id(api), "direction": "in", "partner_type": "customer", "partner_id": str(cust.id), "amount": amount,
                                                     "method": "cash", "allocations": [a], **extra}, format="json")
 
 

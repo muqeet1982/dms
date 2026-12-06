@@ -13,6 +13,8 @@ from apps.core.tenancy import tenant_context
 
 from .test_returns import _on_hand, _trip_invoice, shop  # noqa: F401  (shop is a fixture)
 
+from .conftest import cash_id
+
 pytestmark = pytest.mark.django_db
 D = Decimal
 
@@ -111,7 +113,7 @@ def test_a_paid_invoice_goes_out_again_as_it_is(api, tenant, shop):
     """TDN records the cash before the van's stops are marked: the receipt stays, the invoice stays Paid."""
     wh, _s, v, cust = shop
     o, inv, trip = _trip_invoice(api, tenant, wh, cust, v, qty="2")
-    pay = api.post("/api/v1/accounting/payments", {"direction": "in", "partner_type": "customer", "partner_id": str(cust.id), "amount": inv["total"], "method": "cash",
+    pay = api.post("/api/v1/accounting/payments", {"cash_account": cash_id(api), "direction": "in", "partner_type": "customer", "partner_id": str(cust.id), "amount": inv["total"], "method": "cash",
                                                    "allocations": [{"document_type": "sales_invoice", "document_id": inv["id"], "amount": inv["total"]}]}, format="json")
     assert pay.status_code == 201, pay.content
     dn = _fail(api, inv)

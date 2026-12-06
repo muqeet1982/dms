@@ -118,3 +118,10 @@ def seed_basic(tenant):
         StockService.move(warehouse=wh, variant=v, qty=Decimal("100"), movement_type="opening", unit_cost=Decimal("100"))
         cust = Customer.objects.create(code="C-1", name="Salon One", credit_limit=Decimal("100000"))
         return wh, sup, v, cust
+
+
+def cash_id(api):
+    """The tenant's Cash in Hand: a receipt always says where its money went — nothing goes there by itself (owner, 6 Dec 2026)."""
+    r = api.get("/api/v1/accounting/cash-accounts")
+    rows = r.data.get("results", r.data) if isinstance(r.data, dict) else r.data
+    return str(rows[0]["id"])

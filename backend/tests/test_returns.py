@@ -13,6 +13,8 @@ import pytest
 
 from apps.core.tenancy import tenant_context
 
+from .conftest import cash_id
+
 pytestmark = pytest.mark.django_db
 D = Decimal
 
@@ -148,7 +150,7 @@ def test_case_b_a_partial_return_leaves_the_rest_to_pay_and_nothing_can_be_retur
 def test_partly_paid_the_return_clears_the_rest_and_the_excess_is_refunded_or_kept_for_the_next_invoice(api, tenant, shop):
     wh, _sup, v, cust = shop
     _o, inv = _delivered_invoice(api, wh, cust, v)                      # 270
-    api.post("/api/v1/accounting/payments", {"direction": "in", "partner_type": "customer", "partner_id": str(cust.id), "amount": "200", "method": "cash",
+    api.post("/api/v1/accounting/payments", {"cash_account": cash_id(api), "direction": "in", "partner_type": "customer", "partner_id": str(cust.id), "amount": "200", "method": "cash",
                                              "allocations": [{"document_type": "sales_invoice", "document_id": inv["id"], "amount": "200"}]}, format="json")
     r = _return(api, inv, 2, settlement={"refund": {"amount": "150", "method": "cash"}})
     assert r.status_code == 201, r.content
@@ -169,7 +171,7 @@ def test_fully_paid_a_partial_return_is_credit_to_apply_elsewhere_or_refund_by_b
 
     wh, _sup, v, cust = shop
     _o, inv = _delivered_invoice(api, wh, cust, v)
-    api.post("/api/v1/accounting/payments", {"direction": "in", "partner_type": "customer", "partner_id": str(cust.id), "amount": "270", "method": "cash",
+    api.post("/api/v1/accounting/payments", {"cash_account": cash_id(api), "direction": "in", "partner_type": "customer", "partner_id": str(cust.id), "amount": "270", "method": "cash",
                                              "allocations": [{"document_type": "sales_invoice", "document_id": inv["id"], "amount": "270"}]}, format="json")
     _o2, other = _issued_invoice(api, wh, cust, v, qty="1")            # an open 135 elsewhere — no kept credit yet
     cn = _return(api, inv, 2).data                                      # 270 of credit: the invoice was already paid
@@ -266,7 +268,7 @@ def test_a_draft_return_blocks_reversing_its_invoice_until_deleted_and_a_stale_d
 def test_cancelling_a_refund_gives_the_credit_back(api, tenant, shop):
     wh, _sup, v, cust = shop
     _o, inv = _delivered_invoice(api, wh, cust, v)
-    api.post("/api/v1/accounting/payments", {"direction": "in", "partner_type": "customer", "partner_id": str(cust.id), "amount": "270", "method": "cash",
+    api.post("/api/v1/accounting/payments", {"cash_account": cash_id(api), "direction": "in", "partner_type": "customer", "partner_id": str(cust.id), "amount": "270", "method": "cash",
                                              "allocations": [{"document_type": "sales_invoice", "document_id": inv["id"], "amount": "270"}]}, format="json")
     cn = _return(api, inv, 1, settlement={"choice": "refund", "refund": {"method": "cash", "amount": "100"}}).data
     cn = api.get(f"/api/v1/credit-notes/{cn['id']}").data
@@ -279,7 +281,7 @@ def test_cancelling_a_refund_gives_the_credit_back(api, tenant, shop):
 def test_kept_credit_taken_by_an_invoice_at_issue_goes_back_if_the_customer_rejects_it(api, tenant, shop):
     wh, _sup, v, cust = shop
     _o, inv = _delivered_invoice(api, wh, cust, v)
-    api.post("/api/v1/accounting/payments", {"direction": "in", "partner_type": "customer", "partner_id": str(cust.id), "amount": "270", "method": "cash",
+    api.post("/api/v1/accounting/payments", {"cash_account": cash_id(api), "direction": "in", "partner_type": "customer", "partner_id": str(cust.id), "amount": "270", "method": "cash",
                                              "allocations": [{"document_type": "sales_invoice", "document_id": inv["id"], "amount": "270"}]}, format="json")
     cn = _return(api, inv, 1).data                                          # 135 kept as credit
     o2, nxt = _issued_invoice(api, wh, cust, v, qty="1")                  # posted at issue: takes the 135
@@ -358,7 +360,7 @@ def test_reversing_an_invoice_gives_back_every_application_of_the_same_credit(ap
     to overwrite the first and the customer lost credit)."""
     wh, _sup, v, cust = shop
     _o, inv = _delivered_invoice(api, wh, cust, v)
-    api.post("/api/v1/accounting/payments", {"direction": "in", "partner_type": "customer", "partner_id": str(cust.id), "amount": "270", "method": "cash",
+    api.post("/api/v1/accounting/payments", {"cash_account": cash_id(api), "direction": "in", "partner_type": "customer", "partner_id": str(cust.id), "amount": "270", "method": "cash",
                                              "allocations": [{"document_type": "sales_invoice", "document_id": inv["id"], "amount": "270"}]}, format="json")
     cn = _return(api, inv, 2).data                                          # 270 kept as credit
     _oa, inv_a = _issued_invoice(api, wh, cust, v, qty="1")                 # takes 135
@@ -379,7 +381,7 @@ def test_a_refund_cheque_is_undone_once_whether_it_bounces_or_is_cancelled(api, 
 
     wh, _sup, v, cust = shop
     _o, inv = _delivered_invoice(api, wh, cust, v)
-    api.post("/api/v1/accounting/payments", {"direction": "in", "partner_type": "customer", "partner_id": str(cust.id), "amount": "270", "method": "cash",
+    api.post("/api/v1/accounting/payments", {"cash_account": cash_id(api), "direction": "in", "partner_type": "customer", "partner_id": str(cust.id), "amount": "270", "method": "cash",
                                              "allocations": [{"document_type": "sales_invoice", "document_id": inv["id"], "amount": "270"}]}, format="json")
     cn = _return(api, inv, 2).data                                          # 270 kept as credit
     with tenant_context(tenant, tenant.owner):

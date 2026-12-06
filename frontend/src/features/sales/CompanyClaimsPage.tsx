@@ -94,6 +94,7 @@ function SettleModal({ claim, onClose, onDone }: { claim: any; onClose: () => vo
   const banks = useOptions("/api/v1/accounting/bank-accounts");
   const cashes = useOptions("/api/v1/accounting/cash-accounts");
   const submit = async () => {
+    if (form.method === "cash" ? !form.cash_account : !form.bank_account) return (await import("@/lib/toast")).toast.error("Pick where the money went — a cash or bank account");
     setBusy(true);
     try {
       await api.post(`/api/v1/company-claims/${claim.id}/settle`, {
@@ -112,8 +113,8 @@ function SettleModal({ claim, onClose, onDone }: { claim: any; onClose: () => vo
         <Field label="Amount" col="col-md-6"><input type="number" step="0.01" className="form-control" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} /></Field>
         <Field label="Method" col="col-md-6"><select className="form-select" value={form.method} onChange={(e) => setForm({ ...form, method: e.target.value })}><option value="bank_transfer">Bank transfer</option><option value="online">Online</option><option value="cheque">Cheque</option><option value="cash">Cash</option></select></Field>
         {form.method === "cash"
-          ? <Field label="Cash account" col="col-md-6"><select className="form-select" value={form.cash_account} onChange={(e) => setForm({ ...form, cash_account: e.target.value })}><option value="">default</option>{cashes.data?.map((a: any) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></Field>
-          : <Field label="Bank account" col="col-md-6"><select className="form-select" value={form.bank_account} onChange={(e) => setForm({ ...form, bank_account: e.target.value })}><option value="">select…</option>{banks.data?.map((a: any) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></Field>}
+          ? <Field label="Cash account *" col="col-md-6"><select className="form-select" value={form.cash_account} onChange={(e) => setForm({ ...form, cash_account: e.target.value })}><option value="">select…</option>{cashes.data?.map((a: any) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></Field>
+          : <Field label="Bank account *" col="col-md-6"><select className="form-select" value={form.bank_account} onChange={(e) => setForm({ ...form, bank_account: e.target.value })}><option value="">select…</option>{banks.data?.map((a: any) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></Field>}
         <Field label="Date" col="col-md-6"><input type="date" className="form-control" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} /></Field>
         <Field label="Reference" col="col-md-12"><input className="form-control" value={form.reference} onChange={(e) => setForm({ ...form, reference: e.target.value })} placeholder="cheque no, transfer ref…" /></Field>
       </div>

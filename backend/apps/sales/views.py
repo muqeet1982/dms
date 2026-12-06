@@ -14,7 +14,7 @@ from apps.core.exceptions import DomainError
 from apps.core.permissions import IsTenantUser, require_perm
 from apps.core.viewsets import DocumentViewSet, ExportableMixin, TenantModelViewSet, warehouse_scope
 
-from .models import CompanyClaim, CreditNote, CreditNoteApplication, DiscountContribution, RepCollection, RepSettlement, SalesInvoice, SalesOrder, SalonDiscountBracket
+from .models import CompanyClaim, CreditNote, CreditNoteApplication, DiscountContribution, RepCollection, RepSettlement, SalesInvoice, SalesOrder, SalonDiscountBracket, past_due_q
 from .serializers import CompanyClaimSerializer, CreditNoteSerializer, DiscountContributionSerializer, SalonDiscountBracketSerializer, SalesInvoiceEditSerializer, RepCollectionSerializer, RepSettlementSerializer, SalesInvoiceSerializer, SalesOrderListSerializer, SalesOrderSerializer
 from .services import CompanyClaimService, CreditNoteService, InvoiceService, OrderService, RepCollectionService
 
@@ -290,7 +290,11 @@ class SalesOrderViewSet(DocumentViewSet):
             # until sale order enter into trip") — no longer a trip made on the spot from the order
             if request.tenant.setting("delivery_needs_trip") and (dn is None or not dn.trip_id):
                 raise DomainError(f"{order.number} is on no trip — add it to a trip first, then mark it delivered.", code="trip_required")
-            order = OrderService.mark_delivered(order, receiver_name=request.data.get("receiver_name", ""), cash_collected=Decimal(str(request.data.get("cash_collected", 0) or 0)), delivered_at=request.data.get("delivered_at"))
+            from apps.accounting.services import PaymentService
+
+            cash = Decimal(str(request.data.get("cash_collected", 0) or 0))
+            PaymentService.ask_money_account(request.data.get("money_account"), cash)
+            order = OrderService.mark_delivered(order, receiver_name=request.data.get("receiver_name", ""), cash_collected=cash, delivered_at=request.data.get("delivered_at"), money_account=request.data.get("money_account"))
         order.refresh_from_db()
         return Response(SalesOrderSerializer(order).data)
 
@@ -476,7 +480,7 @@ class SalesInvoiceViewSet(ExportableMixin, mixins.UpdateModelMixin, viewsets.Rea
             # payment all the time; only drafts and cancelled ones are no basis for a return
             qs = qs.filter(status__in=["posted", "partially_paid", "paid", "overdue"])
         if p.get("overdue") == "1":
-            qs = qs.filter(status__in=["posted", "partially_paid", "overdue"], due_date__lt=timezone.localdate())
+            qs = qs.filter(status__in=["posted", "partially_paid", "overdue"]).filter(past_due_q(timezone.localdate()))   # goods delivered (owner, 6 Dec 2026)
         if p.get("customer_type"):
             # retailer / salon / wholesaler / LMT / other — several may be asked for at once (owner, 27 Oct 2026)
             qs = qs.filter(customer__type__in=p["customer_type"].split(","))
@@ -650,13 +654,13 @@ class SalesInvoiceViewSet(ExportableMixin, mixins.UpdateModelMixin, viewsets.Rea
         today = timezone.localdate()
         open_qs = qs.filter(status__in=["posted", "partially_paid", "overdue"])
         agg = open_qs.aggregate(t=Sum("total"), p=Sum("paid_amount"))
-        ov = open_qs.filter(due_date__lt=today).aggregate(t=Sum("total"), p=Sum("paid_amount"))
+        ov = open_qs.filter(past_due_q(today)).aggregate(t=Sum("total"), p=Sum("paid_amount"))
         period = bool(request.query_params.get("date_from") or request.query_params.get("date_to"))
         sales = qs.exclude(status__in=["draft", "cancelled"])
         if not period:
             sales = sales.filter(date__gte=today.replace(day=1))
         return Response({"open_count": open_qs.count(), "outstanding": str((agg["t"] or 0) - (agg["p"] or 0)), "overdue": str((ov["t"] or 0) - (ov["p"] or 0)),
-                         "overdue_count": open_qs.filter(due_date__lt=today).count(),
+                         "overdue_count": open_qs.filter(past_due_q(today)).count(),
                          "month_sales": str(sales.aggregate(s=Sum("total"))["s"] or 0), "period": period})
 
 
@@ -831,6 +835,8 @@ class RepSettlementViewSet(DocumentViewSet):
 
     def perform_create(self, serializer):
         d = serializer.validated_data
+        if not d.get("cash_account") and not d.get("bank_account"):   # never Cash in Hand by itself (owner, 6 Dec 2026)
+            raise DomainError("Pick where the money went — a cash or bank account.", code="money_account")
         serializer.instance = RepCollectionService.settle(rep=d["rep"], collections=list(d["collections"]), cash_account=d.get("cash_account"), bank_account=d.get("bank_account"), date=d.get("date"), notes=d.get("notes", ""))
 
 
@@ -905,6 +911,8 @@ class CompanyClaimViewSet(DocumentViewSet):
     @action(detail=True, methods=["post"])
     def settle(self, request, pk=None):
         d = request.data
+        if not d.get("cash_account") and not d.get("bank_account"):   # never Cash in Hand by itself (owner, 6 Dec 2026)
+            raise DomainError("Pick where the money went — a cash or bank account.", code="money_account")
         CompanyClaimService.settle_receipt(
             self.get_object(), amount=d.get("amount"), method=d.get("method", "bank_transfer"),
             cash_account=d.get("cash_account") or None, bank_account=d.get("bank_account") or None,

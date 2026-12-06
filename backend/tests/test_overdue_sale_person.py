@@ -6,7 +6,7 @@ from django.utils import timezone
 
 from apps.core.tenancy import tenant_context
 
-from .conftest import issue_order, seed_basic
+from .conftest import deliver_invoice, issue_order, seed_basic
 
 pytestmark = pytest.mark.django_db
 
@@ -21,6 +21,7 @@ def test_each_overdue_invoice_names_its_sale_person(api, tenant):
     o = api.post("/api/v1/sales-orders", {"customer": str(cust.id), "warehouse": str(wh.id), "confirm": True, "rep": str(rep.id), "lines": [{"variant": str(v.id), "qty": "2"}]}, format="json").data
     issue_order(api, o["id"])
     inv = api.post(f"/api/v1/sales-orders/{o['id']}/invoice", {"post": True}, format="json").data[0]
+    deliver_invoice(api, inv["id"])   # overdue starts after delivery (owner, 6 Dec 2026)
     with tenant_context(tenant, tenant.owner):
         SalesInvoice.objects.filter(pk=inv["id"]).update(rep=None, due_date=timezone.localdate() - timezone.timedelta(days=3))   # the rep on the order only
     data = api.get("/api/v1/reports/overdue_list").data
@@ -51,6 +52,7 @@ def test_the_phone_reads_as_a_phone(api, tenant):
     o = api.post("/api/v1/sales-orders", {"customer": str(cust.id), "warehouse": str(wh.id), "confirm": True, "lines": [{"variant": str(v.id), "qty": "1"}]}, format="json").data
     issue_order(api, o["id"])
     inv = api.post(f"/api/v1/sales-orders/{o['id']}/invoice", {"post": True}, format="json").data[0]
+    deliver_invoice(api, inv["id"])   # overdue starts after delivery (owner, 6 Dec 2026)
     with tenant_context(tenant, tenant.owner):
         SalesInvoice.objects.filter(pk=inv["id"]).update(due_date=timezone.localdate() - timezone.timedelta(days=1))
     assert api.get("/api/v1/reports/overdue_list").data["rows"][0]["phone"] == "0335 8351090"

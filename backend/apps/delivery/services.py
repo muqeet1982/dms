@@ -480,7 +480,7 @@ class DeliveryService:
 
     @staticmethod
     @transaction.atomic
-    def deliver(dn, delivered=None, receiver_name="", signature_file=None, photo_file=None, gps=None, cash_collected=Decimal("0"), delivered_at=None, failure_reason="", failed=False, remarks="", refused=False):
+    def deliver(dn, delivered=None, receiver_name="", signature_file=None, photo_file=None, gps=None, cash_collected=Decimal("0"), delivered_at=None, failure_reason="", failed=False, remarks="", refused=False, money_account=None):
         """
         delivered: [{line_id, qty_delivered, qty_returned, return_reason, return_condition}] or None = all loaded qty delivered.
         Creates the invoice, and the stock movement if a stop made before 5 Nov 2026 was never issued.
@@ -584,6 +584,8 @@ class DeliveryService:
             # goods delivered with no invoice yet are billed as a DRAFT for review, never posted behind anyone's
             # back (owner, 27 Oct 2026: "i want to see or edit before create invoice … same for other steps")
             invoice = InvoiceService.from_delivery_note(dn, post=False)
+            # a bill posted before the trip starts its days to pay today, the day the goods arrived (owner, 6 Dec 2026)
+            InvoiceService.start_due_clock(dn, invoice)
             if not had_invoice:
                 from apps.core.notifications import notify_permission
 
@@ -610,7 +612,11 @@ class DeliveryService:
             # is applied the moment the invoice is posted (InvoiceService.post) — a draft is not on the books
             allocs = ([{"document_type": "sales_invoice", "document_id": str(invoice.pk), "amount": min(dn.cash_collected, invoice.balance)}]
                       if invoice.status != "draft" and invoice.balance > 0 else [])
-            PaymentService.record(direction="in", partner_type="customer", partner_id=str(dn.customer_id), partner_name=dn.customer.name, amount=dn.cash_collected, method="cash", allocations=allocs, auto_allocate=invoice.status != "draft", reference=f"COD {dn.number}", trip=dn.trip, delivery_note=dn)
+            # the cash or bank account the person marking it delivered picked (owner, 6 Dec 2026: "always ask")
+            cash_acc, bank_acc = PaymentService.money_account(money_account)
+            PaymentService.record(direction="in", partner_type="customer", partner_id=str(dn.customer_id), partner_name=dn.customer.name, amount=dn.cash_collected,
+                                  method="bank_transfer" if bank_acc is not None else "cash", cash_account=cash_acc, bank_account=bank_acc,
+                                  allocations=allocs, auto_allocate=invoice.status != "draft", reference=f"COD {dn.number}", trip=dn.trip, delivery_note=dn)
             if dn.trip_id:
                 dn.trip.cash_collected = (dn.trip.cash_collected or 0) + dn.cash_collected
                 dn.trip.save(update_fields=["cash_collected"])
