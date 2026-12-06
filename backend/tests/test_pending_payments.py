@@ -63,3 +63,28 @@ def test_pending_payments(api, owed):
     assert [r["invoice"] for r in every["rows"]] == [credit["number"]] and D(every["summary"][0]["value"]) == D("150"), "the cards follow the cash/credit filter"
     for f in ("xlsx", "pdf"):
         assert api.get("/api/v1/reports/pending_payments", {"due_within": "All pending", "format": f}).status_code == 200
+
+
+def test_pending_payments_by_invoice_date(api, owed, tenant):
+    """Owner, 6 Dec 2026: the same Today / Yesterday / This Week… choice as the invoice lists, by the invoice date. With no
+    dates it is every pending bill as before; a period narrows the cards and the table alike."""
+    from apps.sales.models import SalesInvoice
+
+    cash, credit, old = owed
+    today = timezone.localdate()
+    yesterday = today - timezone.timedelta(days=1)
+    with tenant_context(tenant):
+        SalesInvoice.objects.filter(pk=old["id"]).update(date=yesterday)
+    every = api.get("/api/v1/reports/pending_payments", {"due_within": "All pending"}).data
+    assert {r["invoice"] for r in every["rows"]} == {cash["number"], credit["number"], old["number"]}, "no dates: all of them"
+    day = api.get("/api/v1/reports/pending_payments", {"due_within": "All pending", "date_from": today.isoformat(), "date_to": today.isoformat()}).data
+    assert {r["invoice"] for r in day["rows"]} == {cash["number"], credit["number"]}
+    cards = {c["label"]: c for c in day["summary"]}
+    assert D(cards["Total pending"]["value"]) == D("450") and cards["Total pending"]["count"] == 2 and D(cards["Overdue"]["value"]) == 0, "the cards follow the dates"
+    yd = api.get("/api/v1/reports/pending_payments", {"due_within": "All pending", "date_from": yesterday.isoformat(), "date_to": yesterday.isoformat()}).data
+    assert [r["invoice"] for r in yd["rows"]] == [old["number"]]
+    spec = next(r for r in api.get("/api/v1/reports").data if r["key"] == "pending_payments")
+    assert spec["preset_sets"] == {"due_within": "All pending"}, "picking a period shows all of its unpaid bills"
+    assert {p["name"]: p.get("default") for p in spec["params"]}["date_from"] == "", "opens on All dates"
+    for f in ("xlsx", "pdf"):
+        assert api.get("/api/v1/reports/pending_payments", {"date_from": today.isoformat(), "date_to": today.isoformat(), "format": f}).status_code == 200

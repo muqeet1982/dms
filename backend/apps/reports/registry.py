@@ -104,10 +104,13 @@ REPORTS = {
     "collection_report": {"title": "Collection report by staff / rep", "area": "receivables", "params": DATE_RANGE, "query": ops.collection_report, "perm": OPS},
     "cash_with_reps": {"title": "Cash with reps", "area": "receivables", "params": AS_OF, "query": fin.cash_with_reps, "perm": OPS},
     "pending_payments": {"title": "Pending payments: cash and credit", "area": "receivables",
-                         "params": [{"name": "due_within", "type": "select", "label": "Show", "options": ["Next 7 days", "Next 14 days", "Next 30 days", "Overdue", "All pending"], "default": "Next 7 days"},
+                         # the invoice date, as on the invoice lists (owner, 6 Dec 2026): All dates unless a day or a period is picked, and
+                         # picking one shows all of that period's unpaid bills, not only those due in the next 7 days
+                         "params": [{"name": "date_from", "type": "date", "default": ""}, {"name": "date_to", "type": "date", "default": ""},
+                                    {"name": "due_within", "type": "select", "label": "Show", "options": ["Next 7 days", "Next 14 days", "Next 30 days", "Overdue", "All pending"], "default": "Next 7 days"},
                                     {"name": "pay_type", "type": "select", "label": "Cash / Credit", "options": ["", "Cash", "Credit"]},
                                     {"name": "rep", "type": "rep", "label": "Sale Person"}, {"name": "customer", "type": "customer"}],
-                         "query": ops.pending_payments, "perm": OPS},
+                         "preset_sets": {"due_within": "All pending"}, "query": ops.pending_payments, "perm": OPS},
     "settlement_discounts": {"title": "Settlement discounts", "area": "receivables", "params": DATE_RANGE + [{"name": "customer", "type": "customer"}], "query": ops.settlement_discounts, "perm": OPS},
     "overdue_list": {"title": "Overdue invoices", "area": "receivables", "params": [], "query": ops.overdue_list, "perm": OPS},
     "cheque_register": {"title": "Cheque register", "area": "receivables", "params": [{"name": "cheque_status", "type": "select", "options": ["", "pending", "deposited", "cleared", "bounced"]}], "query": ops.cheque_register, "perm": OPS},
@@ -148,7 +151,8 @@ assert OPENS_ON_MONTH <= set(REPORTS), OPENS_ON_MONTH - set(REPORTS)
 
 def catalog():
     return [{"key": k, "title": v["title"], "area": v["area"], "params": v["params"], "permission": v["perm"], "feature": v.get("feature"),
-             "saved_filters": v.get("saved_filters", True), "opens_on": "month" if k in OPENS_ON_MONTH else "today", "pick_columns": True} for k, v in REPORTS.items()]
+             "saved_filters": v.get("saved_filters", True), "opens_on": "month" if k in OPENS_ON_MONTH else "today", "pick_columns": True,
+             "preset_sets": v.get("preset_sets")} for k, v in REPORTS.items()]
 
 
 def _scope_params():

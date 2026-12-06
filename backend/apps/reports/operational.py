@@ -597,7 +597,7 @@ def daily_sales(date_from=None, date_to=None, rep=None, payment_status=None, sho
 DUE_WINDOWS = {"Next 7 days": 7, "Next 14 days": 14, "Next 30 days": 30}
 
 
-def pending_payments(due_within="Next 7 days", pay_type=None, rep=None, customer=None, **_):
+def pending_payments(due_within="Next 7 days", pay_type=None, rep=None, customer=None, date_from=None, date_to=None, **_):
     """
     What customers still owe (owner, 24 Nov 2026: "what much pending and how much cash or credit pending ... which payments
     are due in next 7 days with option to change to 14 or 30"). Cards on top: Total, Cash and Credit pending, Overdue, and
@@ -612,6 +612,11 @@ def pending_payments(due_within="Next 7 days", pay_type=None, rep=None, customer
         "customer", "rep", "order", "order__rep", "order__trip__rep", "delivery_note__trip__rep")
     if customer:
         qs = qs.filter(customer_id=customer)
+    # the invoices of a day or a period (Today, Yesterday, This Week…), cards and table alike (owner, 6 Dec 2026)
+    if date_from:
+        qs = qs.filter(date__gte=date_from)
+    if date_to:
+        qs = qs.filter(date__lte=date_to)
     names = _rep_names()
     pending = []
     for inv in qs:
