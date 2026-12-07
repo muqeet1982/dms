@@ -426,8 +426,10 @@ def inventory_reconciliation(as_of=None, **_):
 
 def audit_trail(date_from=None, date_to=None, **_):
     from apps.core.models import AuditLog
+    from apps.core.tenancy import get_current_tenant_id
 
-    qs = AuditLog.objects.filter(action__startswith="journal")
+    # the audit log is not a tenant table: its manager sees every company's rows, so this company's are picked here (7 Dec 2026)
+    qs = AuditLog.objects.filter(tenant_id=get_current_tenant_id(), action__startswith="journal").order_by("-at")
     if date_from:
         qs = qs.filter(at__date__gte=date_from)
     if date_to:
