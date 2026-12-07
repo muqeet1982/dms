@@ -46,6 +46,14 @@ class PartnerLedgerService:
         return (agg["d"] or Decimal("0")) - (agg["c"] or Decimal("0"))
 
 
+def _unapplied(direction, partner_type, partner_id):
+    """Money received from (or paid to) a partner and put to no invoice or bill: the live receipts' unallocated part."""
+    from apps.accounting.models import Payment
+
+    return Payment.objects.filter(direction=direction, partner_type=partner_type, partner_id=str(partner_id), status="posted").exclude(
+        cheque_status="bounced").aggregate(u=Sum("unallocated"))["u"] or Decimal("0")
+
+
 class CustomerService:
     @staticmethod
     def outstanding(customer):
@@ -55,11 +63,10 @@ class CustomerService:
         inv = SalesInvoice.objects.filter(customer=customer, status__in=["posted", "partially_paid", "overdue"]).aggregate(t=Sum("total"), p=Sum("paid_amount"))
         invoiced = (inv["t"] or Decimal("0")) - (inv["p"] or Decimal("0"))
         opening = Decimal(customer.opening_balance or 0)
-        if opening:  # payments against the opening balance land on the ledger, so take what is left of it
-            from apps.accounting.models import GL_LIVE, JournalLine
-
-            paid = JournalLine.objects.filter(partner_type="customer", partner_id=str(customer.id), entry__status__in=GL_LIVE, entry__type="payment").aggregate(c=Sum("credit"))["c"] or Decimal("0")
-            opening = max(Decimal("0"), opening - max(Decimal("0"), paid - invoiced))
+        if opening:
+            # what is left of it: money received and put to no invoice pays the oldest debt, the opening balance, first.
+            # It looked for journals of a type "payment" that no journal has, so payments never brought it down (7 Dec 2026)
+            opening = max(Decimal("0"), opening - _unapplied("in", "customer", customer.id))
         # credit kept from returns is theirs to use: it brings what they owe down, below zero when we owe them
         return invoiced + opening - CustomerService.credit(customer)
 
@@ -180,11 +187,8 @@ class SupplierService:
         agg = PurchaseBill.objects.filter(supplier=supplier, status__in=["posted", "partially_paid"]).aggregate(t=Sum("total"), p=Sum("paid_amount"))
         billed = (agg["t"] or Decimal("0")) - (agg["p"] or Decimal("0"))
         opening = Decimal(supplier.opening_balance or 0)
-        if opening:
-            from apps.accounting.models import GL_LIVE, JournalLine
-
-            paid = JournalLine.objects.filter(partner_type="supplier", partner_id=str(supplier.id), entry__status__in=GL_LIVE, entry__type="payment").aggregate(d=Sum("debit"))["d"] or Decimal("0")
-            opening = max(Decimal("0"), opening - max(Decimal("0"), paid - billed))
+        if opening:   # as a customer's (7 Dec 2026): money paid to them and put to no bill pays the opening balance first
+            opening = max(Decimal("0"), opening - _unapplied("out", "supplier", supplier.id))
         return billed + opening
 
     @staticmethod

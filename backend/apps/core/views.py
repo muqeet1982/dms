@@ -178,7 +178,8 @@ class MyNotificationPreferencesView(APIView):
 class NumberingViewSet(viewsets.ModelViewSet):
     permission_classes = [IsTenantUser]
     serializer_class = NumberSequenceSerializer
-    perm_map = page_perms("settings_numbering")
+    # a new row and the company code need Edit; reading the code needs View — both were open to anyone (7 Dec 2026)
+    perm_map = page_perms("settings_numbering", {"create": "settings.change_numbering", "company_code": "settings.view_numbering"})
     pagination_class = None
     http_method_names = ["get", "post", "patch", "head", "options"]
 
@@ -200,6 +201,8 @@ class NumberingViewSet(viewsets.ModelViewSet):
 
         tenant = request.tenant
         if request.method == "POST":
+            if not has_tenant_perm(request, "settings.change_numbering"):
+                raise PermissionDenied("You cannot change the company code.")
             code = str(request.data.get("code", "")).strip().upper()
             if not code or len(code) > 8 or not code.replace("-", "").isalnum():
                 raise DomainError("The company code must be 1–8 letters or digits.")

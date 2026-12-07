@@ -302,7 +302,8 @@ class FiscalYearViewSet(TenantModelViewSet):
 class PeriodViewSet(viewsets.ReadOnlyModelViewSet):
     permission_classes = [IsTenantUser]
     serializer_class = AccountingPeriodSerializer
-    perm_map = page_perms("periods", {"close": "accounting.change_period", "reopen": "accounting.change_period"})
+    # checks was open to anyone in the company (7 Dec 2026)
+    perm_map = page_perms("periods", {"close": "accounting.change_period", "reopen": "accounting.change_period", "checks": "accounting.view_period"})
     pagination_class = None
     filterset_fields = ["fiscal_year", "status"]
 
@@ -632,7 +633,8 @@ class OpeningBalanceViewSet(DocumentViewSet):
 
 class PostingRuleViewSet(TenantModelViewSet):
     serializer_class = PostingRuleSerializer
-    perm_map = page_perms("settings_posting_rules")
+    # no Add switch: a new rule needs Edit, not View (7 Dec 2026)
+    perm_map = page_perms("settings_posting_rules", {"create": "settings.change_posting_rule"})
     pagination_class = None
     queryset = PostingRule.objects.select_related("account")
     http_method_names = ["get", "post", "patch", "head", "options"]

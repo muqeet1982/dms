@@ -56,13 +56,15 @@ OTHER_SALES_TAXES = [
 ]
 
 
-def period_for(on_date):
+def period_for(on_date, *, year_end=False):
+    """The open period a journal dated `on_date` posts into. `year_end`: the year's own closing entry, which goes in after
+    every period is closed — only the closed YEAR refuses it (7 Dec 2026: the close could never post before)."""
     tenant = get_current_tenant()
     fy = ensure_fiscal_year(tenant, on_date)
     period = AccountingPeriod.objects.filter(fiscal_year=fy, start__lte=on_date, end__gte=on_date).first()
     if period is None:
         raise DomainError(f"No accounting period covers {on_date:%d/%m/%Y}.")
-    if period.status == "closed" or fy.status == "closed":
+    if (period.status == "closed" and not year_end) or fy.status == "closed":
         raise DomainError(f"Accounting period {period} is closed. Reopen it to post on {on_date:%d/%m/%Y}.", code="period_closed")
     return period
 
@@ -73,6 +75,7 @@ class PostingService:
     @transaction.atomic
     def post(lines, *, date_=None, memo="", source=None, type_="auto", status="posted", number=None):
         date_ = date_ or timezone.localdate()
+        year_end = type_ == "closing"   # only close_fiscal_year posts these, into the year's last (closed) period
         lines = [l for l in lines if l.debit or l.credit]
         if not lines:
             return None
@@ -80,7 +83,7 @@ class PostingService:
         total_c = sum((l.credit for l in lines), Decimal("0"))
         if total_d != total_c:
             raise DomainError(f"Journal does not balance: debit {total_d} ≠ credit {total_c}.", code="unbalanced")
-        period = period_for(date_) if status == "posted" else None
+        period = period_for(date_, year_end=year_end) if status == "posted" else None
         held = PostingService._held_for(source, memo) if status == "posted" and number is None else None
         if held is not None:
             # the document was reopened and is posting again: its own entry is REWRITTEN under the same number
@@ -439,15 +442,30 @@ class PostingService:
             else:
                 lines = [Line(pdc, debit=net, description=f"Cheque {payment.cheque_no} presented"), Line(bank, credit=net, description=f"Cheque {payment.cheque_no} presented")]
         elif event == "bounced":
-            partner_acct = account_for("ar", "payment") if payment.partner_type == "customer" else account_for("ap", "payment")
+            # the cheque's own receipt or payment undone line for line (7 Dec 2026): the partner's OWN account as the
+            # receipt booked it (it was the generic receivable/payable), and its withholding, settlement discount and
+            # claim deductions back — an outgoing cheque with withholding did not balance and could not bounce
+            partner_acct = PostingService.resolve_partner_account(payment.direction, payment.partner_type, payment.partner_id, payment.other_account if payment.other_account_id else None)
+            jp = "supplier" if payment.partner_type == "company" else (payment.partner_type if payment.partner_type != "other" else "")
+            said = f"Cheque {payment.cheque_no} bounced"
             if payment.direction == "in":
-                lines = [Line(partner_acct, debit=payment.amount, description=f"Cheque {payment.cheque_no} bounced", partner_type=payment.partner_type, partner_id=payment.partner_id), Line(pdc, credit=net, description=f"Cheque {payment.cheque_no} bounced")]
+                settled = sum((a.settlement or 0 for a in payment.allocations.all()), Decimal("0"))
+                lines = [Line(partner_acct, debit=payment.amount + settled, description=said, partner_type=jp, partner_id=payment.partner_id), Line(pdc, credit=net, description=said)]
                 if payment.withholding_amount:
-                    lines.append(Line(account_for("withholding_receivable", "payment"), credit=payment.withholding_amount, description="Withholding reversal"))
+                    lines.append(Line(account_for("withholding_receivable", "payment"), credit=payment.withholding_amount, description="Withholding reversal", tax_type=payment.withholding_tax))
+                if settled:
+                    lines.append(Line(account_for("settlement_discount", "payment"), credit=settled, description=f"Settlement discount reversed — {payment.number}"))
                 if charges:
                     lines += [Line(account_for("bank_charges", "payment"), debit=charges, description="Bounce charges"), Line(bank, credit=charges, description="Bounce charges")]
             else:
-                lines = [Line(pdc, debit=net, description=f"Cheque {payment.cheque_no} bounced"), Line(partner_acct, credit=payment.amount, description=f"Cheque {payment.cheque_no} bounced", partner_type=payment.partner_type, partner_id=payment.partner_id)]
+                claim_ded = Decimal("0")
+                if payment.partner_type == "supplier":
+                    claim_ded = sum((a.amount for a in payment.allocations.filter(document_type="company_claim")), Decimal("0"))
+                lines = [Line(pdc, debit=net, description=said), Line(partner_acct, credit=payment.amount + claim_ded, description=said, partner_type=jp, partner_id=payment.partner_id)]
+                if payment.withholding_amount:
+                    lines.append(Line(account_for("withholding_payable", "payment"), debit=payment.withholding_amount, description="Withholding reversal", tax_type=payment.withholding_tax))
+                if claim_ded:
+                    lines.append(Line(account_for("manufacturer_claim", "payment"), debit=claim_ded, description=f"Discount claims owed again — {payment.number}", partner_type="supplier", partner_id=payment.partner_id))
         else:
             return None
         return PostingService.post(lines, date_=timezone.localdate(), memo=f"Cheque {payment.cheque_no} {event} – {payment.number}", source=payment)
@@ -578,7 +596,8 @@ class PostingService:
         open_periods = fy.periods.filter(status="open")
         if open_periods.exists():
             raise DomainError("Close all periods before closing the year.")
-        bal = JournalLine.objects.filter(entry__status__in=GL_LIVE, entry__date__gte=fy.start, entry__date__lte=fy.end, account__type__in=["income", "expense"]).values("account").annotate(d=Sum("debit"), c=Sum("credit"))
+        bal = JournalLine.objects.filter(entry__status__in=GL_LIVE, entry__date__gte=fy.start, entry__date__lte=fy.end, account__type__in=["income", "expense"]).exclude(
+            entry__type="closing").values("account").annotate(d=Sum("debit"), c=Sum("credit"))
         lines, net = [], Decimal("0")
         for row in bal:
             acct = Account.objects.get(pk=row["account"])

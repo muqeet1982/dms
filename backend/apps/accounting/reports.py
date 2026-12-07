@@ -11,9 +11,13 @@ from apps.reports.exporters import phone_shape
 Z = Decimal("0")
 
 
-def _balances(date_from=None, date_to=None, cost_centre=None):
-    """{account_id: (debit_sum, credit_sum)} for posted lines in the window."""
+def _balances(date_from=None, date_to=None, cost_centre=None, closing=True):
+    """{account_id: (debit_sum, credit_sum)} for posted lines in the window. `closing=False` leaves out the year-end
+    closing entry, which empties income and expense into retained earnings: the income statement reports the year's
+    trading, not its closing (7 Dec 2026)."""
     qs = JournalLine.objects.filter(entry__status__in=GL_LIVE)
+    if not closing:
+        qs = qs.exclude(entry__type="closing")
     if date_from:
         qs = qs.filter(entry__date__gte=date_from)
     if date_to:
@@ -133,7 +137,7 @@ _EXPENSE_SECTIONS = {
 }
 
 
-def _income_statement(date_from, date_to, cost_centre):
+def _income_statement(date_from, date_to, cost_centre, closing=False):
     """
     One period's income statement as rows in reading order (owner, 5 Nov 2026): revenue less cost of sales is the gross
     profit; selling and distribution, then any other expenses, come off that; what is left is the net profit. The page,
@@ -143,7 +147,7 @@ def _income_statement(date_from, date_to, cost_centre):
     reads 5-01-007-0001 but sits under Selling & Distribution. Other income is not revenue, so it stays out of the gross
     profit and comes in just above the net profit, which is unchanged: all income less all expenses.
     """
-    bal = _balances(date_from, date_to, cost_centre)
+    bal = _balances(date_from, date_to, cost_centre, closing=closing)
     accounts = list(Account.objects.filter(type__in=["income", "expense"]).order_by("code"))
     by_id = {a.id: a for a in accounts}
     revenue, cost, other_income = [], [], []
@@ -223,9 +227,9 @@ def balance_sheet(as_of=None, **_):
         d, c = bal.get(a.id, (Z, Z))
         net = d - c + a.opening_balance
         leaf[a.id] = net if a.type in ("asset",) else -net  # liabilities/equity credit-positive
-    # current-year profit = income − expense to date (not yet closed)
-    pl = profit_and_loss(None, as_of)
-    net_profit = Decimal(pl["totals"]["net_profit"])
+    # current-year profit = income − expense to date not yet closed: a closed year's closing entry has moved its profit
+    # into retained earnings, so it counts here (the income statement itself leaves it out)
+    net_profit = Decimal(_income_statement(None, as_of, None, closing=True)[1]["net_profit"])
     rolled = _roll_up(accounts, {k: v for k, v in leaf.items() if Account.objects.get(pk=k).type in ("asset", "liability", "equity")})
     rows = [{"account_id": str(a.id), "code": a.code, "name": a.name, "level": a.level, "is_group": a.is_group, "type": a.type, "amount": str(rolled.get(a.id, Z))} for a in accounts if a.type in ("asset", "liability", "equity") and (rolled.get(a.id, Z) != 0 or a.level <= 2)]
     assets = sum((v for k, v in leaf.items() if Account.objects.get(pk=k).type == "asset"), Z)

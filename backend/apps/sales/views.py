@@ -900,7 +900,8 @@ class SalonDiscountBracketViewSet(TenantModelViewSet):
 class CompanyClaimViewSet(DocumentViewSet):
     """The manufacturer's share of invoice discounts, raised automatically on posting. Read-only + settle/cancel."""
     serializer_class = CompanyClaimSerializer
-    perm_map = page_perms("company_claims", {"settle": "sales.settle_company_claim", "net_off": "sales.settle_company_claim"})
+    # cancelling a claim is its Delete switch (it was open to anyone in the company, 7 Dec 2026)
+    perm_map = page_perms("company_claims", {"settle": "sales.settle_company_claim", "net_off": "sales.settle_company_claim", "cancel": "sales.delete_company_claim"})
     http_method_names = ["get", "post", "head", "options"]
     filterset_fields = ["status", "supplier", "invoice"]
     search_fields = ["number", "supplier__name", "invoice__number"]
