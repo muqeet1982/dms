@@ -62,6 +62,7 @@ export const TENANT_MENU: MenuSection[] = [
       ] },
       { label: "Reports", icon: "ti-chart-bar", children: [
         { label: "All reports", to: "/app/reports", page: "reports" },
+        { label: "Stock ledger", to: "/app/reports/stock_ledger", page: "reports" },   // owner, 7 Dec 2026: "Stock Ledger report hid. show that and move to all reports"
         { label: "Company claims", to: "/app/sales/company-claims", page: "company_claims" },
       ] },
     ],

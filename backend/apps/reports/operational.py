@@ -159,15 +159,17 @@ def _group(rows, key_fn, label_fn, extra_fn=None):
     return {"columns": [], "rows": result, "totals": {}}   # columns, margin and totals come once the returns are off (_net_of_returns)
 
 
-def sales_by_product(date_from=None, date_to=None, **_):
-    """Headed Product Name, with the item code and UPC under the name (owner, 6 Nov 2026). A spreadsheet takes them as columns of their own, as text: 0062001 is not a number."""
+def sales_by_product(date_from=None, date_to=None, product=None, **_):
+    """Headed Product Name, with the item code and UPC under the name (owner, 6 Nov 2026). A spreadsheet takes them as columns of their own, as text: 0062001 is not a number.
+    `product`: one or several products, a comma list (owner, 7 Dec 2026) — their sales and their returns only."""
     def codes(l):
         p = l.variant.product
         return {"item_code": p.item_code, "upc": p.upc, "codes": " · ".join(x for x in (f"Item Code: {p.item_code}" if p.item_code else "", f"UPC: {p.upc}" if p.upc else "") if x)}
 
-    out = _group(_inv_lines(date_from, date_to), lambda l: l.variant_id, lambda l: l.variant.name, codes)
+    only = {"variant_id__in": scope.many(product)} if scope.many(product) else {}
+    out = _group(_inv_lines(date_from, date_to, **only), lambda l: l.variant_id, lambda l: l.variant.name, codes)
     out["column_labels"] = {"label": "Product Name", "upc": "UPC"}
-    _with_returns(out, date_from, date_to, lambda l: (str(l.variant_id), l.variant.name, codes(l)))
+    _with_returns(out, date_from, date_to, lambda l: (str(l.variant_id), l.variant.name, codes(l)), by_type=only)
     out["column_styles"] = {"label": "bold"}   # owner, 8 Nov 2026
     out["notes"] = {"label": "codes"}
     out["export_columns"] = ["label", "item_code", "upc", *out["columns"][1:]]
@@ -261,9 +263,10 @@ SALES_COLUMNS = ["label", "qty", "sales", "returns", "net_sales", "company_share
 SALES_TOTALS = ("sales", "returns", "net_sales", "company_share", "cogs", "gross_margin")
 
 
-def _with_returns(out, date_from, date_to, key_of):
-    """Sales by product / brand / supplier / territory / route, net of the period's returns (owner, 24 Nov 2026: "yes fix")."""
-    _net_of_returns(out, date_from, date_to, by_type={}, key_of=key_of)
+def _with_returns(out, date_from, date_to, key_of, by_type=None):
+    """Sales by product / brand / supplier / territory / route, net of the period's returns (owner, 24 Nov 2026: "yes fix").
+    `by_type`: filters on the return lines, as the report's own on its sale lines (the products picked)."""
+    _net_of_returns(out, date_from, date_to, by_type=by_type or {}, key_of=key_of)
     out["columns"] = list(SALES_COLUMNS)
     out["totals"] = _sales_totals(out, SALES_TOTALS)
     out["column_labels"] = {**out.get("column_labels", {}), **MARGIN_LABELS}
@@ -915,25 +918,49 @@ def stock_summary(warehouse=None, **_):
     return {"columns": ["warehouse", "item_code", "upc", "sku", "name", "batch", "expiry", "per_box", "boxes", "loose", "in_stock", "reserved", "available", "dispatched", "delivered", "avg_cost", "value"], "rows": rows, "totals": {"value": str(sum((Decimal(r["value"]) for r in rows), Z))}}
 
 
-def stock_ledger(variant=None, warehouse=None, date_from=None, date_to=None, **_):
+def stock_ledger(variant=None, warehouse=None, date_from=None, date_to=None, type=None, **_):
+    """
+    Every stock movement, oldest first, with the item's running balance (owner, 7 Dec 2026: "Stock Ledger report hid. show
+    that and move to all reports" — the side menu's Stock ledger page, here now). With no product picked it is every item,
+    each row's balance that item's own in the warehouses shown. Type narrows the rows, never the balance.
+    """
     from apps.inventory.models import StockMovement
 
-    qs = StockMovement.objects.select_related("variant", "warehouse", "batch", "performed_by").order_by("occurred_at", "created_at")
+    names = dict(StockMovement.TYPES)
+    want = str(type or "").strip().lower()
+    want = next((code for code, name in StockMovement.TYPES if want in (code, name.lower())), None) if want else None
+    qs = StockMovement.objects.select_related("variant__product", "warehouse", "batch", "performed_by").order_by("occurred_at", "created_at")
     if variant:
         qs = qs.filter(variant_id=variant)
     if warehouse:
         qs = qs.filter(warehouse_id=warehouse)
-    opening = Z
+    bal = defaultdict(lambda: Z)
     if date_from:
-        opening = qs.filter(occurred_at__date__lt=date_from).aggregate(s=Sum("qty"))["s"] or Z
+        for r in qs.filter(occurred_at__date__lt=date_from).order_by().values("variant_id").annotate(s=Sum("qty")):
+            bal[r["variant_id"]] = r["s"] or Z
         qs = qs.filter(occurred_at__date__gte=date_from)
     if date_to:
         qs = qs.filter(occurred_at__date__lte=date_to)
-    rows, bal = [], opening
-    for m in qs[:5000]:
-        bal += m.qty
-        rows.append({"date": m.occurred_at, "warehouse": m.warehouse.name, "sku": m.variant.sku, "name": m.variant.name, "batch": m.batch.batch_no if m.batch else "", "type": m.movement_type, "reference": m.reference_number, "qty_in": str(m.qty if m.qty > 0 else Z), "qty_out": str(-m.qty if m.qty < 0 else Z), "unit_cost": str(m.unit_cost), "balance": str(bal), "by": m.performed_by.full_name if m.performed_by else ""})
-    return {"columns": ["date", "warehouse", "sku", "name", "batch", "type", "reference", "qty_in", "qty_out", "unit_cost", "balance", "by"], "rows": rows, "totals": {"opening": str(opening), "closing": str(bal)}}
+    opening = sum(bal.values(), Z)
+    rows, qty_in, qty_out, value = [], Z, Z, Z
+    for m in qs:
+        bal[m.variant_id] += m.qty
+        if want and m.movement_type != want:
+            continue
+        if len(rows) >= 5000:
+            continue
+        p = m.variant.product
+        worth = (abs(m.qty) * m.unit_cost).quantize(Decimal("0.01"))
+        qty_in += m.qty if m.qty > 0 else Z
+        qty_out += -m.qty if m.qty < 0 else Z
+        value += worth
+        rows.append({"date": m.occurred_at, "warehouse": m.warehouse.name, "sku": m.variant.sku, "item_code": p.item_code, "name": m.variant.name,
+                     "batch": m.batch.batch_no if m.batch else "", "type": names.get(m.movement_type, m.movement_type), "reference": m.reference_number,
+                     "qty_in": str(m.qty if m.qty > 0 else Z), "qty_out": str(-m.qty if m.qty < 0 else Z), "unit_cost": str(m.unit_cost), "value": str(worth),
+                     "balance": str(bal[m.variant_id]), "by": m.performed_by.full_name if m.performed_by else ""})
+    return {"columns": ["date", "warehouse", "sku", "item_code", "name", "batch", "type", "reference", "qty_in", "qty_out", "unit_cost", "value", "balance", "by"],
+            "column_labels": {"sku": "SKU", "name": "Product Name"}, "text_columns": ["sku", "item_code"], "rows": rows,
+            "totals": {"opening": str(opening), "qty_in": str(qty_in), "qty_out": str(qty_out), "value": str(value), "closing": str(sum(bal.values(), Z))}}
 
 
 def movement_summary(date_from=None, date_to=None, warehouse=None, **_):

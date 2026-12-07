@@ -24,6 +24,11 @@ def may_see(request, perm):
 DATE_RANGE = [{"name": "date_from", "type": "date"}, {"name": "date_to", "type": "date"}]
 AS_OF = [{"name": "as_of", "type": "date"}]
 WAREHOUSE = [{"name": "warehouse", "type": "warehouse"}]
+# several products at once, searchable (owner, 7 Dec 2026, Sales by Product: "add a searchable dropdown for product and it should be
+# multiselect as well")
+PRODUCTS = {"name": "product", "type": "variant", "label": "Product", "multi": True}
+MOVEMENT_TYPES = ["Opening", "Goods receipt", "Purchase return", "Sale dispatch", "Sales return", "Transfer out", "Transfer in", "Adjustment",
+                  "Wastage", "Count variance", "Delivery return", "Receipt cancelled", "Issue reversed", "Return cancelled"]
 
 
 # Customer type and sale person, several of each, on every report about customers and sales (owner, 2 Dec 2026: "add
@@ -41,7 +46,7 @@ ONLY_TYPE = {"rep_daily_sheet"}            # one sale person's own sheet: its re
 ONLY_PERSON = {"cash_with_reps"}           # cash a rep holds: no customer to type
 REPORTS = {
     # ---- sales
-    "sales_by_product": {"title": "Sales by product", "area": "sales", "params": DATE_RANGE, "query": ops.sales_by_product, "perm": OPS, "saved_filters": False},
+    "sales_by_product": {"title": "Sales by product", "area": "sales", "params": DATE_RANGE + [PRODUCTS], "query": ops.sales_by_product, "perm": OPS, "saved_filters": False},
     "sales_by_brand": {"title": "Sales by brand", "area": "sales", "params": DATE_RANGE, "query": ops.sales_by_brand, "perm": OPS},
     "sales_by_supplier": {"title": "Sales by supplier (manufacturer)", "area": "sales", "params": DATE_RANGE, "query": ops.sales_by_supplier, "perm": OPS},
     "daily_sales": {"title": "Daily sale report", "area": "sales", "params": [{"name": "date_from", "type": "date", "default": "today"}, {"name": "date_to", "type": "date", "default": "today"},
@@ -73,9 +78,12 @@ REPORTS = {
     "price_variance": {"title": "Purchase price variance", "area": "purchasing", "params": DATE_RANGE, "query": ops.price_variance, "perm": OPS},
     "returns_to_supplier": {"title": "Returns to supplier", "area": "purchasing", "params": DATE_RANGE, "query": ops.returns_to_supplier, "perm": OPS},
     # ---- inventory
+    # the side menu's Stock ledger page lives here (owner, 7 Dec 2026: "Stock Ledger report hid. show that and move to all reports"):
+    # first in Inventory, every item or one, with the movement type to narrow it
+    "stock_ledger": {"title": "Stock ledger", "area": "inventory", "params": DATE_RANGE + WAREHOUSE + [{"name": "variant", "type": "variant", "label": "Product"},
+                     {"name": "type", "type": "select", "label": "Type", "options": ["", *MOVEMENT_TYPES]}], "query": ops.stock_ledger, "perm": OPS},
     "stock_summary": {"title": "Stock summary (in stock / dispatched / delivered)", "area": "inventory", "params": WAREHOUSE, "query": ops.stock_summary, "perm": OPS},
     "stock_report": {"title": "Stock report — opening, purchase, issuance, wastage, return, closing", "area": "inventory", "params": DATE_RANGE + [{"name": "category", "type": "category"}, {"name": "search", "type": "text"}, {"name": "show_zero", "type": "checkbox"}], "query": ops.stock_report, "perm": OPS},
-    "stock_ledger": {"title": "Stock ledger per item", "area": "inventory", "params": DATE_RANGE + WAREHOUSE + [{"name": "variant", "type": "variant"}], "query": ops.stock_ledger, "perm": OPS},
     "movement_summary": {"title": "Movement summary by type", "area": "inventory", "params": DATE_RANGE + WAREHOUSE, "query": ops.movement_summary, "perm": OPS},
     "stock_valuation": {"title": "Stock valuation", "area": "inventory", "params": WAREHOUSE, "query": ops.stock_valuation, "perm": "inventory.view_valuation"},
     "stock_by_batch": {"title": "Stock by batch — quantity, expiry and value", "area": "inventory", "params": WAREHOUSE + [{"name": "variant", "type": "variant", "label": "Product"}], "query": ops.stock_by_batch, "perm": "inventory.view_valuation"},
