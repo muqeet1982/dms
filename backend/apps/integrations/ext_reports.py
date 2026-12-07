@@ -25,6 +25,7 @@ SALES = ["external.view_own_orders", "external.view_prices"]
 OWED = ["external.view_customer_outstanding"]
 ORDERS = ["external.view_own_orders"]
 INSIDE = ["company_share", "cogs", "gross_margin", "margin_pct", "cost_value", "fuel_cost"]   # the business's own figures
+INSIDE_RE = re.compile(r"cost|cogs|margin|profit|company_share")   # any column or total that names them (Returns' totals had cost, 7 Dec 2026)
 
 # key: (title, group, web report, who, phone permissions, columns left out, what it shows)
 MY_REPORTS = {
@@ -65,6 +66,10 @@ COUNTS = {"qty", "invoices", "trips", "stops", "delivered", "refused", "shop_clo
           "age_days", "qty_pending", "visited_count", "productive_count", "new_count", "count", "planned_km", "actual_km", "hours",
           "avg_minutes_per_stop", "bills"}
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+QTY_RE = re.compile(r"^-?\d+\.\d{3}$")   # quantities carry three decimals, money two or four (the Daily Sheet's units read as money)
+# a column with no value in any row is still money by its name (Pending Payments' cash_due when nothing is due in cash)
+MONEY_NAME = re.compile(r"(^|_)(due|amount|balance|total|sales?|paid|received|pending|value|cash|credit|returns|limit|available|outstanding|current|"
+                        r"discount|tax|net|collected)($|_)|^\d+-\d+$|^\d+\+$")
 NOT_FILTERS = {"sale_person", "rep", "rider"}   # who it is about is never the phone's to choose
 
 
@@ -105,17 +110,34 @@ def _allowed(request, view, who, perms, spec):
     return has_tenant_perm(request, "reports.view_report") and may_see(request, spec["perm"])
 
 
-def _col_type(key, rows):
+def _col_type(key, rows, month=False):
     if key.endswith("_pct") or key == "success_rate":
         return "pct"
     if key in COUNTS:
         return "number"
     sample = next((r.get(key) for r in rows if r.get(key) not in (None, "")), None)
     if isinstance(sample, date) or (isinstance(sample, str) and DATE_RE.match(sample)):
-        return "date"
-    if isinstance(sample, (int, float)) or (isinstance(sample, str) and re.match(r"^-?\d+(\.\d+)?$", sample)):
+        return "month" if month and key == "period" else "date"
+    if isinstance(sample, str) and QTY_RE.match(sample):
+        return "number"
+    if isinstance(sample, int) and not isinstance(sample, bool):
+        return "number"
+    if isinstance(sample, float) or (isinstance(sample, str) and re.match(r"^-?\d+(\.\d+)?$", sample)):
+        return "money"
+    if sample is None and MONEY_NAME.search(key):
         return "money"
     return "text"
+
+
+def _card_type(card, cols):
+    """What a summary card's value is, as a column's type: the column it names, else a count by its words, else money."""
+    label = str(card.get("label", "")).strip().lower()
+    for c in cols:
+        if c["label"].strip().lower() == label:
+            return c["type"]
+    if "count" not in card and re.search(r"invoices|orders|shops|stops|trips|visits|bills|customers|qty|units", label):
+        return "number"
+    return "money"
 
 
 def _filters(spec):
@@ -190,17 +212,36 @@ class ExtReportRunView(ExtBase):
         with scoped(q.get("customer_type"), reps):
             result = plain_figures(spec["query"](**params))
         leave_out = set(hide) | (set(INSIDE) if roles else set())
+        inside = (lambda k: k in leave_out or bool(INSIDE_RE.search(k))) if roles else (lambda k: k in leave_out)
         labels = result.get("column_labels") or {}
-        cols = [c for c in result.get("columns", []) if c not in leave_out]
+        cols = [c for c in result.get("columns", []) if not inside(c)]
         rows = [{**{c: r.get(c) for c in cols}, **{k: v for k, v in r.items() if k.endswith("_id") and v}} for r in result.get("rows", [])]
-        totals = {k: v for k, v in (result.get("totals") or {}).items() if k not in leave_out}
+        _with_order_ids(rows)
+        totals = {k: v for k, v in (result.get("totals") or {}).items() if not inside(k)}
         summary = result.get("summary")
         if base == "sales_by_rep" and not summary:
             r = rows[0] if rows else {}
             summary = [{"label": labels.get(c, c), "value": str(r.get(c) or 0)} for c in
                        ("total_sale", "cash_sale", "credit_sale", "returns", "net_sale", "received", "pending", "invoices")]
+        month = str(params.get("granularity", "")).lower() == "month"
+        columns = [{"key": c, "label": labels.get(c) or c.replace("_", " ").title(), "type": _col_type(c, rows, month)} for c in cols]
+        summary = [{**card, "type": card.get("type") or _card_type(card, columns)} for card in (summary or []) if not (roles and INSIDE_RE.search(str(card.get("label", "")).lower().replace(" ", "_")))]
         return Response({
             "key": key, "title": title, "params": {k: str(v) for k, v in params.items() if k not in NOT_FILTERS},
-            "columns": [{"key": c, "label": labels.get(c) or c.replace("_", " ").title(), "type": _col_type(c, rows)} for c in cols],
-            "rows": rows, "totals": totals, "summary": summary or [],
+            "columns": columns, "rows": rows, "totals": totals, "summary": summary,
+            # the report's totals are rows of its own (the Daily Sheet's total line), not the totals object
+            "totals_in_rows": bool(result.get("totals_in_rows")),
         })
+
+
+def _with_order_ids(rows):
+    """An invoice row also names its order: the phone opens a rep's invoice PDF by order (mobile AI, 6 Dec 2026)."""
+    ids = {r["invoice_id"] for r in rows if r.get("invoice_id")}
+    if not ids:
+        return
+    from apps.sales.models import SalesInvoice
+
+    orders = {str(i): str(o) for i, o in SalesInvoice.objects.filter(pk__in=ids, order_id__isnull=False).values_list("id", "order_id")}
+    for r in rows:
+        if orders.get(str(r.get("invoice_id"))):
+            r["order_id"] = orders[str(r["invoice_id"])]

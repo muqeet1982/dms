@@ -164,3 +164,27 @@ def test_the_owner_on_the_phone_sees_the_company(api, world):
     assert data["as"] == ["staff"] and "my_sales" in [r["key"] for r in data["results"]]
     rows = api.get("/ext/v1/reports/my_sales", {"date_from": on, "date_to": on}).data["rows"]
     assert sum(D(r["total_sale"]) for r in rows) == D("450"), "both reps"
+
+
+def test_what_the_mobile_ai_found_in_the_data(world):
+    """Mobile AI, 6 Dec 2026: Returns' totals carried cost; an all-empty money column read as text; cards had no type;
+    an invoice row could not open its PDF (opened by order)."""
+    on = timezone.localdate().isoformat()
+    back = world["talha"].get("/ext/v1/reports/returns", {"date_from": on, "date_to": on}).data
+    assert not [k for k in back["totals"] if "cost" in k] and not [c for c in back["columns"] if "cost" in c["key"]]
+
+    pending = world["talha"].get("/ext/v1/reports/pending_payments", {"due_within": "All pending"}).data
+    types = {c["key"]: c["type"] for c in pending["columns"]}
+    assert types["cash_due"] == "money" and types["credit_due"] == "money" and types["due"] == "money"
+    assert all(card.get("type") in ("money", "number", "pct", "date", "text") for card in pending["summary"])
+    assert pending["rows"][0].get("order_id") and pending["rows"][0].get("invoice_id")
+
+    overdue = world["talha"].get("/ext/v1/reports/overdue").data
+    assert overdue["rows"][0].get("invoice_id") == world["invs"]["Talha"]["id"] and overdue["rows"][0].get("order_id")
+
+    mine = world["talha"].get("/ext/v1/reports/my_sales", {"date_from": on, "date_to": on}).data
+    cards = {c["label"]: c["type"] for c in mine["summary"]}
+    assert cards["Invoices"] == "number" and cards["Total Sale"] == "money"
+
+    month = world["talha"].get("/ext/v1/reports/sales_by_day", {"date_from": on, "date_to": on, "granularity": "month"}).data
+    assert {c["key"]: c["type"] for c in month["columns"]}.get("period") == "month"

@@ -560,7 +560,7 @@ def daily_sales(date_from=None, date_to=None, rep=None, payment_status=None, sho
             rep_id, person = _sale_person(inv)
             if rep and str(rep_id) != str(rep):
                 continue
-            rows.append({"date": inv.date, "type": "Sale", "invoice": inv.number, "customer": inv.customer.name, "sale_person": names.get(str(rep_id), person),
+            rows.append({"date": inv.date, "type": "Sale", "invoice": inv.number, "invoice_id": str(inv.pk), "customer": inv.customer.name, "sale_person": names.get(str(rep_id), person),
                          "payment_status": PAYMENT_STATUS[inv.status], "total": str(inv.subtotal), "discount": str(inv.discount),
                          "discount_pct": _pct_off(inv.discount_pct, inv.discount, inv.subtotal),
                          "tax": str(inv.total - (inv.subtotal - inv.discount)), "grand_total": str(inv.total), "pdf": "PDF",
@@ -1616,7 +1616,7 @@ def overdue_list(**_):
     rows = []
     for i in SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).filter(past_due_q(today)).filter(scope.invoice_q()).select_related("customer", *[f[len("invoice__"):] for f in SALE_PERSON_RELATED]).order_by("due_date"):
         rep_id, person = _sale_person(i)
-        rows.append({"invoice": i.number, "date": i.date, "due_date": i.due_date, "days_overdue": (today - i.due_date).days if i.due_date else 0, "customer": i.customer.name,
+        rows.append({"invoice": i.number, "invoice_id": str(i.pk), "date": i.date, "due_date": i.due_date, "days_overdue": (today - i.due_date).days if i.due_date else 0, "customer": i.customer.name,
                      "sale_person": names.get(str(rep_id), person) if rep_id else person, "phone": phone_shape(i.customer.phone), "balance": str(i.total - i.paid_amount)})
     return {"columns": ["invoice", "date", "due_date", "days_overdue", "customer", "sale_person", "phone", "balance"], "rows": rows,
             "totals": {"balance": str(sum((Decimal(r["balance"]) for r in rows), Z))}, "column_labels": {"sale_person": "Sale Person"}}
