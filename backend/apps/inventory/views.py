@@ -124,6 +124,11 @@ class StockLevelViewSet(ExportableMixin, viewsets.ReadOnlyModelViewSet):
 
     permission_classes = [IsTenantUser]
     serializer_class = StockLevelSerializer
+    # the file's columns (owner, 9 Dec 2026): the SKU alone — the item code is the same — and no UPC, Updated At, Min Stock,
+    # Bin or Bin Code, in print, PDF and Excel
+    export_fields = ["warehouse_name", "warehouse_code", "variant_name", "variant_sku", "brand", "category", "batch_no", "expiry_date",
+                     "qty_on_hand", "qty_reserved", "qty_available", "avg_cost", "uom", "packing", "value"]
+    export_labels = {"variant_sku": "SKU"}
     perm_map = page_perms("stock", {"summary": "inventory.view_stock", "lookup": "inventory.view_stock", "fefo": "inventory.view_stock"})
     filterset_fields = ["warehouse", "variant", "batch", "bin", "variant__product", "variant__product__brand", "variant__product__category", "variant__product__supplier"]
     # the product's name too: an item can be named shorter than its product (demo, 12 Nov 2026: "ColorMax Cream Colour 1.0
