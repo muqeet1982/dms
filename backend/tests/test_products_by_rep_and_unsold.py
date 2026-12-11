@@ -126,3 +126,22 @@ def test_stock_valuation_at_dp_tp_and_rp(api, tenant):
     assert data["column_labels"]["dp_value"] == "D.P Value" and D(data["totals"]["rp_value"]) >= on_hand * 200
     for fmt in ("csv", "xlsx", "pdf"):
         assert api.get("/api/v1/reports/stock_valuation", {"format": fmt}).status_code == 200
+
+
+def test_stock_valuation_lists_products_with_no_stock(api, tenant):
+    """Owner, 11 Dec 2026: "stock valuation report, show all product even they are 0"."""
+    wh, _sup, v, _cust = seed_basic(tenant)
+    empty = _product(tenant, wh, "VAL-EMPTY", "Valuation Empty Item", stock="0", cost="40")
+    gone = _product(tenant, wh, "VAL-GONE", "Valuation Retired Item", stock="0")
+    with tenant_context(tenant, tenant.owner):
+        gone.product.status = "inactive"
+        gone.product.save(update_fields=["status"])
+    for query in ({}, {"warehouse": str(wh.id)}):
+        data = api.get("/api/v1/reports/stock_valuation", query).data
+        names = [r["label"] for r in data["rows"]]
+        row = next(r for r in data["rows"] if r["label"] == empty.name)
+        assert D(row["qty"]) == 0 and D(row["dp"]) == 40 and D(row["dp_value"]) == 0, "a product with nothing in stock is a row at 0"
+        assert gone.name not in names, "an inactive product with no stock stays out"
+        assert names.index(v.name) < names.index(empty.name), "the stock comes first, the empty products after it"
+        assert names.count(v.name) == 1 and names.count(empty.name) == 1
+    assert row["warehouse"] == wh.name
