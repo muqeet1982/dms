@@ -991,11 +991,12 @@ def stock_valuation(warehouse=None, **_):
             v, p = lv.variant, lv.variant.product
             by[k] = {"warehouse": lv.warehouse.name, "label": v.name, "item_code": p.item_code, "brand": p.brand.name if p.brand_id else "",
                      "codes": " · ".join(x for x in (f"Item Code: {p.item_code}" if p.item_code else "", f"UPC: {p.upc}" if p.upc else "") if x),
-                     "qty": Z, "dp": v.cost_price or Z, "tp": v.sale_price or Z, "rp": v.retail_price or Z}
+                     "qty": Z, "dp": v.cost_price or Z, "tp": v.sale_price or Z, "rp": v.retail_price or Z, "status": _active_tag(v)}
         by[k]["qty"] += lv.qty_on_hand
-    # every product, even one with nothing in stock (owner, 11 Dec 2026: "show all product even they are 0"): an active
-    # product with no stock where the report looks is a row of its own at 0, under the warehouse picked — or the company's
-    # only warehouse — and with no warehouse named when there are several
+    # every product, even one with nothing in stock (owner, 11 Dec 2026: "show all product even they are 0"), the inactive
+    # ones too, tagged ("also show inactive as well with tag"): a product with no stock where the report looks is a row of
+    # its own at 0, under the warehouse picked — or the company's only warehouse — and with no warehouse named when there
+    # are several
     from apps.catalog.models import ProductVariant
     from apps.inventory.models import Warehouse
 
@@ -1004,11 +1005,11 @@ def stock_valuation(warehouse=None, **_):
     if named is None and not warehouse:
         only = list(Warehouse.objects.filter(is_active=True)[:2])
         named = only[0] if len(only) == 1 else None
-    for v in ProductVariant.objects.filter(is_active=True, product__status="active").exclude(pk__in=held).select_related("product__brand"):
+    for v in ProductVariant.objects.exclude(pk__in=held).select_related("product__brand"):
         p = v.product
         by[(named.pk if named else None, v.pk)] = {"warehouse": named.name if named else "", "label": v.name, "item_code": p.item_code, "brand": p.brand.name if p.brand_id else "",
                                                    "codes": " · ".join(x for x in (f"Item Code: {p.item_code}" if p.item_code else "", f"UPC: {p.upc}" if p.upc else "") if x),
-                                                   "qty": Z, "dp": v.cost_price or Z, "tp": v.sale_price or Z, "rp": v.retail_price or Z}
+                                                   "qty": Z, "dp": v.cost_price or Z, "tp": v.sale_price or Z, "rp": v.retail_price or Z, "status": _active_tag(v)}
     rows, tot = [], {"qty": Z, "dp_value": Z, "tp_value": Z, "rp_value": Z}
     for r in by.values():
         q = r["qty"]
@@ -1017,13 +1018,18 @@ def stock_valuation(warehouse=None, **_):
             tot[k] += x
         tot["qty"] += q
         rows.append({**r, "qty": str(q), "dp": str(r["dp"]), "tp": str(r["tp"]), "rp": str(r["rp"]), **{k: str(x) for k, x in vals.items()}})
-    # the stock first, by value; the products with none after it, by name
-    rows.sort(key=lambda r: (not r["warehouse"], r["warehouse"].lower(), not Decimal(r["qty"]), -Decimal(r["dp_value"]), r["label"].lower()))
+    # the stock first, by value; the products with none after it, by name, the inactive ones last
+    rows.sort(key=lambda r: (not r["warehouse"], r["warehouse"].lower(), not Decimal(r["qty"]), not Decimal(r["qty"]) and bool(r["status"]), -Decimal(r["dp_value"]), r["label"].lower()))
     cols = ["warehouse", "label", "brand", "qty", "dp", "dp_value", "tp", "tp_value", "rp", "rp_value"]
     return {"columns": cols, "rows": rows, "totals": {k: str(x) for k, x in tot.items()},
-            "column_labels": {"label": "Product Name", "qty": "Qty On Hand", "dp": "D.P", "dp_value": "D.P Value", "tp": "T.P", "tp_value": "T.P Value", "rp": "R.P", "rp_value": "R.P Value"},
-            "column_styles": {"label": "bold"}, "notes": {"label": "codes"}, "text_columns": ["item_code"],
-            "export_columns": ["warehouse", "label", "item_code", *cols[2:]]}
+            "column_labels": {"label": "Product Name", "status": "Status", "qty": "Qty On Hand", "dp": "D.P", "dp_value": "D.P Value", "tp": "T.P", "tp_value": "T.P Value", "rp": "R.P", "rp_value": "R.P Value"},
+            "column_styles": {"label": "bold"}, "notes": {"label": "codes"}, "tags": {"label": "status"}, "text_columns": ["item_code"],
+            "export_columns": ["warehouse", "label", "item_code", "status", *cols[2:]]}
+
+
+def _active_tag(v):
+    """An inactive product's tag ("Inactive"); an active one carries none."""
+    return "" if v.is_active and v.product.status == "active" else "Inactive"
 
 
 def _product_cell(v):

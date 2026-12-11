@@ -129,7 +129,7 @@ def test_stock_valuation_at_dp_tp_and_rp(api, tenant):
 
 
 def test_stock_valuation_lists_products_with_no_stock(api, tenant):
-    """Owner, 11 Dec 2026: "stock valuation report, show all product even they are 0"."""
+    """Owner, 11 Dec 2026: "stock valuation report, show all product even they are 0" and "also show inactive as well with tag"."""
     wh, _sup, v, _cust = seed_basic(tenant)
     empty = _product(tenant, wh, "VAL-EMPTY", "Valuation Empty Item", stock="0", cost="40")
     gone = _product(tenant, wh, "VAL-GONE", "Valuation Retired Item", stock="0")
@@ -141,7 +141,13 @@ def test_stock_valuation_lists_products_with_no_stock(api, tenant):
         names = [r["label"] for r in data["rows"]]
         row = next(r for r in data["rows"] if r["label"] == empty.name)
         assert D(row["qty"]) == 0 and D(row["dp"]) == 40 and D(row["dp_value"]) == 0, "a product with nothing in stock is a row at 0"
-        assert gone.name not in names, "an inactive product with no stock stays out"
-        assert names.index(v.name) < names.index(empty.name), "the stock comes first, the empty products after it"
-        assert names.count(v.name) == 1 and names.count(empty.name) == 1
+        # owner, 11 Dec 2026: "also show inactive as well with tag"
+        retired = next(r for r in data["rows"] if r["label"] == gone.name)
+        assert retired["status"] == "Inactive" and row["status"] == "" and D(retired["qty"]) == 0
+        assert data["tags"] == {"label": "status"} and "status" in data["export_columns"] and data["column_labels"]["status"] == "Status"
+        assert names.index(v.name) < names.index(empty.name) < names.index(gone.name), "the stock first, then the empty products, the inactive last"
+        assert names.count(v.name) == 1 and names.count(empty.name) == 1 and names.count(gone.name) == 1
     assert row["warehouse"] == wh.name
+    csv = api.get("/api/v1/reports/stock_valuation", {"format": "csv"}).content.decode("utf-8-sig")
+    assert "Status" in csv.splitlines()[0] or any("Status" in line for line in csv.splitlines()[:5])
+    assert f"{gone.name}" in csv and "Inactive" in csv
