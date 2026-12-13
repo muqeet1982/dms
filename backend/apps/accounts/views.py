@@ -380,6 +380,10 @@ class MeView(APIView):
                 data["has_office_role"] = membership.is_owner or "internal" in data["role_types"]
                 # what this user may do page by page — the UI hides anything that is off (see page_permissions.py)
                 data["pages"] = resolve_pages(data["permissions"], is_owner=membership.has_full_access())
+                # the reports this login may open, one by one: the menu and the phone show only these (13 Dec 2026)
+                from apps.reports.registry import open_reports
+
+                data["reports"] = open_reports(request)
                 data["warehouses"] = [str(w.warehouse_id) for w in membership.warehouse_access.all()]
                 if membership.supplier_rep_id:
                     rep = membership.supplier_rep
@@ -443,6 +447,17 @@ class PermissionsCatalogView(APIView):
     def get(self, request):
         role_type = request.query_params.get("role_type", "internal")
         return Response(catalog_as_json(role_type))
+
+
+class PermissionReportsView(APIView):
+    """The role editor's report list (13 Dec 2026): every report by area, each with its own switch."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .page_permissions import reports_for_roles
+
+        return Response(reports_for_roles())
 
 
 class PermissionPagesView(APIView):

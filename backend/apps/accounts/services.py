@@ -51,6 +51,15 @@ def _perm_objects(codenames):
     return Permission.objects.filter(content_type=ct, codename__in=codenames)
 
 
+MANAGEMENT_ABOUT = "Upper management: looks at everything ticked, changes nothing. Choose its reports one by one."
+
+
+def management_role_perms():
+    from .page_permissions import management_role_perms as perms
+
+    return perms()
+
+
 class RoleService:
     @staticmethod
     @transaction.atomic
@@ -136,6 +145,8 @@ class RoleService:
         for name, spec in DEFAULT_ROLES.items():
             if not GroupProfile.objects.filter(tenant=tenant, name=name).exists():
                 created[name] = RoleService.create_role(tenant, name, spec["perms"], role_type=spec["type"], description="Default template", is_system=False)
+        if not GroupProfile.objects.filter(tenant=tenant, name="Management").exists():
+            created["Management"] = RoleService.create_role(tenant, "Management", management_role_perms(), role_type="internal", description=MANAGEMENT_ABOUT, is_system=False)
         return created
 
 

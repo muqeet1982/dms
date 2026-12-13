@@ -146,10 +146,12 @@ export function HomeRedirect() {
  * A page the user has no switch for is not reachable, however they got to the URL. `action` defaults to "view";
  * an "add" page (a create form) needs the Add switch as well, so typing the URL is not a way around the matrix.
  */
-export function RequirePage({ page, action = "view", children }: { page: string; action?: "view" | "add" | "edit" | "delete"; children: JSX.Element }) {
+export function RequirePage({ page, action = "view", report, children }: { page: string; action?: "view" | "add" | "edit" | "delete"; report?: string; children: JSX.Element }) {
   const me = useAuth((s) => s.me);
   const rights = me?.pages?.[page];
-  if (rights?.view && (action === "view" || rights?.[action])) return children;
+  // a report page opens only when that report is one this login was given (the Management role, 13 Dec 2026)
+  const reportOk = !report || !me?.reports || me.reports.includes(report);
+  if (rights?.view && reportOk && (action === "view" || rights?.[action])) return children;
   const label = { view: "View", add: "Add", edit: "Edit", delete: "Delete" }[action];
   return (
     <div className="card"><div className="card-body text-center py-5">

@@ -129,7 +129,9 @@ class TenantMembership(models.Model):
         if self.has_full_access():
             from .permissions_catalog import all_codenames
 
-            return set(all_codenames(include_external=False)) | set(all_page_codenames())
+            from .page_permissions import report_codenames
+
+            return set(all_codenames(include_external=False)) | set(all_page_codenames()) | set(report_codenames())
         stored = set(self.groups.values_list("permissions__codename", flat=True).exclude(permissions__codename=None))
         # a role saved before the page matrix holds coarse codenames — grant what they imply
         return expand(stored)

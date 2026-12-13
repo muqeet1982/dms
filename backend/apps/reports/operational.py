@@ -762,7 +762,7 @@ def pending_orders(**_):
     for o in SalesOrder.objects.filter(status__in=["submitted", "under_review", "on_hold", "confirmed", "on_hold_credit", "on_hold_stock", "dispatched", "partially_delivered"]).filter(scope.order_q()).select_related("customer", "rep"):
         pend = sum((l.qty_ordered + l.free_qty - l.qty_delivered - l.qty_closed - came_back.get(l.pk, Z) for l in o.lines.all()), Z)
         rows.append({"number": o.number, "date": o.order_date, "customer": o.customer.name, "rep": o.rep.name if o.rep_id else "", "status": o.status, "total": str(o.total), "qty_pending": str(pend), "age_days": (timezone.localdate() - o.order_date).days, "hold_reason": o.hold_reason})
-    return {"columns": ["number", "date", "customer", "rep", "status", "total", "qty_pending", "age_days"], "rows": rows, "totals": {"count": len(rows)}}
+    return {"columns": ["number", "date", "customer", "rep", "status", "total", "qty_pending", "age_days"], "rows": rows, "totals": {"count": len(rows), "total": str(sum((Decimal(r["total"]) for r in rows), Z))}}
 
 
 def dispatched_not_delivered(**_):
@@ -777,7 +777,7 @@ def rejected_orders(date_from=None, date_to=None, **_):
 
     qs = _window(SalesOrder.objects.filter(status__in=["rejected", "cancelled"]).filter(scope.order_q()), "order_date", date_from, date_to).select_related("customer", "rep")
     rows = [{"number": o.number, "date": o.order_date, "customer": o.customer.name, "rep": o.rep.name if o.rep_id else "", "status": o.status, "reason": o.rejection_reason, "total": str(o.total)} for o in qs]
-    return {"columns": ["number", "date", "customer", "rep", "status", "reason", "total"], "rows": rows, "totals": {"count": len(rows)}}
+    return {"columns": ["number", "date", "customer", "rep", "status", "reason", "total"], "rows": rows, "totals": {"count": len(rows), "total": str(sum((Decimal(r["total"]) for r in rows), Z))}}
 
 
 def scheme_cost(date_from=None, date_to=None, **_):

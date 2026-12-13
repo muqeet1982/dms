@@ -14,7 +14,8 @@ export function Sidebar({ sections, badges, open, onClose }: { sections: MenuSec
   // accordion: one group open at a time, so the menu stays short enough not to scroll
   const [openKey, setOpenKey] = useState<string | null>(null);
   const allowed = (it: MenuItem) =>
-    (!it.page || Boolean(me?.pages?.[it.page]?.view)) && (!it.perm || can(it.perm)) && (!it.feature || feature(it.feature));
+    (!it.page || Boolean(me?.pages?.[it.page]?.view)) && (!it.perm || can(it.perm)) && (!it.feature || feature(it.feature)) &&
+    (!it.report || !me?.reports || me.reports.includes(it.report));
   // a group is worth showing only if something inside it is
   const visible = (it: MenuItem): boolean => (it.children?.length ? allowed(it) && it.children.some(visible) : allowed(it));
 

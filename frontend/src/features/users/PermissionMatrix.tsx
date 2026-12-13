@@ -2,12 +2,15 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/api/client";
 import { Spinner } from "@/components/ui/Bits";
+import { labelCase } from "@/lib/format";
 
 type Action = { action: string; label: string; codename: string };
 type Extra = { key: string; label: string; perm: string | string[] };
 type Legacy = { code: string; grants: string[] };
 type Page = { key: string; label: string; path: string; note: string; actions: Action[]; extras: Extra[]; legacy?: Legacy[] };
 type Group = { group: string; pages: Page[] };
+type ReportItem = { key: string; title: string; codename: string; financial: boolean };
+type ReportList = { only_chosen: string; areas: { area: string; label: string; reports: ReportItem[] }[] };
 
 const COLUMNS = ["view", "add", "edit", "delete"] as const;
 const COLUMN_LABELS: Record<string, string> = { view: "View", add: "Add", edit: "Edit", delete: "Delete" };
@@ -21,7 +24,9 @@ const allOf = (perm: string | string[]) => (Array.isArray(perm) ? perm : [perm])
  */
 export function PermissionMatrix({ value, onChange }: { value: string[]; onChange: (codenames: string[]) => void }) {
   const q = useQuery<Group[]>({ queryKey: ["permission-pages"], queryFn: () => api.get("/api/v1/permission-pages"), staleTime: 600_000 });
+  const rq = useQuery<ReportList>({ queryKey: ["permission-reports"], queryFn: () => api.get("/api/v1/permission-reports"), staleTime: 600_000 });
   const [filter, setFilter] = useState("");
+  const [reportFilter, setReportFilter] = useState("");
   const held = useMemo(() => new Set(value), [value]);
   // Old roles may still hold a coarse codename that grants several page switches. It is invisible in the matrix,
   // so turning every one of its switches off would leave it behind to re-grant the lot on the next save (the
@@ -34,6 +39,9 @@ export function PermissionMatrix({ value, onChange }: { value: string[]; onChang
   }, [q.data]);
   if (q.isLoading) return <Spinner />;
   const groups = q.data || [];
+  // the report choice shows once the role can open the Reports page at all
+  const reportsView = groups.flatMap((g) => g.pages).find((p) => p.key === "reports")?.actions.find((a) => a.action === "view")?.codename;
+  const reportsOn = Boolean(reportsView && held.has(reportsView));
 
   const commit = (next: Set<string>) => {
     legacyMap.forEach((grants, code) => { if (next.has(code) && !grants.some((g) => next.has(g))) next.delete(code); });
@@ -188,6 +196,65 @@ export function PermissionMatrix({ value, onChange }: { value: string[]; onChang
           </div>
         </div>
       ))}
+      {reportsOn && rq.data && (
+        <ReportPicker list={rq.data} held={held} filter={reportFilter} setFilter={setReportFilter} set={set} />
+      )}
     </>
+  );
+}
+
+/**
+ * Which reports the role opens (owner, 13 Dec 2026: "management role where i will select what report ... upper management
+ * should be able to see"). "All reports" is every role made before: the Reports switches decide. "Only the ticked
+ * reports" holds `only_chosen` and opens exactly the ticked ones — on the web and on the phone.
+ */
+function ReportPicker({ list, held, filter, setFilter, set }: { list: ReportList; held: Set<string>; filter: string; setFilter: (v: string) => void; set: (codes: string[], on: boolean) => void }) {
+  const chosen = held.has(list.only_chosen);
+  const every = list.areas.flatMap((a) => a.reports);
+  const ticked = every.filter((r) => held.has(r.codename)).length;
+  const f = filter.trim().toLowerCase();
+  return (
+    <div className="card mb-3">
+      <div className="card-header d-flex flex-wrap align-items-center gap-3">
+        <strong>{labelCase("reports this role can open")}</strong>
+        <div className="form-check form-check-inline mb-0">
+          <input className="form-check-input" type="radio" id="rep-all" checked={!chosen} onChange={() => set([list.only_chosen, ...every.map((r) => r.codename)], false)} />
+          <label className="form-check-label" htmlFor="rep-all">{labelCase("all reports")}</label>
+        </div>
+        <div className="form-check form-check-inline mb-0">
+          <input className="form-check-input" type="radio" id="rep-chosen" checked={chosen} onChange={() => set([list.only_chosen], true)} />
+          <label className="form-check-label" htmlFor="rep-chosen">{labelCase("only the ticked reports")}</label>
+        </div>
+        {chosen && <span className="badge bg-primary-light text-primary">{ticked} of {every.length}</span>}
+        {chosen && <input className="form-control form-control-sm ms-auto" style={{ width: 190 }} placeholder="Find a report…" value={filter} onChange={(e) => setFilter(e.target.value)} />}
+      </div>
+      {chosen && (
+        <div className="card-body">
+          <div className="row g-3">
+            {list.areas.map((a) => {
+              const rows = a.reports.filter((r) => !f || r.title.toLowerCase().includes(f));
+              if (!rows.length) return null;
+              const allOn = rows.every((r) => held.has(r.codename));
+              return (
+                <div className="col-md-6 col-xl-4" key={a.area}>
+                  <div className="border rounded p-2 h-100">
+                    <div className="d-flex align-items-center mb-1">
+                      <span className="fw-semibold">{a.label}</span>
+                      <button type="button" className="btn btn-sm btn-outline-secondary py-0 px-2 fs-11 ms-auto" onClick={() => set(rows.map((r) => r.codename), !allOn)}>{allOn ? "None" : "All"}</button>
+                    </div>
+                    {rows.map((r) => (
+                      <div className="form-check mb-1" key={r.key}>
+                        <input className="form-check-input" type="checkbox" id={`rep-${r.key}`} checked={held.has(r.codename)} onChange={(e) => set([r.codename], e.target.checked)} />
+                        <label className="form-check-label fs-13" htmlFor={`rep-${r.key}`}>{r.title}{r.financial && <span className="badge bg-secondary-light text-secondary ms-1 fs-10">Financial</span>}</label>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

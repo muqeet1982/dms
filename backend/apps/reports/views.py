@@ -47,7 +47,7 @@ class ReportCatalogView(APIView):
 
     def get(self, request):
         feats = effective_features(request.tenant)
-        return Response([r for r in catalog() if may_see(request, r["permission"]) and (not r.get("feature") or feats.get(r["feature"]))])
+        return Response([r for r in catalog() if may_see(request, r["permission"], r["key"]) and (not r.get("feature") or feats.get(r["feature"]))])
 
 
 class ReportRunView(APIView):
@@ -60,7 +60,7 @@ class ReportRunView(APIView):
         spec = REPORTS.get(key)
         if spec is None:
             raise DomainError(f"Unknown report {key}", status_code=404)
-        if not may_see(request, spec["perm"]):
+        if not may_see(request, spec["perm"], key):
             raise DomainError("You cannot view this report.", status_code=403)
         if spec.get("feature"):
             PlanLimitService.require_feature(request.tenant, spec["feature"])   # a plan without it does not run it
@@ -154,11 +154,23 @@ class ReportScheduleViewSet(TenantModelViewSet):
     def get_queryset(self):
         return ReportSchedule.objects.all()
 
+    def _may_send(self, serializer):
+        # a schedule e-mails the report: only one this login may open itself (13 Dec 2026)
+        key = serializer.validated_data.get("report_key", getattr(serializer.instance, "report_key", None))
+        spec = REPORTS.get(key)
+        if spec is None or not may_see(self.request, spec["perm"], key):
+            raise DomainError("You cannot schedule this report.", status_code=403)
+
     def perform_create(self, serializer):
         from apps.core.plan_limits import PlanLimitService
 
+        self._may_send(serializer)
         PlanLimitService.require_feature(self.request.tenant, "report_scheduling")
         super().perform_create(serializer)
+
+    def perform_update(self, serializer):
+        self._may_send(serializer)
+        super().perform_update(serializer)
 
 
 class TenantDashboardView(APIView):

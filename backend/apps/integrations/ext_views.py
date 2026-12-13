@@ -1110,7 +1110,17 @@ class ExtMeView(ExtBase):
         m = getattr(request, "membership", None)
         key = getattr(request, "api_key", None)
         perms = sorted(m.permission_codenames()) if m else sorted({p for s in key.scopes for p in __import__("apps.integrations.models", fromlist=["SCOPE_TO_PERMS"]).SCOPE_TO_PERMS.get(s, [])})
-        return Response({"tenant": {"id": str(request.tenant.id), "name": request.tenant.display_name, "currency": request.tenant.base_currency}, "supplier": {"id": str(supplier.id), "name": supplier.name} if supplier else None, "rep": {"id": str(rep.id), "code": rep.code, "name": rep.name, "target": str(rep.monthly_target)} if rep else None, "permissions": perms, "auth": "api_key" if key else "jwt"})
+        data = {"tenant": {"id": str(request.tenant.id), "name": request.tenant.display_name, "currency": request.tenant.base_currency}, "supplier": {"id": str(supplier.id), "name": supplier.name} if supplier else None, "rep": {"id": str(rep.id), "code": rep.code, "name": rep.name, "target": str(rep.monthly_target)} if rep else None, "permissions": perms, "auth": "api_key" if key else "jwt"}
+        if m is not None:
+            # what the login may open, as /api/v1/me says it (the management role on the phone, 13 Dec 2026): pages
+            # by switch, reports one by one, and whether it is an office login (company reports) or a field one
+            from apps.accounts.page_permissions import resolve_pages
+            from apps.reports.registry import open_reports
+
+            from .ext_reports import _office
+
+            data.update(pages=resolve_pages(perms, is_owner=m.has_full_access()), reports=open_reports(request), office=_office(request))
+        return Response(data)
 
 
 class _ServerPicksTheType(BaseContentNegotiation):

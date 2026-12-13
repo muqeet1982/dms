@@ -9,6 +9,8 @@ like sale report, overude report etc."). The web's own reports, run for one pers
 
 GET /ext/v1/reports           — the reports this login may open, with their filters
 GET /ext/v1/reports/<key>     — one report: columns (key, label, type), rows, totals, summary cards
+GET /ext/v1/company-reports/<key> — an office login (management, 13 Dec 2026): any web report its role may open, the
+                                    whole company's figures, in the same shape; listed under `company` above
 """
 import re
 from datetime import date
@@ -70,6 +72,9 @@ QTY_RE = re.compile(r"^-?\d+\.\d{3}$")   # quantities carry three decimals, mone
 # a column with no value in any row is still money by its name (Pending Payments' cash_due when nothing is due in cash)
 MONEY_NAME = re.compile(r"(^|_)(due|amount|balance|total|sales?|paid|received|pending|value|cash|credit|returns|limit|available|outstanding|current|"
                         r"discount|tax|net|collected)($|_)|^\d+-\d+$|^\d+\+$")
+# names and numbers of things: text even when they are all digits (Keune's batches) or a money word starts them (credit_note)
+TEXT_NAMES = {"batch", "invoice", "order", "credit_note", "delivery_note", "number", "phone", "code", "item_code", "upc", "sku", "trip",
+              "po", "grn", "bill", "reference", "supplier_invoice", "cheque_no", "ntn", "cnic"}
 NOT_FILTERS = {"sale_person", "rep", "rider"}   # who it is about is never the phone's to choose
 
 
@@ -90,7 +95,13 @@ def _people(request):
     return out
 
 
-def _allowed(request, view, who, perms, spec):
+def _office(request):
+    """An office login on the phone — no rep or driver behind it and no rep (external) rights."""
+    m = getattr(request, "membership", None)
+    return m is not None and not _people(request) and not any(p.startswith("external.") for p in m.permission_codenames())
+
+
+def _allowed(request, view, who, perms, spec, key=None):
     roles = dict(_people(request))
     if roles:
         if who not in roles:
@@ -107,10 +118,12 @@ def _allowed(request, view, who, perms, spec):
     m = getattr(request, "membership", None)
     if m is None or any(p.startswith("external.") for p in m.permission_codenames()):
         return False   # a field login with no rep or driver behind it has no figures of its own
-    return has_tenant_perm(request, "reports.view_report") and may_see(request, spec["perm"])
+    return has_tenant_perm(request, "reports.view_report") and may_see(request, spec["perm"], key)
 
 
 def _col_type(key, rows, month=False):
+    if key in TEXT_NAMES or key.endswith(("_number", "_no")):
+        return "text"
     if key.endswith("_pct") or key == "success_rate":
         return "pct"
     if key in COUNTS:
@@ -140,10 +153,11 @@ def _card_type(card, cols):
     return "money"
 
 
-def _filters(spec):
+def _filters(spec, office=False):
     from apps.reports.scope import SCOPE_PARAMS
 
-    params = [p for p in spec["params"] if p["name"] not in NOT_FILTERS]
+    # who a report is about is never a field login's to choose; an office login picks it like on the web
+    params = [p for p in spec["params"] if office or p["name"] not in NOT_FILTERS]
     if not any(p["name"] == "customer_type" for p in params):
         params += [p for p in SCOPE_PARAMS if p["name"] == "customer_type"]
     return [{k: v for k, v in p.items() if k in ("name", "type", "label", "options", "multi", "default")} for p in params]
@@ -156,24 +170,46 @@ class ExtReportsView(ExtBase):
         out = []
         for key, (title, group, base, who, perms, _hide, about) in MY_REPORTS.items():
             spec = REPORTS[base]
-            if _allowed(request, self, who, perms, spec):
+            if _allowed(request, self, who, perms, spec, base):
                 out.append({"key": key, "title": title, "group": group, "about": about, "filters": _filters(spec)})
-        return Response({"results": out, "as": [w for w, _ in _people(request)] or ["staff"]})
+        return Response({"results": out, "as": [w for w, _ in _people(request)] or ["staff"], "company": _company_list(request)})
+
+
+def _company_list(request):
+    """
+    Every web report an office login may open (owner, 13 Dec 2026: management sees on the phone what was chosen for it
+    on the web), by area, with all its filters. Run each with GET /ext/v1/company-reports/<key>. Field logins get none.
+    """
+    from apps.reports.registry import AREA_LABELS, REPORTS, open_reports
+
+    if not _office(request):
+        return []
+    return [{"key": k, "title": REPORTS[k]["title"], "group": AREA_LABELS.get(REPORTS[k]["area"], REPORTS[k]["area"].title()),
+             "filters": _filters(REPORTS[k], office=True)} for k in open_reports(request)]
 
 
 class ExtReportRunView(ExtBase):
-    def get(self, request, key):
-        from apps.reports.exporters import plain_figures
+    not_filters = NOT_FILTERS
+
+    def resolve(self, request, key):
+        """(title, web report key, its spec, columns left out) — or refused."""
         from apps.reports.registry import REPORTS
-        from apps.reports.views import DATE_PARAMS
-        from apps.reports.scope import scoped
 
         if key not in MY_REPORTS:
             raise DomainError(f"Unknown report {key}.", status_code=404)
         title, _group, base, who, perms, hide, _about = MY_REPORTS[key]
         spec = REPORTS[base]
-        if not _allowed(request, self, who, perms, spec):
+        if not _allowed(request, self, who, perms, spec, base):
             raise DomainError("You cannot open this report.", status_code=403)
+        return title, base, spec, hide, who
+
+    def get(self, request, key):
+        from apps.reports.exporters import plain_figures
+        from apps.reports.views import DATE_PARAMS
+        from apps.reports.scope import scoped
+
+        title, base, spec, hide, who = self.resolve(request, key)
+        NOT_FILTERS = self.not_filters  # noqa: N806 — a field login never picks who; an office login does
         roles = dict(_people(request))
         today = timezone.localdate()
         q, params = request.query_params, {}
@@ -209,6 +245,8 @@ class ExtReportRunView(ExtBase):
                     params["rep"] = str(rep.pk)
             else:
                 params["rider"] = str(roles["rider"].pk)
+        if not roles and who == "office":
+            reps = q.get("sale_person") or None   # an office login filters by sale person as on the web
         with scoped(q.get("customer_type"), reps):
             result = plain_figures(spec["query"](**params))
         leave_out = set(hide) | (set(INSIDE) if roles else set())
@@ -245,3 +283,25 @@ def _with_order_ids(rows):
     for r in rows:
         if orders.get(str(r.get("invoice_id"))):
             r["order_id"] = orders[str(r["invoice_id"])]
+
+
+class ExtCompanyReportView(ExtReportRunView):
+    """
+    GET /ext/v1/company-reports/<key> — a web report for an office login on the phone (the management role, owner
+    13 Dec 2026): the whole company's figures, exactly as far as its role's report choice goes, in the phone's shape.
+    """
+
+    not_filters = set()
+
+    def resolve(self, request, key):
+        from apps.core.plan_limits import effective_features
+        from apps.reports.registry import REPORTS, may_see
+
+        spec = REPORTS.get(key)
+        if spec is None:
+            raise DomainError(f"Unknown report {key}.", status_code=404)
+        if not _office(request) or not has_tenant_perm(request, "reports.view_report") or not may_see(request, spec["perm"], key):
+            raise DomainError("You cannot open this report.", status_code=403)
+        if spec.get("feature") and not effective_features(request.tenant).get(spec["feature"]):
+            raise DomainError("You cannot open this report.", status_code=403)
+        return spec["title"], key, spec, [], "office"

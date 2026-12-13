@@ -24,4 +24,5 @@ urlpatterns = [
     path("me/permissions", views.MePermissionsView.as_view(), name="me-permissions"),
     path("permissions-catalog", views.PermissionsCatalogView.as_view(), name="permissions-catalog"),
     path("permission-pages", views.PermissionPagesView.as_view(), name="permission-pages"),
+    path("permission-reports", views.PermissionReportsView.as_view(), name="permission-reports"),
 ] + router.urls

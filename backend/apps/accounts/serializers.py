@@ -204,7 +204,9 @@ class RoleSerializer(serializers.ModelSerializer):
     def validate_permissions(self, perms):
         from .page_permissions import all_page_codenames
 
-        valid = set(all_codenames(include_external=True)) | set(all_page_codenames())
+        from .page_permissions import report_codenames
+
+        valid = set(all_codenames(include_external=True)) | set(all_page_codenames()) | set(report_codenames())
         bad = [p for p in perms if p not in valid]
         if bad:
             raise serializers.ValidationError(f"Unknown permissions: {', '.join(bad)}")

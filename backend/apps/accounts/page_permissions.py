@@ -362,6 +362,66 @@ def page_codenames(key):
     return out
 
 
+# ── reports, one by one ──────────────────────────────────────────────────────────────────────────────────────────
+# Owner, 13 Dec 2026: "i also need management role where i will select what report and feature upper management
+# should be able to see. and also in mobile app." A role either opens every report its Reports switches allow (View,
+# and Financial for the financial ones) — every role made before this — or holds ONLY_CHOSEN_REPORTS and then opens
+# exactly the reports it was given one by one (reports.open_<key>), financial or not, on the web and on the phone.
+ONLY_CHOSEN_REPORTS = "reports.only_chosen_reports"
+REPORT_PREFIX = "reports.open_"
+
+
+def report_codename(key):
+    return REPORT_PREFIX + key
+
+
+def report_codenames():
+    from apps.reports.registry import REPORTS
+
+    return [ONLY_CHOSEN_REPORTS] + [report_codename(k) for k in REPORTS]
+
+
+def chosen_reports(codenames):
+    """None when the role opens every report its Reports switches allow; else the set of report keys it was given."""
+    if ONLY_CHOSEN_REPORTS not in codenames:
+        return None
+    return {c[len(REPORT_PREFIX):] for c in codenames if c.startswith(REPORT_PREFIX)}
+
+
+def reports_for_roles():
+    """The role editor's report list: area → reports, each with its own switch, financial ones marked."""
+    from apps.reports.registry import AREA_LABELS, FIN, REPORTS
+
+    areas = OrderedDict()
+    for key, spec in REPORTS.items():
+        areas.setdefault(spec["area"], []).append({"key": key, "title": spec["title"], "codename": report_codename(key), "financial": spec["perm"] == FIN})
+    return {"only_chosen": ONLY_CHOSEN_REPORTS,
+            "areas": [{"area": a, "label": AREA_LABELS.get(a, a.replace("_", " ").title()), "reports": rs} for a, rs in areas.items()]}
+
+
+# The Management role's starting point (13 Dec 2026): every business page to look at, nothing to add, change or delete,
+# no users, roles or settings; the reports by choice — all of them ticked to begin with, for the owner to untick.
+MANAGEMENT_PAGES = (
+    "sales_orders", "sales_inbox", "company_claims", "invoices", "credit_notes", "rep_collections", "rep_settlements",
+    "customers", "store_locations", "territories", "visits", "tracking", "timesheets", "geofences", "suppliers", "supplier_reps",
+    "products", "categories", "brands", "price_lists", "schemes", "stock", "movements", "batches", "stock_alerts", "valuation",
+    "transfers", "adjustments", "counts", "purchase_orders", "grns", "bills", "purchase_returns", "load_forms", "trips",
+    "delivery_notes", "vehicles", "drivers", "accounts", "journals", "payments", "cheques", "expenses", "bank_cash", "reports",
+)
+
+
+# the looking-only extras: ledgers, everyone's visits, trips and the live map. cash.view_cash is Bank & cash's old view
+# switch: the dashboard's cash, receivables and payables cards still read it (it goes when Bank & cash's View is unticked)
+MANAGEMENT_LOOKS = (("customers", "ledger"), ("suppliers", "ledger"), ("visits", "team"), ("tracking", "live"), ("trips", "view_all"))
+
+
+def management_role_perms():
+    out = [BY_KEY[k]["actions"]["view"] for k in MANAGEMENT_PAGES]
+    out += [extra_perm(k, e) for k, e in MANAGEMENT_LOOKS] + ["cash.view_cash"]
+    out += [extra_perm("reports", "financial")[0], extra_perm("reports", "export")]
+    return out + report_codenames()
+
+
 def all_page_codenames():
     out = []
     for p in PAGES:

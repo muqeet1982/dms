@@ -15,11 +15,39 @@ OPS = "reports.view_report"
 ALTERNATIVES = {FIN: (FIN, "reports.view_financial_reports")}
 
 
-def may_see(request, perm):
-    """Whether this caller may open a report needing `perm` (its alternatives count)."""
+def chosen_for(request):
+    """The report keys this caller was given one by one, or None when its Reports switches decide (cached per request)."""
+    if not hasattr(request, "_chosen_reports"):
+        from apps.accounts.page_permissions import chosen_reports
+
+        m = getattr(request, "membership", None)
+        request._chosen_reports = None if (m is None or m.has_full_access()) else chosen_reports(m.permission_codenames())
+    return request._chosen_reports
+
+
+def may_see(request, perm, key=None):
+    """
+    Whether this caller may open a report needing `perm` (its alternatives count). A role limited to chosen reports
+    (owner, 13 Dec 2026: the management role) opens exactly those — `key` names the report — whatever `perm` says.
+    """
     from apps.core.permissions import has_tenant_perm
 
+    if key is not None:
+        chosen = chosen_for(request)
+        if chosen is not None:
+            return key in chosen
     return any(has_tenant_perm(request, p) for p in ALTERNATIVES.get(perm, (perm,)))
+
+
+def open_reports(request):
+    """Every report key this login may open — for /me, so the web menu and the phone show only those."""
+    from apps.core.permissions import has_tenant_perm
+    from apps.core.plan_limits import effective_features
+
+    if not has_tenant_perm(request, "reports.view_report"):
+        return []
+    feats = effective_features(request.tenant)
+    return [k for k, s in REPORTS.items() if may_see(request, s["perm"], k) and (not s.get("feature") or feats.get(s["feature"]))]
 
 DATE_RANGE = [{"name": "date_from", "type": "date"}, {"name": "date_to", "type": "date"}]
 AS_OF = [{"name": "as_of", "type": "date"}]
@@ -156,6 +184,10 @@ OPENS_ON_MONTH = {"profit_and_loss", "trial_balance", "cash_flow", "tax_summary"
 assert OPENS_ON_MONTH <= set(REPORTS), OPENS_ON_MONTH - set(REPORTS)
 # Every report has the Columns switch: a column left out is off the table and every file (owner, 25 Nov 2026 for Sales by
 # Sale Person; 27 Nov for all reports). `pick_columns` stays in the catalog for older clients.
+
+
+AREA_LABELS = {"sales": "Sales", "purchasing": "Purchasing", "inventory": "Inventory", "delivery": "Delivery", "receivables": "Receivables",
+               "payables": "Payables", "financial": "Financial"}
 
 
 def catalog():

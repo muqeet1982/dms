@@ -130,7 +130,7 @@ export function ReportViewPage() {
   const form = draft || params;
   const q = useQuery({ queryKey: ["report", key, params], queryFn: () => api.get(`/api/v1/reports/${key}`, params), enabled: Boolean(spec) });
   if (catalog.isLoading) return <Spinner />;
-  if (!spec) return <Alert kind="danger">Unknown report.</Alert>;
+  if (!spec) return <Alert kind="danger">You can't open this report.</Alert>;
   const run = (values: Record<string, string> = form) => { setPage(1); setSp(new URLSearchParams(Object.fromEntries(Object.entries(values).filter(([, v]) => v !== ""))), { replace: true }); setDraft(null); };
   const hasRange = spec.params.some((p: any) => p.name === "date_from") && spec.params.some((p: any) => p.name === "date_to");
   const fits = (name: string) => { const [from, to] = presetRange(name); return form.date_from === from && form.date_to === to; };

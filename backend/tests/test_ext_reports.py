@@ -188,3 +188,18 @@ def test_what_the_mobile_ai_found_in_the_data(world):
 
     month = world["talha"].get("/ext/v1/reports/sales_by_day", {"date_from": on, "date_to": on, "granularity": "month"}).data
     assert {c["key"]: c["type"] for c in month["columns"]}.get("period") == "month"
+
+
+def test_numbers_of_things_are_text_and_order_lists_carry_their_amount(tenant):
+    """Mobile AI, 13 Dec 2026: Keune's all-digit batches and an empty credit_note column came typed money; Orders Not
+    Delivered Yet and Cancelled / Rejected Orders sent only a count as their total."""
+    from apps.integrations.ext_reports import _col_type
+    from apps.reports.operational import pending_orders, rejected_orders
+
+    assert _col_type("batch", [{"batch": "208795"}]) == "text"
+    assert _col_type("credit_note", [{"credit_note": None}]) == "text"
+    assert _col_type("total", [{"total": "12.50"}]) == "money"
+    with tenant_context(tenant, tenant.owner):
+        for out in (pending_orders(), rejected_orders()):
+            assert set(out["totals"]) == {"count", "total"}
+            assert D(out["totals"]["total"]) == sum((D(r["total"]) for r in out["rows"]), D(0))
