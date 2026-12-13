@@ -36,9 +36,7 @@ export const TENANT_MENU: MenuSection[] = [
         { label: "Price lists", to: "/app/catalog/price-lists", page: "price_lists" }, { label: "Barcode labels", to: "/app/catalog/labels", page: "labels", feature: "barcode" },
       ] },
       { label: "Stock", icon: "ti-chart-arrows", children: [
-        { label: "Stock levels", to: "/app/inventory/stock", page: "stock" }, { label: "Scan lookup", to: "/app/inventory/lookup", page: "stock" },
-        // back in its old place (owner, 13 Dec 2026: "was to hide … now show again" — Stock ledger); the report itself
-        { label: "Stock ledger", to: "/app/reports/stock_ledger", page: "reports" }, { label: "Batches & expiry", to: "/app/inventory/batches", page: "batches" },
+        { label: "Stock levels", to: "/app/inventory/stock", page: "stock" }, { label: "Scan lookup", to: "/app/inventory/lookup", page: "stock" }, { label: "Batches & expiry", to: "/app/inventory/batches", page: "batches" },
         { label: "Transfers", to: "/app/inventory/transfers", page: "transfers" }, { label: "Adjustments & wastage", to: "/app/inventory/adjustments", page: "adjustments" }, { label: "Stock counts", to: "/app/inventory/counts", page: "counts" },
         { label: "Alerts & reorder", to: "/app/inventory/alerts", page: "stock_alerts" }
       ] },
@@ -63,8 +61,8 @@ export const TENANT_MENU: MenuSection[] = [
         { label: "Cash & bank", to: "/app/accounting/bank", page: "bank_cash" }, { label: "Bank reconciliation", to: "/app/accounting/reconciliation", page: "reconciliation" },
       ] },
       { label: "Reports", icon: "ti-chart-bar", children: [
+        // Stock ledger opens from All reports only, in no side menu (owner, 7 Dec 2026 "hid … move to all reports", 13 Dec "hide it back")
         { label: "All reports", to: "/app/reports", page: "reports" },
-        { label: "Stock ledger", to: "/app/reports/stock_ledger", page: "reports" },   // owner, 7 Dec 2026: "Stock Ledger report hid. show that and move to all reports"
         { label: "Company claims", to: "/app/sales/company-claims", page: "company_claims" },
       ] },
     ],

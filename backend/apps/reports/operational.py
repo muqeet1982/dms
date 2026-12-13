@@ -949,17 +949,20 @@ def stock_ledger(variant=None, warehouse=None, date_from=None, date_to=None, typ
             continue
         if len(rows) >= 5000:
             continue
-        p = m.variant.product
         worth = (abs(m.qty) * m.unit_cost).quantize(Decimal("0.01"))
         qty_in += m.qty if m.qty > 0 else Z
         qty_out += -m.qty if m.qty < 0 else Z
         value += worth
-        rows.append({"date": m.occurred_at, "warehouse": m.warehouse.name, "sku": m.variant.sku, "item_code": p.item_code, "name": m.variant.name,
+        code = _product_cell(m.variant)
+        rows.append({"date": m.occurred_at, "warehouse": m.warehouse.name, "name": code["product"], "item_code": code["item_code"], "upc": code["upc"], "codes": code["codes"],
                      "batch": m.batch.batch_no if m.batch else "", "type": names.get(m.movement_type, m.movement_type), "reference": m.reference_number,
                      "qty_in": str(m.qty if m.qty > 0 else Z), "qty_out": str(-m.qty if m.qty < 0 else Z), "unit_cost": str(m.unit_cost), "value": str(worth),
                      "balance": str(bal[m.variant_id]), "by": m.performed_by.full_name if m.performed_by else ""})
-    return {"columns": ["date", "warehouse", "sku", "item_code", "name", "batch", "type", "reference", "qty_in", "qty_out", "unit_cost", "value", "balance", "by"],
-            "column_labels": {"sku": "SKU", "name": "Product Name"}, "text_columns": ["sku", "item_code"], "rows": rows,
+    # no SKU (the item code is the same), and the Item Code and UPC under the product's name (owner, 13 Dec 2026); a file
+    # keeps them as columns of their own, as Stock ageing does
+    cols = ["date", "warehouse", "name", "batch", "type", "reference", "qty_in", "qty_out", "unit_cost", "value", "balance", "by"]
+    return {"columns": cols, "export_columns": [*cols[:3], "item_code", "upc", *cols[3:]], "notes": {"name": "codes"}, "column_styles": {"name": "bold"},
+            "column_labels": {"name": "Product Name", "item_code": "Item Code", "upc": "UPC"}, "text_columns": ["item_code", "upc", "batch"], "rows": rows,
             "totals": {"opening": str(opening), "qty_in": str(qty_in), "qty_out": str(qty_out), "value": str(value), "closing": str(sum(bal.values(), Z))}}
 
 

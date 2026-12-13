@@ -67,7 +67,9 @@ def test_the_stock_ledger_is_first_in_inventory(api, two):
 def test_every_item_with_its_own_balance_and_type_narrows_the_rows(api, two):
     v, w = two["v"], two["w"]
     data = api.get("/api/v1/reports/stock_ledger").data
-    assert {"item_code", "value", "balance"} <= set(data["columns"])
+    # owner, 13 Dec 2026: no SKU column; the Item Code and UPC under the product's name (their own columns in a file)
+    assert "sku" not in data["columns"] and "item_code" not in data["columns"] and {"name", "value", "balance"} <= set(data["columns"])
+    assert data["notes"] == {"name": "codes"} and data["export_columns"][2:5] == ["name", "item_code", "upc"]
     last = {}
     for r in data["rows"]:
         last[r["name"]] = D(r["balance"])
@@ -80,3 +82,18 @@ def test_every_item_with_its_own_balance_and_type_narrows_the_rows(api, two):
 
     shampoo = api.get("/api/v1/reports/stock_ledger", {"variant": str(w.id)}).data
     assert {r["name"] for r in shampoo["rows"]} == {w.name} and D(shampoo["totals"]["closing"]) == 47
+
+
+def test_the_stock_ledger_files_carry_the_codes_but_no_sku(api, two):
+    from apps.catalog.models import Product
+
+    w = two["w"]
+    Product.all_objects.filter(pk=w.product_id).update(item_code="21803", upc="8710447000001")
+    row = next(r for r in api.get("/api/v1/reports/stock_ledger", {"variant": str(w.id)}).data["rows"])
+    assert row["codes"] == "Item Code: 21803 · UPC: 8710447000001" and "sku" not in row
+    csv = api.get("/api/v1/reports/stock_ledger", {"format": "csv", "variant": str(w.id)}).content.decode("utf-8-sig").splitlines()
+    assert csv[0].startswith("Date,Warehouse,Product Name,Item Code,UPC,Batch,Type") and "SKU" not in csv[0]
+    assert ",21803,8710447000001," in csv[1]
+    day = csv[1].split(",")[0]
+    assert len(day) == 16 and day[2] == "/" and day[5] == "/" and day[10] == " ", f"a date a person reads, not {day!r}"
+    assert api.get("/api/v1/reports/stock_ledger", {"format": "pdf"}).status_code == 200
