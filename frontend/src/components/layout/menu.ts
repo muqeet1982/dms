@@ -36,7 +36,9 @@ export const TENANT_MENU: MenuSection[] = [
         { label: "Price lists", to: "/app/catalog/price-lists", page: "price_lists" }, { label: "Barcode labels", to: "/app/catalog/labels", page: "labels", feature: "barcode" },
       ] },
       { label: "Stock", icon: "ti-chart-arrows", children: [
-        { label: "Stock levels", to: "/app/inventory/stock", page: "stock" }, { label: "Scan lookup", to: "/app/inventory/lookup", page: "stock" }, { label: "Batches & expiry", to: "/app/inventory/batches", page: "batches" },
+        { label: "Stock levels", to: "/app/inventory/stock", page: "stock" }, { label: "Scan lookup", to: "/app/inventory/lookup", page: "stock" },
+        // back in its old place (owner, 13 Dec 2026: "was to hide … now show again" — Stock ledger); the report itself
+        { label: "Stock ledger", to: "/app/reports/stock_ledger", page: "reports" }, { label: "Batches & expiry", to: "/app/inventory/batches", page: "batches" },
         { label: "Transfers", to: "/app/inventory/transfers", page: "transfers" }, { label: "Adjustments & wastage", to: "/app/inventory/adjustments", page: "adjustments" }, { label: "Stock counts", to: "/app/inventory/counts", page: "counts" },
         { label: "Alerts & reorder", to: "/app/inventory/alerts", page: "stock_alerts" }
       ] },
