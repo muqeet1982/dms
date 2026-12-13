@@ -170,12 +170,34 @@ def without_columns(result, hide):
     return out
 
 
+def _tags_as_text(result, cols):
+    """
+    A cell's tag on the page ("Inactive" beside a product's name) written after the cell in a file, where no badge can
+    show: "Old Shampoo (Inactive)". A report that gives the tag a column of its own in the file (Stock valuation's
+    Status) keeps it there instead.
+    """
+    tags = {c: t for c, t in (result.get("tags") or {}).items() if c in cols and t not in cols}
+    if not tags:
+        return result["rows"]
+    return [{**r, **{c: f"{r.get(c, '')} ({r[t]})" for c, t in tags.items() if r.get(t)}} for r in result["rows"]]
+
+
+def _merge_runs(rows, col):
+    """The runs of one value down a column (a category over its products), as (first index, length)."""
+    runs, start = [], 0
+    for i in range(1, len(rows) + 1):
+        if i == len(rows) or rows[i].get(col) != rows[start].get(col) or rows[i].get("kind"):
+            runs.append((start, i - start))
+            start = i
+    return runs
+
+
 def to_csv(result, title=""):
     buf = io.StringIO()
     w = csv.writer(buf)
     cols = result.get("export_columns") or result.get("columns") or (list(result["rows"][0].keys()) if result["rows"] else [])
     w.writerow(_flat_headers(result, cols))
-    for r in result["rows"]:
+    for r in _tags_as_text(result, cols):
         w.writerow([cell(r.get(c, "")) for c in cols])
     if _footer_totals(result):
         w.writerow([])
@@ -219,7 +241,8 @@ def to_xlsx(result, title=""):
             head.font = Font(bold=True, color="FFFFFF")
             head.fill = PatternFill("solid", fgColor="F26522")
             head.alignment = Alignment(wrap_text=True, vertical="center")   # a long column name wraps, it is not cut off
-    for r in result["rows"]:
+    first_data_row = ws.max_row + 1
+    for r in _tags_as_text(result, cols):
         row = []
         for c in cols:
             v = cell(r.get(c, ""))
@@ -238,11 +261,22 @@ def to_xlsx(result, title=""):
         if r.get("kind") in ("heading", "subtotal", "profit", "net"):   # a statement's headings and totals stand out, as they do on the page
             for written in ws[ws.max_row]:
                 written.font = Font(bold=True)
+    # a category written once over its products, as the owner's own sheets merge it (Stock Inventory, 13 Dec 2026)
+    from openpyxl.utils import get_column_letter as _gcl
+
+    for col in result.get("merge_down") or ():
+        if col not in cols:
+            continue
+        letter = _gcl(cols.index(col) + 1)
+        for start, n in _merge_runs(result["rows"], col):
+            top = first_data_row + start
+            ws[f"{letter}{top}"].alignment = Alignment(vertical="center", wrap_text=True)
+            if n > 1:
+                ws.merge_cells(f"{letter}{top}:{letter}{top + n - 1}")
     if _footer_totals(result):
         ws.append([])
         for k, v in _footer_totals(result).items():
             ws.append([k, float(v) if isinstance(v, str) and v.replace(".", "", 1).replace("-", "", 1).isdigit() else v])
-    from openpyxl.utils import get_column_letter as _gcl
 
     for i in range(1, ws.max_column + 1):   # merged group cells have no column_letter of their own
         ws.column_dimensions[_gcl(i)].width = 18
@@ -259,7 +293,17 @@ def to_pdf(result, title="", tenant=None, params=None, param_labels=None):
     if "view" in (result.get("links") or {}):
         cols = [c for c in cols if c != "view"]   # a link to click: nothing to print
     cols = [c for c in cols if c not in (result.get("downloads") or {})]   # a button that downloads a file: nothing to print either
-    rows = [{"cells": [_qty_shape(c, cell(r.get(c, ""))) for c in cols], "kind": r.get("kind", "")} for r in result["rows"]]
+    rows = [{"cells": [_qty_shape(c, cell(r.get(c, ""))) for c in cols], "kind": r.get("kind", ""), "open": []} for r in _tags_as_text(result, cols)]
+    # a value running down a column (a category over its products) is written on its first row only, the rows under it
+    # left open as one merged cell; not a rowspan, which a page break would tear
+    for col in result.get("merge_down") or ():
+        if col in cols:
+            i = cols.index(col)
+            for start, n in _merge_runs(result["rows"], col):
+                for k in range(start + 1, start + n):
+                    rows[k]["cells"][i] = ""
+                for k in range(start, start + n - 1):
+                    rows[k]["open"].append(i)   # no line under it: the run reads as one cell
     from apps.core.documents import logo_url
 
     # Fit by MEASURING, not by counting columns: a few wide columns (dates, long names) overflow a portrait

@@ -1032,6 +1032,44 @@ def _active_tag(v):
     return "" if v.is_active and v.product.status == "active" else "Inactive"
 
 
+def stock_inventory(warehouse=None, category=None, **_):
+    """
+    Stock Inventory (owner, 13 Dec 2026, his "Inventory Required" sheet): Category, Item Code, Product Name, Unit, Qty — every
+    product, even at 0, in the order the price list put them in (the categories as they first came, each one's products as
+    they were added), the category written once over its products as the sheet merges it. An inactive product is tagged,
+    as on Stock valuation.
+    """
+    from django.db.models import Min, Q, Sum
+
+    from apps.catalog.models import ProductVariant
+    from apps.inventory.models import StockLevel
+
+    levels = StockLevel.objects.all()
+    if warehouse:
+        levels = levels.filter(warehouse_id=warehouse)
+    held = {r["variant_id"]: r["q"] or Z for r in levels.values("variant_id").annotate(q=Sum("qty_on_hand"))}
+    qs = ProductVariant.objects.select_related("product__category")
+    if category:
+        qs = qs.filter(Q(product__category_id=category) | Q(product__category__parent_id=category))
+    # a category takes its place from its first product: the price list's order, not the alphabet
+    first = {r["product__category_id"]: r["at"] for r in qs.values("product__category_id").annotate(at=Min("product__created_at"))}
+    far = max(first.values()) if first else None
+
+    def place(v):
+        p = v.product
+        return (p.category_id is None, first.get(p.category_id) or far, p.category.name.lower() if p.category_id else "", _active_tag(v) != "", p.created_at, v.name.lower())
+
+    rows, total = [], Z
+    for v in sorted(qs, key=place):
+        p, q = v.product, held.get(v.pk, Z)
+        total += q
+        rows.append({"category": p.category.name if p.category_id else "No category", "item_code": p.item_code or v.sku, "product": v.name,
+                     "unit": p.unit_size or "", "qty": str(q), "status": _active_tag(v), "variant_id": str(v.pk)})
+    return {"columns": ["category", "item_code", "product", "unit", "qty"], "rows": rows, "totals": {"qty": str(total)},
+            "column_labels": {"category": "Category", "item_code": "Item Code", "product": "Product Name", "unit": "Unit", "qty": "Qty"},
+            "column_styles": {"category": "bold"}, "tags": {"product": "status"}, "merge_down": ["category"], "text_columns": ["item_code", "unit"]}
+
+
 def _product_cell(v):
     """The product as the owner reads it (2 Dec 2026): the name, and the Item Code and UPC under it."""
     p = v.product

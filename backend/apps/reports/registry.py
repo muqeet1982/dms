@@ -82,6 +82,7 @@ REPORTS = {
     # first in Inventory, every item or one, with the movement type to narrow it
     "stock_ledger": {"title": "Stock ledger", "area": "inventory", "params": DATE_RANGE + WAREHOUSE + [{"name": "variant", "type": "variant", "label": "Product"},
                      {"name": "type", "type": "select", "label": "Type", "options": ["", *MOVEMENT_TYPES]}], "query": ops.stock_ledger, "perm": OPS},
+    "stock_inventory": {"title": "Stock Inventory", "area": "inventory", "params": WAREHOUSE + [{"name": "category", "type": "category"}], "query": ops.stock_inventory, "perm": OPS},
     "stock_summary": {"title": "Stock summary (in stock / dispatched / delivered)", "area": "inventory", "params": WAREHOUSE, "query": ops.stock_summary, "perm": OPS},
     "stock_report": {"title": "Stock report — opening, purchase, issuance, wastage, return, closing", "area": "inventory", "params": DATE_RANGE + [{"name": "category", "type": "category"}, {"name": "search", "type": "text"}, {"name": "show_zero", "type": "checkbox"}], "query": ops.stock_report, "perm": OPS},
     "movement_summary": {"title": "Movement summary by type", "area": "inventory", "params": DATE_RANGE + WAREHOUSE, "query": ops.movement_summary, "perm": OPS},
