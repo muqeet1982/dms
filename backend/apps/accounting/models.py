@@ -151,7 +151,10 @@ class BankAccount(TenantModel):
     account_no = models.CharField(max_length=40, blank=True)
     iban = models.CharField(max_length=40, blank=True)
     account = models.OneToOneField(Account, on_delete=models.PROTECT, related_name="bank_account")
+    # posted, never only shown: BankOpeningBalance writes Dr bank / Cr Opening Balance Equity on this day
     opening_balance = models.DecimalField(**MONEY)
+    opening_balance_date = models.DateField(null=True, blank=True)
+    opening_journal = models.ForeignKey("accounting.JournalEntry", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     is_active = models.BooleanField(default=True)
 
     class Meta:

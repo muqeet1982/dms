@@ -221,7 +221,11 @@ PAGES = [
 
     # ── Accounting ─────────────────────────────────────────────────────────────────────────────────────────
     page("accounts", "Chart of accounts", "Accounting", "/app/accounting/accounts", "accounting", "account",
-         endpoint="/api/v1/accounting/accounts", legacy=("accounting.manage_coa", "accounting.view_coa"), enforced=True),
+         endpoint="/api/v1/accounting/accounts", enforced=True,
+         # "view" stays view: a list here grants every switch, so view_coa used to add, edit and delete accounts
+         # (an Auditor holds every view_* code) — owner's yes to the accounting fixes, 13 Dec 2026
+         legacy={"view": ["accounting.manage_coa", "accounting.view_coa"], "add": ["accounting.manage_coa"],
+                 "edit": ["accounting.manage_coa"], "delete": ["accounting.manage_coa"]}),
     page("journals", "Journals", "Accounting", "/app/accounting/journals", "accounting", "journal",
          endpoint="/api/v1/accounting/journals", enforced=True,
          extras=(("post", "Post journals", "accounting.post_journal"),
@@ -243,7 +247,9 @@ PAGES = [
          endpoint="/api/v1/accounting/expenses", enforced=True,
          extras=(("approve", "Approve expenses", "cash.approve_expense"),)),
     page("bank_cash", "Bank & cash", "Accounting", "/app/accounting/bank", "accounting", "bank_account",
-         endpoint="/api/v1/accounting/bank-accounts", legacy=("cash.view_cash",), enforced=True,
+         endpoint="/api/v1/accounting/bank-accounts", enforced=True,
+         # view_cash (Cashier, Auditor) sees the bank and cash accounts; it no longer adds, edits or deletes them
+         legacy={"view": ["cash.view_cash"]},
          extras=(("petty_cash", "Manage petty cash", "cash.manage_petty_cash"),)),
     page("reconciliation", "Bank reconciliation", "Accounting", "/app/accounting/reconciliation", "accounting", "reconciliation",
          endpoint="/api/v1/accounting/bank-accounts", actions=("view", "add"), legacy=("accounting.reconcile_bank",), enforced=True, skip_probe=("view", "add"),

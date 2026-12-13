@@ -237,7 +237,15 @@ class Tenant(models.Model):
         "credit_days_default": 30,
     }
 
+    # Two-step dispatch (stock to the van at trip start, Stock in Transit until close) is retired: it was off for every
+    # company and could not balance — the van is never loaded since issuing moved to the load form (5 Nov), and the
+    # owner's process posts the invoice before the trip (trip_needs_posted_invoice), so its journals only credited
+    # Stock in Transit and never debited it. It reads as off whatever was saved (accounting fixes, 13 Dec 2026).
+    RETIRED_SETTINGS = ("two_step_dispatch",)
+
     def setting(self, key):
+        if key in self.RETIRED_SETTINGS:
+            return self.DEFAULT_SETTINGS.get(key)
         return {**self.DEFAULT_SETTINGS, **(self.settings or {})}.get(key)
 
 

@@ -158,7 +158,7 @@ class PartnerOpeningBalance:
         if old_entry is not None and old_entry.status == "posted":  # replace: reverse the previous opening entry
             from apps.accounting.services import PostingService as _PS
 
-            _PS.reverse(old_entry, memo=f"Opening balance corrected — {partner.name}")
+            _PS.reverse_for_repost(old_entry, memo=f"Opening balance corrected — {partner.name}")
             partner.opening_journal = None
         entry = None
         if amount:

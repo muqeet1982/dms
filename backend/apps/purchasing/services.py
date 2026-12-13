@@ -532,11 +532,15 @@ class GoodsReceiptService:
         if grn.status == "posted":
             if grn.billed or grn.bills.exists():
                 raise DomainError("GRN is billed; use a purchase return instead.")
+            back = grn.returns.filter(status="posted").first()
+            if back is not None:
+                raise DomainError(f"{back.number} already sent goods from {grn.number} back to the supplier, so cancelling it would take them out twice. Return the rest instead.", code="grn_has_returns", status_code=400)
             from apps.accounting.services import PostingService
 
             for line in grn.lines.select_related("variant", "variant__product", "batch"):
                 if line.qty_accepted > 0:
-                    StockService.move(warehouse=grn.warehouse, variant=line.variant, qty=-line.qty_accepted, movement_type="grn_cancelled", batch=line.batch, bin=line.bin, unit_cost=line.unit_cost, reference=grn, note=f"GRN cancelled: {reason}")
+                    landed = (line.landed_cost_share or 0) / line.qty_accepted
+                    StockService.move(warehouse=grn.warehouse, variant=line.variant, qty=-line.qty_accepted, movement_type="grn_cancelled", batch=line.batch, bin=line.bin, unit_cost=line.unit_cost + landed, reference=grn, note=f"GRN cancelled: {reason}")
                 if line.po_line_id:
                     line.po_line.qty_received -= line.qty_accepted
                     line.po_line.save(update_fields=["qty_received"])
@@ -582,6 +586,11 @@ class PurchaseBillService:
                         tax2_type = t["tax2_type"]
                 g.billed = True
                 g.save(update_fields=["billed"])
+        elif any(Decimal(str(l.get("qty") or 0)) and Decimal(str(l.get("unit_price") or 0)) for l in lines or []):
+            # goods billed with no receipt behind them: the bill cleared a GRNI balance nobody had put there, and the
+            # receipt that came later stayed unbilled, ready to be billed a second time (13 Dec 2026). The screen never
+            # allowed it; the API now agrees. A freight-only bill still goes through.
+            raise DomainError("Bill goods from their goods receipt: receive them first, then bill the receipt.", code="bill_needs_grn", status_code=400)
         else:
             for l in lines or []:
                 taxable = q4(Decimal(l["qty"]) * Decimal(l["unit_price"]))
@@ -641,7 +650,10 @@ class PurchaseReturnService:
         ret = PurchaseReturn.objects.create(number=derived_number(grn.po.number if grn and grn.po_id else None, "purchase_return", PurchaseReturn), supplier=supplier, warehouse=warehouse, grn=grn, date=date or timezone.localdate(), reason=reason, reason_code=reason_code, notes=notes, is_debit_note_only=is_debit_note_only)
         total = Decimal("0")
         for l in lines:
-            unit_cost = Decimal(l.get("unit_cost") or l["variant"].avg_cost or l["variant"].cost_price)
+            # goods going back from a receipt go back at that receipt's cost (landed share included), not the day's average
+            got = grn.lines.filter(variant=l["variant"], qty_accepted__gt=0).first() if grn is not None and not l.get("unit_cost") else None
+            bought = (got.unit_cost + (got.landed_cost_share or 0) / got.qty_accepted) if got is not None else None
+            unit_cost = Decimal(l.get("unit_cost") or bought or l["variant"].avg_cost or l["variant"].cost_price)
             PurchaseReturnLine.objects.create(ret=ret, variant=l["variant"], batch=l.get("batch"), qty=l["qty"], unit_cost=q4(unit_cost), reason_code=l.get("reason_code") or reason_code, reason=l.get("reason", ""))
             total += q4(Decimal(l["qty"]) * unit_cost)
         ret.total = total
@@ -661,7 +673,8 @@ class PurchaseReturnService:
         else:
             total = Decimal("0")
             for line in ret.lines.select_related("variant", "variant__product", "batch"):
-                mv = StockService.move(warehouse=ret.warehouse, variant=line.variant, qty=-line.qty, movement_type="purchase_return", batch=line.batch, reference=ret, note=line.reason or ret.reason)
+                mv = StockService.move(warehouse=ret.warehouse, variant=line.variant, qty=-line.qty, movement_type="purchase_return", batch=line.batch, reference=ret, note=line.reason or ret.reason,
+                                       unit_cost=line.unit_cost if line.unit_cost and line.unit_cost > 0 else None)
                 line.unit_cost = mv.unit_cost
                 line.save(update_fields=["unit_cost"])
                 total += q4(line.qty * mv.unit_cost)

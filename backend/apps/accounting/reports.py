@@ -56,6 +56,7 @@ def trial_balance(date_from=None, date_to=None, level=4, **_):
         d, c = period.get(a.id, (Z, Z))
         leaf_open[a.id], leaf_d[a.id], leaf_c[a.id] = ob, d, c
     ro, rd, rc = _roll_up(accounts, leaf_open), _roll_up(accounts, leaf_d), _roll_up(accounts, leaf_c)
+    parents = {a.parent_id for a in accounts if a.parent_id}
     for a in accounts:
         if a.level > level:
             continue
@@ -66,9 +67,16 @@ def trial_balance(date_from=None, date_to=None, level=4, **_):
         if a.is_group and ob == 0 and d == 0 and c == 0:
             continue
         rows.append({"account_id": str(a.id), "code": a.code, "name": a.name, "level": a.level, "is_group": a.is_group, "type": a.type, "opening_debit": str(max(ob, Z)), "opening_credit": str(max(-ob, Z)), "debit": str(d), "credit": str(c), "closing_debit": str(max(closing, Z)), "closing_credit": str(max(-closing, Z))})
-        if not a.is_group:
+        # the totals add the deepest row shown for each branch: an account with nothing under it, or a group at the
+        # level asked for (it carries everything below). Leaves alone left out whatever sat below the level shown
+        # and counted a parent and its sub-account twice when both were shown.
+        if a.id not in parents or a.level == level:
             td += max(closing, Z)
             tc += max(-closing, Z)
+        elif not a.is_group:  # a posting account whose sub-accounts show on their own rows: only its own amount
+            own = leaf_open[a.id] + leaf_d[a.id] - leaf_c[a.id]
+            td += max(own, Z)
+            tc += max(-own, Z)
     return {"columns": ["code", "name", "opening_debit", "opening_credit", "debit", "credit", "closing_debit", "closing_credit"], "rows": rows, "totals": {"closing_debit": str(td), "closing_credit": str(tc), "balanced": td == tc}}
 
 
@@ -88,7 +96,8 @@ def general_ledger(account=None, date_from=None, date_to=None, partner_type=None
     if date_to:
         qs = qs.filter(entry__date__lte=date_to)
     rows, bal = [], opening
-    lines = list(qs[:5000])
+    # every line: the ledger used to stop at 5,000 and its closing balance with it (TDN had 8,489 lines by 13 Dec 2026)
+    lines = list(qs)
     # the voucher code per entry (CPV, BPV, JV …) — derived once per entry, as the owner's old ERP showed it
     from .vouchers import voucher_code
 
@@ -343,11 +352,88 @@ def cash_with_reps(as_of=None, **_):
     return {"columns": ["rep", "supplier", "collections", "amount_held", "oldest", "days_outstanding"], "rows": rows, "totals": {"amount_held": str(sum((Decimal(r["amount_held"]) for r in rows), Z))}}
 
 
+AGE_KEYS = ("current", "1-30", "31-60", "61-90", "90+", "total")
+
+
+def _age_key(days):
+    return "current" if days <= 0 else "1-30" if days <= 30 else "31-60" if days <= 60 else "61-90" if days <= 90 else "90+"
+
+
+def _books_on(as_of, partner_type, accounts, partner=None):
+    """{partner_id: (balance, first day)} on the control accounts at the end of `as_of`, from the ledger."""
+    from django.db.models import Min
+
+    qs = JournalLine.objects.filter(entry__status__in=GL_LIVE, entry__date__lte=as_of, partner_type=partner_type, account_id__in=accounts)
+    if partner:
+        qs = qs.filter(partner_id=str(partner))
+    return {r["partner_id"]: ((r["d"] or Z) - (r["c"] or Z), r["first"])
+            for r in qs.values("partner_id").annotate(d=Sum("debit"), c=Sum("credit"), first=Min("entry__date"))}
+
+
+def _age_from_books(as_of, balance, first, docs, keep=None, leftover=True):
+    """
+    A past day's balance aged across the bills that made it up.
+
+    Ageing "as of" a past day used to age *today's* open bills from that day: a bill paid since dropped out, a bill
+    raised since crept in, and the total matched neither the ledger then nor now. Now the balance is the ledger's on
+    that day, and since payments clear the oldest bills first, the newest bills hold what was still owed.
+    `docs` = [(doc, age in days)] newest first; `keep(doc)` limits the rows to the report's filters; what no bill
+    explains (an opening balance) is aged from the partner's first entry, and a credit balance shows as Current.
+    """
+    out, left = defaultdict(Decimal), balance
+    for doc, days in docs:
+        if left <= 0:
+            break
+        take = min(left, doc.total)
+        left -= take
+        if keep is None or keep(doc):
+            out[_age_key(days)] += take
+            out["total"] += take
+    if leftover and left:
+        key = "current" if left < 0 else _age_key((as_of - first).days if first else 0)
+        out[key] += left
+        out["total"] += left
+    return out
+
+
+def _ar_ageing_on(as_of, customer=None):
+    from apps.partners.models import Customer
+    from apps.reports import scope
+    from apps.sales.models import SalesInvoice
+
+    from .services import account_for
+
+    accounts = {account_for("ar", "sales_invoice").id} | set(Customer.objects.exclude(account=None).values_list("account_id", flat=True))
+    books = _books_on(as_of, "customer", accounts, customer)
+    custs = Customer.objects.filter(pk__in=[k for k, (b, _) in books.items() if b])
+    types, reps = scope.current()["types"], scope.current()["reps"]
+    if types:
+        custs = custs.filter(type__in=types)
+    invs = defaultdict(list)
+    for inv in (SalesInvoice.objects.filter(customer__in=custs, date__lte=as_of).exclude(status__in=["draft", "cancelled"])
+                .select_related("delivery_note").order_by("-date", "-created_at")):
+        # goods not delivered yet are Current: the days to pay start at delivery (owner, 6 Dec 2026)
+        invs[inv.customer_id].append((inv, 0 if inv.awaiting_delivery else (as_of - (inv.due_date or inv.date)).days))
+    mine = set(SalesInvoice.objects.filter(customer__in=custs, date__lte=as_of).filter(scope.invoice_q()).values_list("pk", flat=True)) if reps else None
+    rows, tot = [], defaultdict(Decimal)
+    for c in custs:
+        b = _age_from_books(as_of, *books[str(c.pk)], invs.get(c.pk, []), keep=(lambda d: d.pk in mine) if reps else None, leftover=not reps)
+        if not b["total"] and not any(b.values()):
+            continue
+        rows.append({"customer_id": str(c.pk), "customer": c.name, "code": c.code, "phone": phone_shape(c.phone), "credit_limit": str(c.credit_limit), **{k: str(b[k]) for k in AGE_KEYS}})
+        for k in AGE_KEYS:
+            tot[k] += b[k]
+    rows.sort(key=lambda r: -Decimal(r["total"]))
+    return {"columns": ["code", "customer", "phone", "current", "1-30", "31-60", "61-90", "90+", "total"], "rows": rows, "totals": {k: str(v) for k, v in tot.items()}}
+
+
 def ar_ageing(as_of=None, customer=None, **_):
     from apps.partners.models import Customer
     from apps.sales.models import SalesInvoice
 
     as_of = as_of or timezone.localdate()
+    if as_of < timezone.localdate():
+        return _ar_ageing_on(as_of, customer)
     rows, tot = [], defaultdict(Decimal)
     from apps.reports import scope
 
@@ -377,6 +463,8 @@ def ap_ageing(as_of=None, supplier=None, **_):
     from apps.purchasing.models import PurchaseBill
 
     as_of = as_of or timezone.localdate()
+    if as_of < timezone.localdate():
+        return _ap_ageing_on(as_of, supplier)
     rows, tot = [], defaultdict(Decimal)
     qs = PurchaseBill.objects.filter(status__in=["posted", "partially_paid"]).select_related("supplier")
     if supplier:
@@ -393,6 +481,29 @@ def ap_ageing(as_of=None, supplier=None, **_):
         s = names[sid]
         rows.append({"supplier_id": str(sid), "supplier": s.name, "code": s.code, **{k: str(b[k]) for k in ("current", "1-30", "31-60", "61-90", "90+", "total")}})
         for k in ("current", "1-30", "31-60", "61-90", "90+", "total"):
+            tot[k] += b[k]
+    return {"columns": ["code", "supplier", "current", "1-30", "31-60", "61-90", "90+", "total"], "rows": rows, "totals": {k: str(v) for k, v in tot.items()}}
+
+
+def _ap_ageing_on(as_of, supplier=None):
+    """What was owed to each supplier at the end of a past day, from the payables ledger, aged across its bills."""
+    from apps.partners.models import Supplier
+    from apps.purchasing.models import PurchaseBill
+
+    from .services import account_for
+
+    accounts = {account_for("ap", "purchase_bill").id} | set(Supplier.objects.exclude(account=None).values_list("account_id", flat=True))
+    # payables are credit balances: turned around so a bill owed reads positive
+    books = {k: (-b, first) for k, (b, first) in _books_on(as_of, "supplier", accounts, supplier).items()}
+    sups = Supplier.objects.filter(pk__in=[k for k, (b, _) in books.items() if b])
+    bills = defaultdict(list)
+    for b in PurchaseBill.objects.filter(supplier__in=sups, bill_date__lte=as_of).exclude(status__in=["draft", "cancelled"]).order_by("-bill_date", "-created_at"):
+        bills[b.supplier_id].append((b, (as_of - (b.due_date or b.bill_date)).days))
+    rows, tot = [], defaultdict(Decimal)
+    for s in sups:
+        b = _age_from_books(as_of, *books[str(s.pk)], bills.get(s.pk, []))
+        rows.append({"supplier_id": str(s.pk), "supplier": s.name, "code": s.code, **{k: str(b[k]) for k in AGE_KEYS}})
+        for k in AGE_KEYS:
             tot[k] += b[k]
     return {"columns": ["code", "supplier", "current", "1-30", "31-60", "61-90", "90+", "total"], "rows": rows, "totals": {k: str(v) for k, v in tot.items()}}
 

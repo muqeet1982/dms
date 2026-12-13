@@ -160,6 +160,12 @@ class StockService:
             unit_cost = Decimal(unit_cost if unit_cost is not None else (StockService.current_avg_cost(variant))).quantize(Q4)
             if movement_type in ("grn", "opening", "sales_return", "adjustment", "count_variance", "delivery_return") and unit_cost > 0 and warehouse.type != "quarantine":
                 StockService._update_avg_cost(variant, qty, unit_cost)
+        elif movement_type in ("purchase_return", "grn_cancelled") and unit_cost is not None and Decimal(unit_cost) > 0 and warehouse.type != "quarantine":
+            # goods going back to the supplier leave at what they were bought for, and the average of what stays is
+            # worked back: at the average, returning dearer goods left the payable owing the difference and the
+            # stock that stayed carrying it (accounting fixes, 13 Dec 2026)
+            unit_cost = Decimal(unit_cost).quantize(Q4)
+            StockService._unwind_avg_cost(variant, -qty, unit_cost)
         else:
             # outgoing stock is always valued at the current average cost (never a stale caller value),
             # except explicit zero-cost moves (quarantine write-offs)
@@ -190,13 +196,32 @@ class StockService:
         from apps.catalog.models import ProductVariant
 
         v = ProductVariant.all_objects.select_for_update().get(pk=variant.pk)
-        on_hand = StockLevel.all_objects.filter(variant=v).aggregate(s=Sum("qty_on_hand"))["s"] or Decimal("0")
+        on_hand = StockService._costed_on_hand(v)
         if on_hand <= 0:
             new_avg = unit_cost
         else:
             new_avg = ((on_hand * (v.avg_cost or unit_cost)) + qty_in * unit_cost) / (on_hand + qty_in)
         v.avg_cost = Decimal(new_avg).quantize(Q4, ROUND_HALF_UP)
         v.save(update_fields=["avg_cost"])
+        variant.avg_cost = v.avg_cost
+
+    @staticmethod
+    def _costed_on_hand(variant):
+        """Stock the average is carried on: quarantine came in at no cost (damaged on receipt), so it is left out."""
+        return StockLevel.all_objects.filter(variant=variant).exclude(warehouse__type="quarantine").aggregate(s=Sum("qty_on_hand"))["s"] or Decimal("0")
+
+    @staticmethod
+    def _unwind_avg_cost(variant, qty_out, unit_cost):
+        """The average of what stays when `qty_out` leaves at `unit_cost` — _update_avg_cost the other way round."""
+        from apps.catalog.models import ProductVariant
+
+        v = ProductVariant.all_objects.select_for_update().get(pk=variant.pk)
+        on_hand = StockService._costed_on_hand(v)
+        left, avg = on_hand - qty_out, v.avg_cost or unit_cost
+        value = on_hand * avg - qty_out * unit_cost
+        if left > 0 and value > 0:
+            v.avg_cost = Decimal(value / left).quantize(Q4, ROUND_HALF_UP)
+            v.save(update_fields=["avg_cost"])
         variant.avg_cost = v.avg_cost
 
     @staticmethod
@@ -407,7 +432,8 @@ class StockService:
             qs = qs.filter(warehouse=warehouse)
         rows, total = [], Decimal("0")
         for lv in qs:
-            cost = lv.variant.avg_cost or lv.variant.cost_price
+            # quarantine came in at no cost (damaged on receipt, no journal): at the average it read as stock the books never had
+            cost = Decimal("0") if lv.warehouse.type == "quarantine" else (lv.variant.avg_cost or lv.variant.cost_price)
             value = (lv.qty_on_hand * cost).quantize(Q4)
             total += value
             rows.append({"warehouse": lv.warehouse.name, "warehouse_id": str(lv.warehouse_id), "variant_id": str(lv.variant_id), "sku": lv.variant.sku, "name": lv.variant.name, "batch": lv.batch.batch_no if lv.batch else "", "qty": str(lv.qty_on_hand), "avg_cost": str(cost), "value": str(value)})

@@ -22,7 +22,9 @@ from .serializers import (
     ChequeBookSerializer, ChequeLeafSerializer, CostCentreSerializer, ExpenseSerializer,
     FiscalYearSerializer, JournalEntrySerializer, OpeningBalanceBatchSerializer, PaymentSerializer, PostingRuleSerializer,
 )
-from .services import ChequeBookService, ExpenseService, PaymentService, PeriodService, PostingService, ReconciliationService, ReportQueries
+from django.db import transaction
+
+from .services import BankOpeningBalance, ChequeBookService, ExpenseService, PaymentService, PeriodService, PostingService, ReconciliationService, ReportQueries
 
 
 class AccountViewSet(TenantModelViewSet):
@@ -237,12 +239,16 @@ class JournalEntryViewSet(DocumentViewSet):
             raise DomainError(f"This journal belongs to {e.source_type} {e.source_number or ''} — cancel or reverse that document instead.".strip())
         if getattr(e, "reversed_by_entry", None):
             raise DomainError("This journal was already reversed — the reversal is the record now.")
+        # a closed month's books do not change: un-posting there rewrote a month already closed (13 Dec 2026)
+        if PostingService.is_closed(e):
+            raise DomainError(f"{e.number} is in a closed month. Reverse it instead — the reversal goes in an open month.", code="period_closed")
         from apps.core.audit import AuditService
 
         e.status = "draft"
         e.posted_by = None
         e.posted_at = None
-        e.save(update_fields=["status", "posted_by", "posted_at", "updated_at"])
+        e.period = None
+        e.save(update_fields=["status", "posted_by", "posted_at", "period", "updated_at"])
         AuditService.log("journal.reset_to_draft", e, after={"by": request.user.email or str(request.user.pk)})
         return Response(JournalEntrySerializer(e).data)
 
@@ -352,7 +358,21 @@ class BankAccountViewSet(TenantModelViewSet):
             n = Account.objects.filter(parent=group).count() + 1
             acct = Account.objects.create(code=f"1-01-002-{n:04d}", name=serializer.validated_data["name"], level=4, parent=group, type="asset", subtype="bank", is_group=False, currency=self.request.tenant.base_currency)
             serializer.validated_data["account"] = acct
-        super().perform_create(serializer)
+        amount, as_of = serializer.validated_data.pop("opening_balance", 0), serializer.validated_data.pop("opening_balance_date", None)
+        with transaction.atomic():
+            super().perform_create(serializer)
+            if amount:
+                BankOpeningBalance.set(serializer.instance, amount, as_of)
+
+    def perform_update(self, serializer):
+        data = serializer.validated_data
+        touched = "opening_balance" in data or "opening_balance_date" in data
+        ba = serializer.instance
+        amount, as_of = data.pop("opening_balance", ba.opening_balance), data.pop("opening_balance_date", ba.opening_balance_date)
+        with transaction.atomic():
+            super().perform_update(serializer)
+            if touched:
+                BankOpeningBalance.set(serializer.instance, amount, as_of)
 
     @action(detail=True, methods=["post"], url_path="statement/import")
     def import_statement(self, request, pk=None):
@@ -651,7 +671,7 @@ class AccountingDashboardView(APIView):
         today = timezone.localdate()
         week = today + timezone.timedelta(days=7)
         cash = [{"name": c.name, "balance": str(ReportQueries.account_balance(c.account))} for c in CashAccount.objects.select_related("account")]
-        bank = [{"name": b.name, "balance": str(ReportQueries.account_balance(b.account) + b.opening_balance)} for b in BankAccount.objects.select_related("account")]
+        bank = [{"name": b.name, "balance": str(ReportQueries.account_balance(b.account))} for b in BankAccount.objects.select_related("account")]
         rec = SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"])
         pay = PurchaseBill.objects.filter(status__in=["posted", "partially_paid"])
 

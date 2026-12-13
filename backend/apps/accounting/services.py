@@ -185,6 +185,21 @@ class PostingService:
         return n
 
     @staticmethod
+    def is_closed(entry):
+        period = entry.period
+        return period is not None and (period.status == "closed" or period.fiscal_year.status == "closed")
+
+    @staticmethod
+    def reverse_for_repost(entry, memo=None):
+        """
+        Reverse an entry that a corrected one dated in the past replaces (an expense re-posted when paid, an opening
+        balance corrected): the reversal goes on the old entry's own date, so no past month shows both. Reversed on
+        today, the old and the new counted twice from the old date until today (accounting fixes, 13 Dec 2026). A
+        closed month's books cannot change, so there it is reversed today, as hold() does.
+        """
+        return PostingService.reverse(entry, None if PostingService.is_closed(entry) else entry.date, memo=memo)
+
+    @staticmethod
     @transaction.atomic
     def reverse(entry, date_=None, memo=None):
         if entry.status != "posted":
@@ -1147,7 +1162,7 @@ class ExpenseService:
         if exp.status != "approved":
             raise DomainError("Expense must be approved first.")
         if exp.journal_id:
-            PostingService.reverse(exp.journal, memo=f"Re-post {exp.number} on payment")
+            PostingService.reverse_for_repost(exp.journal, memo=f"Re-post {exp.number} on payment")
         exp.paid_from_bank, exp.paid_from_cash = bank_account, cash_account if bank_account is None else None
         exp.status = "paid"
         exp.save()
@@ -1220,6 +1235,46 @@ class PeriodService:
         return period
 
 
+class BankOpeningBalance:
+    """
+    A bank account's opening balance, posted: Dr the bank / Cr Opening Balance Equity (an overdraft the other way
+    round), dated the opening day — the way customer and supplier openings are posted (PartnerOpeningBalance).
+
+    It used to be added on top of the ledger by the bank screen, the reconciliation and the dashboard only, so the
+    trial balance, balance sheet, bank book and cash flow never saw it (accounting fixes, 13 Dec 2026). Changing the
+    amount or the day reverses the old entry on its own date and posts the new one.
+    """
+
+    @staticmethod
+    @transaction.atomic
+    def set(ba, amount, as_of=None):
+        amount = q4(Decimal(str(amount or 0)))
+        as_of = as_of or ba.opening_balance_date or timezone.localdate()
+        old = ba.opening_journal if ba.opening_journal_id else None
+        if old is not None and old.status == "posted" and q4(ba.opening_balance) == amount and old.date == as_of:
+            return ba
+        if amount:
+            # an opening batch (demo's DD-OB-00001) may already have put this bank's opening in: never a second one
+            other = (JournalLine.objects.filter(account=ba.account, entry__type="opening", entry__status="posted")
+                     .exclude(entry=old).select_related("entry").first())
+            if other is not None:
+                raise DomainError(f"{ba.name} already has an opening balance in {other.entry.number}. Correct it there, or leave this at 0.", code="opening_exists", status_code=400)
+        if old is not None and old.status == "posted":
+            PostingService.reverse_for_repost(old, memo=f"Opening balance corrected — {ba.name}")
+        entry = None
+        if amount:
+            equity, memo = account_for("opening_equity"), f"Opening balance — {ba.name}"
+            if amount > 0:
+                lines = [Line(ba.account, debit=amount, description=memo), Line(equity, credit=amount, description=memo)]
+            else:
+                lines = [Line(equity, debit=-amount, description=memo), Line(ba.account, credit=-amount, description=memo)]
+            entry = PostingService.post(lines, date_=as_of, memo=memo, type_="opening", source=ba)
+        ba.opening_balance, ba.opening_balance_date, ba.opening_journal = amount, (as_of if amount else None), entry
+        ba.save(update_fields=["opening_balance", "opening_balance_date", "opening_journal"])
+        AuditService.log("bank.opening_balance", ba, after={"amount": str(amount), "as_of": str(as_of), "journal": entry.number if entry else ""})
+        return ba
+
+
 class ReconciliationService:
     @staticmethod
     @transaction.atomic
@@ -1255,7 +1310,7 @@ class ReconciliationService:
     def report(bank_account, as_of):
         from .models import BankStatementLine
 
-        gl = ReportQueries.account_balance(bank_account.account, as_of) + bank_account.opening_balance
+        gl = ReportQueries.account_balance(bank_account.account, as_of)  # the opening balance is posted (BankOpeningBalance)
         unrec = BankStatementLine.objects.filter(bank_account=bank_account, reconciled=False, date__lte=as_of)
         unrec_total = unrec.aggregate(s=Sum("amount"))["s"] or Decimal("0")
         return {"gl_balance": str(gl), "unreconciled_statement_total": str(unrec_total), "unreconciled_count": unrec.count(), "statement_balance_estimate": str(gl - unrec_total)}

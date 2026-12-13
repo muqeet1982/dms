@@ -10,7 +10,9 @@ class AccountSerializer(serializers.ModelSerializer):
     class Meta:
         model = Account
         fields = ["id", "code", "name", "level", "parent", "parent_name", "type", "subtype", "is_group", "is_active", "is_system", "currency", "opening_balance", "allow_manual_posting", "description", "balance"]
-        read_only_fields = ["id", "level", "is_system"]
+        # one-sided: it was added to a balance with nothing against it, so any value unbalanced the trial balance —
+        # openings are posted (opening batch, partner and bank openings) instead (13 Dec 2026)
+        read_only_fields = ["id", "level", "is_system", "opening_balance"]
 
     # The class and group levels are the standard chart of accounts, and the reports and the automatic journals
     # resolve them by code: the balance sheet and P&L print the level 1–2 *names* as their headings, and the
@@ -125,14 +127,14 @@ class BankAccountSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = BankAccount
-        fields = ["id", "name", "bank", "branch", "account_no", "iban", "account", "account_code", "opening_balance", "is_active", "balance"]
-        read_only_fields = ["id"]
+        fields = ["id", "name", "bank", "branch", "account_no", "iban", "account", "account_code", "opening_balance", "opening_balance_date", "opening_journal", "is_active", "balance"]
+        read_only_fields = ["id", "opening_journal"]
         extra_kwargs = {"account": {"required": False}}
 
     def get_balance(self, obj):
         from .services import ReportQueries
 
-        return str(ReportQueries.account_balance(obj.account) + obj.opening_balance)
+        return str(ReportQueries.account_balance(obj.account))  # the opening balance is in the ledger (BankOpeningBalance)
 
 
 class CashAccountSerializer(serializers.ModelSerializer):

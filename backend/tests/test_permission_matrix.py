@@ -466,3 +466,30 @@ def test_a_switch_with_no_permission_row_still_sticks(api, tenant):
     with tenant_context(tenant, tenant.owner):
         role = RoleService.create_role(tenant, "Invoice editor", ["sales.view_invoice", "sales.change_invoice"])
         assert "sales.change_invoice" in role.permission_codenames, role.permission_codenames
+
+
+@pytest.mark.parametrize("old,page,endpoint", [
+    ("accounting.view_coa", "accounts", "/api/v1/accounting/accounts"),
+    ("cash.view_cash", "bank_cash", "/api/v1/accounting/bank-accounts"),
+])
+def test_an_old_view_code_only_views(tenant, old, page, endpoint):
+    """
+    A view code from before the matrix granted the whole page: view_coa (every Auditor holds it) added, edited and
+    deleted accounts, and the Cashier's view_cash did the same to bank accounts. Now it opens the page and no more.
+    """
+    from apps.core.tenancy import tenant_context
+
+    with tenant_context(tenant, tenant.owner):
+        client = _client(tenant, [old])
+    assert client.get("/api/v1/me").data["pages"][page] | {"extras": {}} == {"view": True, "add": False, "edit": False, "delete": False, "extras": {}}
+    assert _call(client, "view", endpoint).status_code == 200
+    for action in ("add", "edit", "delete"):
+        assert _call(client, action, endpoint).status_code == 403, action
+
+
+def test_manage_coa_still_runs_the_chart(tenant):
+    from apps.core.tenancy import tenant_context
+
+    with tenant_context(tenant, tenant.owner):
+        client = _client(tenant, ["accounting.manage_coa"])
+    assert client.get("/api/v1/me").data["pages"]["accounts"] == {"view": True, "add": True, "edit": True, "delete": True, "extras": {}}

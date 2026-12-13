@@ -185,6 +185,13 @@ class PurchaseBillSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "number", "version", "subtotal", "total", "paid_amount", "status", "journal", "lines", "created_at", "updated_at"]
         extra_kwargs = {"grns": {"required": False}}
 
+    def validate_grns(self, value):
+        # a bill's receipts are set when it is made: changing them on a draft left the subtotal stale and the new
+        # receipts never marked billed, so they could be billed again (13 Dec 2026)
+        if self.instance is not None and {g.pk for g in value} != set(self.instance.grns.values_list("pk", flat=True)):
+            raise serializers.ValidationError("A bill's goods receipts cannot be changed. Cancel this bill and make a new one.")
+        return value
+
     def get_grn_numbers(self, obj):
         return [g.number for g in obj.grns.all()]
 
