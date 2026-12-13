@@ -287,6 +287,8 @@ class GoodsReceiptService:
                 unit_cost = l["variant"].cost_price
             if l.get("price_per_packaging") and packaging:
                 unit_cost = Decimal(unit_cost) / packaging.qty_in_base
+            # refused on Save, where the receiver can still fix it, not only at posting
+            StockService.refuse_code_as_batch(l["variant"], l.get("batch_no"))
             GoodsReceiptLine.objects.create(
                 grn=grn, po_line=po_line, variant=l["variant"], packaging=packaging, qty_accepted=_base_qty(l.get("qty_accepted") or 0, packaging), qty_damaged=_base_qty(l.get("qty_damaged") or 0, packaging),
                 qty_short=_base_qty(l.get("qty_short") or 0, packaging), batch_no=l.get("batch_no", "") or "", mfg_date=l.get("mfg_date"), expiry_date=l.get("expiry_date"),

@@ -128,7 +128,9 @@ class StockLevelViewSet(ExportableMixin, viewsets.ReadOnlyModelViewSet):
     # Bin or Bin Code, in print, PDF and Excel
     export_fields = ["warehouse_name", "warehouse_code", "variant_name", "variant_sku", "brand", "category", "batch_no", "expiry_date",
                      "qty_on_hand", "qty_reserved", "qty_available", "avg_cost", "uom", "packing", "value"]
-    export_labels = {"variant_sku": "SKU"}
+    # plain headings, as the screen reads (owner, 13 Dec 2026: "Product Name", "Unit" — not Variant Name, Uom, Qty On Hand)
+    export_labels = {"warehouse_name": "Warehouse", "variant_name": "Product Name", "variant_sku": "SKU", "batch_no": "Batch",
+                     "qty_on_hand": "On Hand", "qty_reserved": "Reserved", "qty_available": "Available", "uom": "Unit"}
     perm_map = page_perms("stock", {"summary": "inventory.view_stock", "lookup": "inventory.view_stock", "fefo": "inventory.view_stock"})
     filterset_fields = ["warehouse", "variant", "batch", "bin", "variant__product", "variant__product__brand", "variant__product__category", "variant__product__supplier"]
     # the product's name too: an item can be named shorter than its product (demo, 12 Nov 2026: "ColorMax Cream Colour 1.0

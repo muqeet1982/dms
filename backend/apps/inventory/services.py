@@ -309,6 +309,27 @@ class StockService:
         level.save(update_fields=["qty_reserved", "updated_at"])
 
     @staticmethod
+    def refuse_code_as_batch(variant, batch_no):
+        """
+        A batch number that is the product's own Item Code, SKU or UPC is a slip at the keyboard, not a batch.
+
+        Owner, 13 Dec 2026: Air Wax showed twice on Stock levels because TDN-GRN-00010 put its item code 27468 in
+        the Batch box, so 6 pcs sat in a "batch 27468" apart from the rest — 13 products had the same slip. The
+        real Keune batch is printed on the box (207557, with an expiry date); a blank Batch is fine.
+        """
+        typed = (batch_no or "").strip().lower()
+        if not typed:
+            return
+        product = variant.product
+        for label, code in (("Item Code", product.item_code), ("SKU", variant.sku), ("UPC", product.upc)):
+            if code and typed == str(code).strip().lower():
+                raise DomainError(
+                    f"Batch {batch_no.strip()} is the {label} of {variant.name}, not a batch number. "
+                    "Type the batch number printed on the box, or leave Batch empty.",
+                    code="batch_is_item_code", status_code=400,
+                )
+
+    @staticmethod
     def get_or_create_batch(variant, batch_no, expiry_date=None, mfg_date=None, supplier=None, grn_line=None):
         """
         The one place a batch is born — receiving, an adjustment, opening stock, an import.
@@ -322,6 +343,7 @@ class StockService:
             return None
         batch = Batch.objects.filter(variant=variant, batch_no=batch_no).first()
         if batch is None:
+            StockService.refuse_code_as_batch(variant, batch_no)
             if variant.product.is_expiry_tracked and not expiry_date:
                 from apps.core.exceptions import DomainError
 
