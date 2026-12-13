@@ -467,10 +467,10 @@ def test_an_invoice_with_many_lines_is_counted_once(api, tenant, world):
 def test_a_return_counts_on_the_day_the_goods_came_back(api, tenant, world):
     """
     A cash sale of 400 and a credit sale of 200; 100 of the cash sale comes back NEXT month and 150 is paid on the credit
-    one. This month reads Cash 400 + Credit 200 = Total Sale 600, no returns, Net Sales 600; what is left on its bills is
-    Received 150 + Pending 350. Next month reads the 100 back: Returns 100, Net Sales -100 — as the sale person counts them
-    (owner, 6 Dec 2026: Naveed's November "returns should be 16,444 as per sale person"; the 3 Dec rule put a return on the
-    month of its sale).
+    one. This month reads Cash 400 + Credit 200 = Total Sale 600, no returns, Net Sales 600 = Received 150 + Pending 450 (its
+    bills now owe 350, noted). Next month reads the 100 back: Returns 100, Net Sales -100 = Pending -100 — as the sale person
+    counts them (owner, 6 Dec 2026: Naveed's November "returns should be 16,444 as per sale person"), and every row adds up
+    (owner, 13 Dec 2026: "pending data is wrong … may be because of return").
     """
     from datetime import timedelta
 
@@ -497,8 +497,12 @@ def test_a_return_counts_on_the_day_the_goods_came_back(api, tenant, world):
     data = _summary(api)
     r = next(x for x in data["rows"] if x["label"] == "Talha")
     got = {k: D(r[k]) for k in ("cash_sale", "credit_sale", "total_sale", "returns", "net_sale", "received", "pending")}
-    assert got == {"cash_sale": 400, "credit_sale": 200, "total_sale": 600, "returns": 0, "net_sale": 600, "received": 150, "pending": 350}, got
+    assert got == {"cash_sale": 400, "credit_sale": 200, "total_sale": 600, "returns": 0, "net_sale": 600, "received": 150, "pending": 450}, got
+    assert r["pending_note"] == "bills still owe 350.00" and data["notes"]["pending"] == "pending_note"
     assert D(r["qty"]) == 6 and r["invoices"] == 2
     assert data["column_lines"]
     later = next(x for x in _summary(api, timezone.localdate() + timedelta(days=40))["rows"] if x["label"] == "Talha")
     assert (D(later["total_sale"]), D(later["returns"]), D(later["net_sale"]), D(later["qty"]), later["invoices"]) == (0, 100, -100, -1, 0), later
+    assert (D(later["received"]), D(later["pending"])) == (0, -100), "the return takes 100 off what is left to collect"
+    for row in (r, later):
+        assert D(row["net_sale"]) == D(row["received"]) + D(row["settled"]) + D(row["pending"]), row

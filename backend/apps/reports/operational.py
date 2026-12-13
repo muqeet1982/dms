@@ -333,9 +333,12 @@ def sales_by_rep(date_from=None, date_to=None, **_):
     taken, else the shop's credit days). Returns are the goods that came back IN the period, by the credit note's date,
     whichever month they were sold in — as the sale person counts them and as Returns: Back To Stock / Wastage reads (owner,
     6 Dec 2026: Naveed's November "returns should be 16,444 as per sale person"; the 3 Dec rule, returns on the period's
-    own invoices, read 7,589.60). So Received + Pending, what is left on the period's own bills, differs from Net Sales by
-    the returns that cross a month. Net Qty, Company Share and COGS are after those returns; Margin % is before tax, as
-    every sales report's (owner, 6 Dec 2026: "COGS, PCT Margin - add these column").
+    own invoices, read 7,589.60). Pending is what the period leaves to collect: Net Sales less Received and the settlement discount, so
+    the row adds up (owner, 13 Dec 2026: "pending data is wrong … may be because of return" — Naveed's November read the
+    bills' own balance, 990,632.73, while TDN-CN-00036 took 8,855.00 of October's TDN-INV-00098 off his November sales).
+    When that differs from what the period's own bills still owe (a return that crosses a month), the bills' figure is noted
+    under it. Net Qty, Company Share and COGS are after those returns; Margin % is before tax, as every sales report's
+    (owner, 6 Dec 2026: "COGS, PCT Margin - add these column").
     """
     lines = _inv_lines(date_from, date_to).select_related("invoice__order", "invoice__customer", *SALE_PERSON_RELATED)
     names = _rep_names()
@@ -370,8 +373,9 @@ def sales_by_rep(date_from=None, date_to=None, **_):
         k = r["key"]
         # to the paisa first, so the columns add up as they read (the books keep 4 decimals: 1,542,614.31 read one short)
         c, cr, back, got, short, owed = (v.quantize(paisa) for v in (cash[k], credit[k], returned[k], received[k], settled[k], pending[k]))
+        left = c + cr - back - got - short   # Net Sales = Received + settlement discount + Pending, as the row reads
         r.update({"cash_sale": str(c), "credit_sale": str(cr), "total_sale": str(c + cr), "returns": str(back), "net_sale": str(c + cr - back),
-                  "received": str(got), "pending": str(owed), "settled": str(short),
+                  "received": str(got), "pending": str(left), "settled": str(short), "pending_note": f"bills still owe {owed:,.2f}" if left != owed else "",
                   "company_share": str(Decimal(r["company_share"]).quantize(paisa)), "cogs": str(Decimal(r["cogs"]).quantize(paisa)),
                   "settled_note": f"settlement discount {short:,.2f}" if short else ""})
     out["rows"].sort(key=lambda r: -Decimal(r["net_sale"]))
@@ -380,7 +384,7 @@ def sales_by_rep(date_from=None, date_to=None, **_):
     out["column_labels"] = {"label": "Sale Person", "qty": "Net Qty", "cash_sale": "Cash", "credit_sale": "Credit", "total_sale": "Total Sale",
                             "returns": "Returns", "net_sale": "Net Sales", "received": "Received", "pending": "Pending", "company_share": "Company Share",
                             "cogs": "COGS", "margin_pct": "Margin %", "invoices": "Invoices"}
-    out["notes"] = {"received": "settled_note"}
+    out["notes"] = {"received": "settled_note", "pending": "pending_note"}
     out["totals"] = {c: str(sum((Decimal(str(r[c])) for r in out["rows"]), Z)) for c in out["columns"][1:] if c != "margin_pct"}
     # the whole team's margin on the whole team's sales, not the rows' percentages added up
     out["totals"]["margin_pct"] = _margin_pct(exact.get("gross_margin", Z), exact.get("net_sales", Z))
