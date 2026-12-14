@@ -16,6 +16,7 @@ import { ResourceModal } from "@/components/ui/ResourceForm";
 import { ConfirmDialog, Modal } from "@/components/ui/Modal";
 import { DocTabs } from "@/components/documents/DocTabs";
 import { EditLine, LinesEditor } from "@/components/documents/LinesEditor";
+import { AwaitingQty } from "./AwaitingDelivery";
 
 const whFilter = { name: "warehouse", label: "Warehouse", type: "entity" as const, endpoint: "/api/v1/settings/warehouses", mapOption: (w: any) => ({ id: w.id, label: w.name }) };
 
@@ -30,18 +31,20 @@ export function StockPage() {
     { key: "qty_on_hand", header: "On hand", num: true, sortKey: "qty_on_hand", fields: ["qty_on_hand", "uom"], render: (s) => <span className={Number(s.qty_on_hand) < 0 ? "text-danger fw-bold" : Number(s.qty_on_hand) < Number(s.min_stock) ? "text-warning fw-semibold" : "fw-medium"}>{qty(s.qty_on_hand)} <span className="text-muted fs-11">{s.uom}</span></span> },
     // a storeman thinks in boxes: 1 box = `packing` units, the remainder is loose
     { key: "boxes", header: "Boxes + loose", num: true, fields: ["packing"], render: (s) => (Number(s.packing) > 1 ? <>{boxes(s.qty_on_hand, s.packing)}<div className="text-muted fs-11">{s.packing} per box</div></> : <span className="text-muted">loose</span>) },
-    { key: "qty_reserved", header: "Reserved", num: true, sortKey: "qty_reserved", render: (s) => qty(s.qty_reserved) }, { key: "qty_available", header: "Available", num: true, render: (s) => qty(s.qty_available) }, { key: "avg_cost", header: "Avg cost", num: true, sortKey: "avg_cost", render: (s) => money(s.avg_cost) }, { key: "value", header: "Value", num: true, render: (s) => money(s.value, 0) },
+    { key: "qty_reserved", header: "Reserved", num: true, sortKey: "qty_reserved", render: (s) => qty(s.qty_reserved) }, { key: "qty_available", header: "Available", num: true, render: (s) => qty(s.qty_available) },
+    // issued from the warehouse, not delivered yet (owner, 14 Dec 2026): a click shows every order behind it
+    { key: "qty_awaiting_delivery", header: "Issued, awaiting delivery", num: true, render: (s) => <AwaitingQty value={s.qty_awaiting_delivery} params={{ variant: s.variant, warehouse: s.warehouse, batch: s.batch || "none" }} title={`${s.variant_name}${s.batch_no ? ` · Batch ${s.batch_no}` : ""} · ${s.warehouse_name}`} /> }, { key: "avg_cost", header: "Avg cost", num: true, sortKey: "avg_cost", render: (s) => money(s.avg_cost) }, { key: "value", header: "Value", num: true, render: (s) => money(s.value, 0) },
   ];
   return (
     <>
       {view === "levels" ? (
         <ListPage title="Stock levels" endpoint="/api/v1/inventory/stock" columns={cols} defaultOrdering="variant__name" searchPlaceholder="Search item, SKU, batch, barcode…" filters={[whFilter, { name: "variant__product__brand", label: "Brand", type: "entity", endpoint: "/api/v1/brands", mapOption: (b) => ({ id: b.id, label: b.name }) }, { name: "variant__product__category", label: "Category", type: "entity", endpoint: "/api/v1/categories", mapOption: (c) => ({ id: c.id, label: c.name }) }, { name: "low_stock", label: "Low stock", type: "toggle" }]}
-          actions={<><button className="btn btn-outline-secondary" onClick={() => setView("summary")}><i className="ti ti-layout-list me-1" />In stock / dispatched / delivered</button><Link to="/app/inventory/lookup" className="btn btn-outline-primary"><i className="ti ti-scan me-1" />Scan lookup</Link></>} rowLink={(s) => `/app/catalog/products/${s.product_id}`} />
+          actions={<><button className="btn btn-outline-secondary" onClick={() => setView("summary")}><i className="ti ti-layout-list me-1" />{labelCase("in stock / awaiting delivery / delivered")}</button><Link to="/app/inventory/lookup" className="btn btn-outline-primary"><i className="ti ti-scan me-1" />Scan lookup</Link></>} rowLink={(s) => `/app/catalog/products/${s.product_id}`} />
       ) : (
         <>
           <PageHeader title="Stock summary" crumbs={[{ label: "Stock", to: "/app/inventory/stock" }, { label: "Summary" }]} actions={<button className="btn btn-outline-secondary" onClick={() => setView("levels")}>Back to levels</button>} />
-          <Alert kind="info">Three buckets per item: <strong>In stock</strong> (warehouse ledger), <strong>Dispatched</strong> (on a trip — sold but not yet delivered) and <strong>Delivered</strong>. The last two come from order state, not the warehouse ledger.</Alert>
-          <div className="card"><div className="card-body p-0"><DataTable columns={[{ key: "name", header: "Item", render: (r: any) => <>{r.name}<div className="text-muted fs-11">{r.sku}</div></> }, { key: "in_stock", header: "In stock", num: true, render: (r: any) => qty(r.in_stock) }, { key: "reserved", header: "Reserved", num: true, render: (r: any) => qty(r.reserved) }, { key: "dispatched", header: "Dispatched (sold)", num: true, render: (r: any) => qty(r.dispatched) }, { key: "delivered", header: "Delivered", num: true, render: (r: any) => qty(r.delivered) }]} rows={summary.data} loading={summary.isLoading} /></div></div>
+          <Alert kind="info">Three buckets per item: <strong>In stock</strong> (in the warehouse), <strong>{labelCase("issued, awaiting delivery")}</strong> (left the warehouse, not with the shop yet) and <strong>Delivered</strong>.</Alert>
+          <div className="card"><div className="card-body p-0"><DataTable columns={[{ key: "name", header: "Item", render: (r: any) => <>{r.name}<div className="text-muted fs-11">{r.sku}</div></> }, { key: "in_stock", header: "In stock", num: true, render: (r: any) => qty(r.in_stock) }, { key: "reserved", header: "Reserved", num: true, render: (r: any) => qty(r.reserved) }, { key: "awaiting_delivery", header: "Issued, awaiting delivery", num: true, render: (r: any) => <AwaitingQty value={r.awaiting_delivery} params={{ variant: r.variant_id }} title={r.name} /> }, { key: "delivered", header: "Delivered", num: true, render: (r: any) => qty(r.delivered) }]} rows={summary.data} loading={summary.isLoading} /></div></div>
         </>
       )}
     </>

@@ -94,10 +94,15 @@ class StockLevelSerializer(serializers.ModelSerializer):
     item_code = serializers.CharField(source="variant.product.item_code", read_only=True, default="")
     upc = serializers.CharField(source="variant.product.upc", read_only=True, default="")
     value = serializers.SerializerMethodField()
+    # issued from the warehouse, not delivered yet (owner, 14 Dec 2026): the list's view puts it in its context
+    qty_awaiting_delivery = serializers.SerializerMethodField()
 
     class Meta:
         model = StockLevel
-        fields = ["id", "warehouse", "warehouse_name", "warehouse_code", "bin", "bin_code", "variant", "variant_name", "variant_sku", "product_id", "brand", "category", "batch", "batch_no", "expiry_date", "qty_on_hand", "qty_reserved", "qty_available", "avg_cost", "min_stock", "uom", "packing", "item_code", "upc", "value", "updated_at"]
+        fields = ["id", "warehouse", "warehouse_name", "warehouse_code", "bin", "bin_code", "variant", "variant_name", "variant_sku", "product_id", "brand", "category", "batch", "batch_no", "expiry_date", "qty_on_hand", "qty_reserved", "qty_available", "qty_awaiting_delivery", "avg_cost", "min_stock", "uom", "packing", "item_code", "upc", "value", "updated_at"]
+
+    def get_qty_awaiting_delivery(self, obj):
+        return str((self.context.get("awaiting") or {}).get(obj.pk, __import__("decimal").Decimal("0.000")))
 
     def get_value(self, obj):
         return str((obj.qty_on_hand * (obj.variant.avg_cost or obj.variant.cost_price)).quantize(__import__("decimal").Decimal("0.0001")))

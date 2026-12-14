@@ -42,8 +42,8 @@ def _seed(tenant):
 def test_stock_inventory_columns_order_and_zero_stock(api, tenant):
     wh, other, zeta, made = _seed(tenant)
     data = api.get("/api/v1/reports/stock_inventory").data
-    assert data["columns"] == ["category", "item_code", "product", "unit", "qty"]
-    assert [data["column_labels"][c] for c in data["columns"]] == ["Category", "Item Code", "Product Name", "Unit", "Qty"]
+    assert data["columns"] == ["category", "item_code", "product", "unit", "qty", "awaiting"]
+    assert [data["column_labels"][c] for c in data["columns"]] == ["Category", "Item Code", "Product Name", "Unit", "Qty", "Issued, Awaiting Delivery"]
     mine = [r for r in data["rows"] if r["item_code"] in made]
     assert [r["item_code"] for r in mine] == ["21803", "21817", "21899", "21853"], "price-list order, the inactive last in its category"
     by = {r["item_code"]: r for r in mine}
@@ -63,13 +63,13 @@ def test_stock_inventory_files(api, tenant):
 
     _seed(tenant)
     csv = api.get("/api/v1/reports/stock_inventory", {"format": "csv"}).content.decode("utf-8-sig").splitlines()
-    assert csv[0] == "Category,Item Code,Product Name,Unit,Qty"
+    assert csv[0] == 'Category,Item Code,Product Name,Unit,Qty,"Issued, Awaiting Delivery"'
     assert any(line.startswith("Zeta Care,21899,Old Lotion - 75 ML (Inactive),75ml,") for line in csv), "the tag is written after the name"
     assert sum(line.startswith("Zeta Care,") for line in csv) == 3, "a CSV repeats the category on every row"
 
     xlsx = load_workbook(io.BytesIO(api.get("/api/v1/reports/stock_inventory", {"format": "xlsx"}).content)).active
     heads = [c.value for c in xlsx[1]]
-    assert heads == ["Category", "Item Code", "Product Name", "Unit", "Qty"]
+    assert heads == ["Category", "Item Code", "Product Name", "Unit", "Qty", "Issued, Awaiting Delivery"]
     codes = {xlsx.cell(row=i, column=2).value: i for i in range(2, xlsx.max_row + 1)}
     assert codes["21803"] and xlsx.cell(row=codes["21803"], column=2).data_type == "s", "the item code stays text"
     merged = [str(m) for m in xlsx.merged_cells.ranges]
@@ -82,7 +82,7 @@ def test_stock_inventory_files(api, tenant):
     # the Columns switch: the file without the category, nothing left to merge
     hidden = api.get("/api/v1/reports/stock_inventory", {"format": "xlsx", "hide_columns": "category"})
     sheet = load_workbook(io.BytesIO(hidden.content)).active
-    assert [c.value for c in sheet[1]] == ["Item Code", "Product Name", "Unit", "Qty"] and not sheet.merged_cells.ranges
+    assert [c.value for c in sheet[1]] == ["Item Code", "Product Name", "Unit", "Qty", "Issued, Awaiting Delivery"] and not sheet.merged_cells.ranges
     assert api.get("/api/v1/reports/stock_inventory", {"format": "pdf", "hide_columns": "category"}).status_code == 200
 
 

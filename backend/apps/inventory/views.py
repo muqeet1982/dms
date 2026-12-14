@@ -127,11 +127,13 @@ class StockLevelViewSet(ExportableMixin, viewsets.ReadOnlyModelViewSet):
     # the file's columns (owner, 9 Dec 2026): the SKU alone — the item code is the same — and no UPC, Updated At, Min Stock,
     # Bin or Bin Code, in print, PDF and Excel
     export_fields = ["warehouse_name", "warehouse_code", "variant_name", "variant_sku", "brand", "category", "batch_no", "expiry_date",
-                     "qty_on_hand", "qty_reserved", "qty_available", "avg_cost", "uom", "packing", "value"]
+                     "qty_on_hand", "qty_reserved", "qty_available", "qty_awaiting_delivery", "avg_cost", "uom", "packing", "value"]
     # plain headings, as the screen reads (owner, 13 Dec 2026: "Product Name", "Unit" — not Variant Name, Uom, Qty On Hand)
     export_labels = {"warehouse_name": "Warehouse", "variant_name": "Product Name", "variant_sku": "SKU", "batch_no": "Batch",
-                     "qty_on_hand": "On Hand", "qty_reserved": "Reserved", "qty_available": "Available", "uom": "Unit"}
-    perm_map = page_perms("stock", {"summary": "inventory.view_stock", "lookup": "inventory.view_stock", "fefo": "inventory.view_stock"})
+                     "qty_on_hand": "On Hand", "qty_reserved": "Reserved", "qty_available": "Available", "uom": "Unit",
+                     "qty_awaiting_delivery": "Issued, Awaiting Delivery"}
+    perm_map = page_perms("stock", {"summary": "inventory.view_stock", "lookup": "inventory.view_stock", "fefo": "inventory.view_stock",
+                                    "awaiting_delivery": "inventory.view_stock"})
     filterset_fields = ["warehouse", "variant", "batch", "bin", "variant__product", "variant__product__brand", "variant__product__category", "variant__product__supplier"]
     # the product's name too: an item can be named shorter than its product (demo, 12 Nov 2026: "ColorMax Cream Colour 1.0
     # Black 60ml" is the item "ColorMax 1.0 Black 60ml", and the product's name found nothing)
@@ -142,10 +144,41 @@ class StockLevelViewSet(ExportableMixin, viewsets.ReadOnlyModelViewSet):
         qs = StockLevel.objects.select_related("warehouse", "bin", "variant", "variant__product", "variant__product__brand", "variant__product__category", "variant__product__base_uom", "batch")
         qs = warehouse_scope(self.request, qs)
         if self.request.query_params.get("nonzero", "1") == "1":
-            qs = qs.filter(Q(qty_on_hand__gt=0) | Q(qty_reserved__gt=0) | Q(qty_on_hand__lt=0))
+            # a row with nothing left but goods issued and not delivered stays: it reads Available 0, Issued, Awaiting Delivery 37
+            qs = qs.filter(Q(qty_on_hand__gt=0) | Q(qty_reserved__gt=0) | Q(qty_on_hand__lt=0) | Q(pk__in=list(self._awaiting())))
         if self.request.query_params.get("low_stock") == "1":
             qs = qs.filter(qty_on_hand__lt=F("variant__product__min_stock"))
         return qs.distinct()
+
+    def _my_warehouses(self):
+        m = getattr(self.request, "membership", None)
+        if m is None or m.is_owner:
+            return None
+        ids = list(m.warehouse_access.values_list("warehouse_id", flat=True))
+        return ids or None
+
+    def _awaiting(self):
+        """{stock row id: pieces issued and not delivered} — once per request (see apps/delivery/awaiting.py)."""
+        if not hasattr(self, "_awaiting_map"):
+            from apps.delivery.awaiting import by_level
+
+            self._awaiting_map = by_level(warehouses=self._my_warehouses())
+        return self._awaiting_map
+
+    def get_serializer_context(self):
+        return {**super().get_serializer_context(), "awaiting": self._awaiting()}
+
+    @action(detail=False, methods=["get"], url_path="awaiting-delivery")
+    def awaiting_delivery(self, request):
+        """
+        GET /inventory/stock/awaiting-delivery?variant=&warehouse=&batch= — every order behind an Issued, Awaiting Delivery
+        figure (owner, 14 Dec 2026: "when click on 37 show on modal complete detail"). batch=none is the no-batch stock;
+        no variant is every product (the dashboard's figure).
+        """
+        from apps.delivery.awaiting import detail
+
+        q = request.query_params
+        return Response(detail(q.get("variant") or None, q.get("warehouse") or None, q.get("batch") or None, self._my_warehouses()))
 
     @action(detail=False, methods=["get"])
     def summary(self, request):
@@ -169,8 +202,16 @@ class StockLevelViewSet(ExportableMixin, viewsets.ReadOnlyModelViewSet):
         for r in ol.values("variant_id").annotate(d=Sum("qty_dispatched"), dl=Sum("qty_delivered")):
             key = str(r["variant_id"])
             if key in rows:
-                rows[key]["dispatched"] = str((r["d"] or 0) - (r["dl"] or 0) - back.get(r["variant_id"], 0))
                 rows[key]["delivered"] = str(r["dl"] or 0)
+        # issued and not delivered: the delivery notes (14 Dec 2026). The orders' count left out every order issued with
+        # no trip yet (NO. 7.31 read 0 with 37 on load forms)
+        from apps.delivery.awaiting import by_variant
+
+        for v, q in by_variant(request.query_params.get("warehouse") or None, self._my_warehouses()).items():
+            if str(v) in rows:
+                rows[str(v)]["dispatched"] = rows[str(v)]["awaiting_delivery"] = str(q)
+        for r in rows.values():
+            r.setdefault("awaiting_delivery", "0")
         return Response(sorted(rows.values(), key=lambda x: x["name"]))
 
     @action(detail=False, methods=["get"])

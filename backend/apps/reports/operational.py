@@ -902,24 +902,31 @@ def returns_to_supplier(date_from=None, date_to=None, **_):
 
 # ---------------------------------------------------------------------- inventory
 def stock_summary(warehouse=None, **_):
+    """
+    Per warehouse × product × batch: in stock, reserved, available, issued and awaiting delivery, delivered. Issued, Awaiting
+    Delivery is the delivery notes' (owner, 14 Dec 2026): the orders' count left out every order issued with no trip yet, and
+    gave each batch row its product's whole figure. A row with nothing left but goods still to deliver stays in the list.
+    """
+    from apps.delivery.awaiting import by_level
     from apps.inventory.models import StockLevel
     from apps.sales.models import SalesOrderLine
 
-    qs = StockLevel.objects.select_related("variant", "variant__product", "warehouse", "batch").filter(Q(qty_on_hand__gt=0) | Q(qty_reserved__gt=0))
+    waiting = by_level(warehouse=warehouse)
+    qs = StockLevel.objects.select_related("variant", "variant__product", "warehouse", "batch").filter(Q(qty_on_hand__gt=0) | Q(qty_reserved__gt=0) | Q(pk__in=list(waiting)))
     if warehouse:
         qs = qs.filter(warehouse_id=warehouse)
-    from apps.delivery.services import DeliveryService
-
     out_statuses = ["dispatched", "partially_delivered", "delivered", "invoiced", "returned"]
-    back = DeliveryService.settled_returns(status__in=out_statuses)
-    disp = {r["variant_id"]: ((r["d"] or 0) - (r["dl"] or 0) - back.get(r["variant_id"], 0), r["dl"] or 0) for r in SalesOrderLine.objects.filter(order__status__in=out_statuses).values("variant_id").annotate(d=Sum("qty_dispatched"), dl=Sum("qty_delivered"))}
+    delivered = {r["variant_id"]: r["dl"] or 0 for r in SalesOrderLine.objects.filter(order__status__in=out_statuses).values("variant_id").annotate(dl=Sum("qty_delivered"))}
     rows = []
-    for lv in qs:
-        d = disp.get(lv.variant_id, (0, 0))
+    for lv in qs.order_by("variant__name", "warehouse__name"):
         product = lv.variant.product
         box, loose = boxes_loose(lv.qty_on_hand, product.packing)
-        rows.append({"warehouse": lv.warehouse.name, "item_code": product.item_code, "upc": product.upc, "sku": lv.variant.sku, "name": lv.variant.name, "batch": lv.batch.batch_no if lv.batch else "", "expiry": lv.batch.expiry_date if lv.batch else None, "per_box": str(product.packing or 1), "boxes": box, "loose": loose, "in_stock": str(lv.qty_on_hand), "reserved": str(lv.qty_reserved), "available": str(lv.qty_on_hand - lv.qty_reserved), "dispatched": str(d[0]), "delivered": str(d[1]), "avg_cost": str(lv.variant.avg_cost), "value": str((lv.qty_on_hand * (lv.variant.avg_cost or lv.variant.cost_price)).quantize(Decimal("0.0001")))})
-    return {"columns": ["warehouse", "item_code", "upc", "sku", "name", "batch", "expiry", "per_box", "boxes", "loose", "in_stock", "reserved", "available", "dispatched", "delivered", "avg_cost", "value"], "rows": rows, "totals": {"value": str(sum((Decimal(r["value"]) for r in rows), Z))}}
+        rows.append({"warehouse": lv.warehouse.name, "item_code": product.item_code, "upc": product.upc, "sku": lv.variant.sku, "name": lv.variant.name, "batch": lv.batch.batch_no if lv.batch else "", "expiry": lv.batch.expiry_date if lv.batch else None, "per_box": str(product.packing or 1), "boxes": box, "loose": loose, "in_stock": str(lv.qty_on_hand), "reserved": str(lv.qty_reserved), "available": str(lv.qty_on_hand - lv.qty_reserved), "dispatched": str(waiting.get(lv.pk, Decimal("0"))), "delivered": str(delivered.get(lv.variant_id, 0)), "avg_cost": str(lv.variant.avg_cost), "value": str((lv.qty_on_hand * (lv.variant.avg_cost or lv.variant.cost_price)).quantize(Decimal("0.0001"))),
+                     "variant_id": str(lv.variant_id), "warehouse_id": str(lv.warehouse_id), "batch_key": str(lv.batch_id) if lv.batch_id else "none"})
+    return {"columns": ["warehouse", "item_code", "upc", "sku", "name", "batch", "expiry", "per_box", "boxes", "loose", "in_stock", "reserved", "available", "dispatched", "delivered", "avg_cost", "value"], "rows": rows,
+            "totals": {"value": str(sum((Decimal(r["value"]) for r in rows), Z)), "dispatched": str(sum((Decimal(r["dispatched"]) for r in rows), Z))},
+            "column_labels": {"dispatched": "Issued, Awaiting Delivery"},
+            "popups": {"dispatched": {"kind": "awaiting_delivery", "params": {"variant": "variant_id", "warehouse": "warehouse_id", "batch": "batch_key"}}}}
 
 
 def stock_ledger(variant=None, warehouse=None, date_from=None, date_to=None, type=None, **_):
@@ -1055,6 +1062,10 @@ def stock_inventory(warehouse=None, category=None, **_):
     if warehouse:
         levels = levels.filter(warehouse_id=warehouse)
     held = {r["variant_id"]: r["q"] or Z for r in levels.values("variant_id").annotate(q=Sum("qty_on_hand"))}
+    # issued and not delivered yet (owner, 14 Dec 2026: "stock available 0 but issued but not delivered yet 37")
+    from apps.delivery.awaiting import by_variant
+
+    waiting = by_variant(warehouse=warehouse)
     qs = ProductVariant.objects.select_related("product__category")
     if category:
         qs = qs.filter(Q(product__category_id=category) | Q(product__category__parent_id=category))
@@ -1066,14 +1077,18 @@ def stock_inventory(warehouse=None, category=None, **_):
         p = v.product
         return (p.category_id is None, first.get(p.category_id) or far, p.category.name.lower() if p.category_id else "", _active_tag(v) != "", p.created_at, v.name.lower())
 
-    rows, total = [], Z
+    rows, total, total_out = [], Z, Z
     for v in sorted(qs, key=place):
-        p, q = v.product, held.get(v.pk, Z)
+        p, q, out = v.product, held.get(v.pk, Z), waiting.get(v.pk, Z)
         total += q
+        total_out += out
         rows.append({"category": p.category.name if p.category_id else "No category", "item_code": p.item_code or v.sku, "product": v.name,
-                     "unit": p.unit_size or "", "qty": str(q), "status": _active_tag(v), "variant_id": str(v.pk)})
-    return {"columns": ["category", "item_code", "product", "unit", "qty"], "rows": rows, "totals": {"qty": str(total)},
-            "column_labels": {"category": "Category", "item_code": "Item Code", "product": "Product Name", "unit": "Unit", "qty": "Qty"},
+                     "unit": p.unit_size or "", "qty": str(q), "awaiting": str(out), "status": _active_tag(v), "variant_id": str(v.pk),
+                     "warehouse_id": str(warehouse or "")})
+    return {"columns": ["category", "item_code", "product", "unit", "qty", "awaiting"], "rows": rows, "totals": {"qty": str(total), "awaiting": str(total_out)},
+            "popups": {"awaiting": {"kind": "awaiting_delivery", "params": {"variant": "variant_id", "warehouse": "warehouse_id"}}},
+            "column_labels": {"category": "Category", "item_code": "Item Code", "product": "Product Name", "unit": "Unit", "qty": "Qty",
+                              "awaiting": "Issued, Awaiting Delivery"},
             "column_styles": {"category": "bold"}, "tags": {"product": "status"}, "merge_down": ["category"], "text_columns": ["item_code", "unit"]}
 
 

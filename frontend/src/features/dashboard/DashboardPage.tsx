@@ -1,3 +1,4 @@
+import { AwaitingQty } from "@/features/inventory/AwaitingDelivery";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import Chart from "react-apexcharts";
@@ -91,9 +92,9 @@ function StockPanel({ s }: { s: any }) {
   const held = Number(s.held.units) || 0;
   const share = (u: string) => (held > 0 ? Math.min(100, Math.round((Number(u) / held) * 100)) : 0);
   const pcs = (u: string) => Number(u).toLocaleString();
-  const row = (label: string, a: any, color: string, note: string, partOfHeld = true) => (
+  const row = (label: string, a: any, color: string, note: string, partOfHeld = true, opens = false) => (
     <div className="mb-3" key={label}>
-      <div className="d-flex justify-content-between align-items-baseline"><span className="fw-semibold">{labelCase(label)}</span><span className={`fw-bold fs-16 text-${color}`}>{pcs(a.units)} <span className="fs-12 fw-normal text-muted">pcs</span></span></div>
+      <div className="d-flex justify-content-between align-items-baseline"><span className="fw-semibold">{labelCase(label)}</span><span className={`fw-bold fs-16 text-${color}`}>{opens ? <AwaitingQty value={a.units} params={{}} className="fs-16" /> : pcs(a.units)} <span className="fs-12 fw-normal text-muted">pcs</span></span></div>
       {partOfHeld && <div className="progress my-1" style={{ height: 8 }}><div className={`progress-bar bg-${color}`} style={{ width: `${share(a.units)}%` }} /></div>}
       <div className="text-muted fs-12">{note}{partOfHeld ? ` · ${share(a.units)}% of stock held` : ""}</div>
     </div>
@@ -106,7 +107,7 @@ function StockPanel({ s }: { s: any }) {
         <div className="text-muted fs-12 mb-3 pb-3 border-bottom">Stock we hold, in the warehouse and on the way to customers</div>
         {row("ready to sell", s.free, "success", "In the warehouse, free for new orders")}
         {row("booked for orders", s.booked, "warning", "In the warehouse, held for confirmed orders")}
-        {row("out for delivery", s.out, "info", "Issued from the warehouse, not yet delivered")}
+        {row("issued, awaiting delivery", s.out, "info", "Issued from the warehouse, not yet delivered", true, true)}
         <div className="border-top pt-3">{row("delivered this month", s.delivered_month, "secondary", "Handed to customers since the 1st", false)}</div>
       </div>
     </div>
