@@ -30,6 +30,13 @@ def _window(qs, field, date_from, date_to):
     return qs
 
 
+def _as_day(v):
+    """A filter's date, given as a date or as 2026-12-01."""
+    from datetime import date as day
+
+    return v if isinstance(v, day) else day.fromisoformat(str(v)[:10])
+
+
 def _inv_lines(date_from, date_to, **filters):
     from apps.sales.models import SalesInvoiceLine
 
@@ -336,8 +343,9 @@ def sales_by_rep(date_from=None, date_to=None, **_):
     own invoices, read 7,589.60). Pending is what the period leaves to collect: Net Sales less Received and the settlement discount, so
     the row adds up (owner, 13 Dec 2026: "pending data is wrong … may be because of return" — Naveed's November read the
     bills' own balance, 990,632.73, while TDN-CN-00036 took 8,855.00 of October's TDN-INV-00098 off his November sales).
-    When that differs from what the period's own bills still owe (a return that crosses a month), the bills' figure is noted
-    under it. Net Qty, Company Share and COGS are after those returns; Margin % is before tax, as every sales report's
+    When that differs from what the period's own bills still owe, the bills' figure is noted under it with the reason: goods
+    of an older month's bill back in these dates (off Pending, and below zero when the rest is paid), back after them, or back
+    on a bill already paid, which leaves the shop a credit. Net Qty, Company Share and COGS are after those returns; Margin % is before tax, as every sales report's
     (owner, 6 Dec 2026: "COGS, PCT Margin - add these column").
     """
     lines = _inv_lines(date_from, date_to).select_related("invoice__order", "invoice__customer", *SALE_PERSON_RELATED)
@@ -347,35 +355,52 @@ def sales_by_rep(date_from=None, date_to=None, **_):
 
     def zero():
         return defaultdict(lambda: Z)
-    cash, credit, returned, received, settled, pending = zero(), zero(), zero(), zero(), zero(), zero()
-    counted, cns = set(), set()
+    cash, credit, returned, received, settled, pending, older, later, no_bill, kept = (zero() for _ in range(10))
+    counted, cns = {}, set()
     for l in lines:
         if l.invoice_id not in counted:
-            counted.add(l.invoice_id)
             inv, rep = l.invoice, str(_sale_person(l.invoice)[0])
+            counted[l.invoice_id] = rep
             (credit if inv.payment_mode == "credit" else cash)[rep] += inv.total
             received[rep] += inv.cash_paid
             settled[rep] += inv.settled_amount or Z
             pending[rep] += inv.balance
+            kept[rep] -= inv.credited_amount or Z
 
     def took_back(l, _value):   # the credit note's whole amount, tax and all, once
         if l.credit_note_id not in cns:
             cns.add(l.credit_note_id)
             inv = l.credit_note.invoice
-            returned[str(_sale_person(inv)[0]) if inv is not None else "None"] += l.credit_note.total
+            rep = str(_sale_person(inv)[0]) if inv is not None else "None"
+            returned[rep] += l.credit_note.total
+            if inv is None:
+                no_bill[rep] += l.credit_note.total
+            elif date_from and inv.date < _as_day(date_from):
+                older[rep] += l.credit_note.total
 
     _net_of_returns(out, date_from, date_to, by_type={}, each=took_back,
                     key_of=lambda l: (str(_sale_person(l.credit_note.invoice)[0]), names.get(str(_sale_person(l.credit_note.invoice)[0]), _sale_person(l.credit_note.invoice)[1])) if l.credit_note.invoice_id else ("None", "No Sale Person"),
                     blank={})
     exact = out.pop("exact", {})
+    from apps.sales.models import CreditNote
+
+    for inv_id, on, total in CreditNote.objects.filter(status="posted", invoice_id__in=list(counted)).values_list("invoice_id", "date", "total"):
+        kept[counted[inv_id]] += total   # what their returns credited, less what that credit settled on them
+        if date_to and on > _as_day(date_to):
+            later[counted[inv_id]] += total
     paisa = Decimal("0.01")
     for r in out["rows"]:
         k = r["key"]
         # to the paisa first, so the columns add up as they read (the books keep 4 decimals: 1,542,614.31 read one short)
         c, cr, back, got, short, owed = (v.quantize(paisa) for v in (cash[k], credit[k], returned[k], received[k], settled[k], pending[k]))
+        owed += Z   # a hair below nothing read "-0.00"
         left = c + cr - back - got - short   # Net Sales = Received + settlement discount + Pending, as the row reads
+        # why Pending is not what the bills owe, a line each (owner, 16 Dec 2026: "why still owe is in nagitive?" — a rep's
+        # December read -25,215 with every bill cleared: three shops had sent back goods of November's)
+        why = [f"bills still owe {owed:,.2f}", *(f"{said} {v:,.2f}" for said, v in (("returns on older bills", older[k]), ("returned after these dates", later[k]), ("returns with no bill", no_bill[k]),
+                                                                                       ("returns kept as the shop's credit", max(kept[k], Z)), ("paid with the shop's credit", max(-kept[k], Z))) if v.quantize(paisa))]
         r.update({"cash_sale": str(c), "credit_sale": str(cr), "total_sale": str(c + cr), "returns": str(back), "net_sale": str(c + cr - back),
-                  "received": str(got), "pending": str(left), "settled": str(short), "pending_note": f"bills still owe {owed:,.2f}" if left != owed else "",
+                  "received": str(got), "pending": str(left), "settled": str(short), "pending_note": "\n".join(why) if left != owed else "",
                   "company_share": str(Decimal(r["company_share"]).quantize(paisa)), "cogs": str(Decimal(r["cogs"]).quantize(paisa)),
                   "settled_note": f"settlement discount {short:,.2f}" if short else ""})
     out["rows"].sort(key=lambda r: -Decimal(r["net_sale"]))

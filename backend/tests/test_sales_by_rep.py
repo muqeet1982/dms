@@ -498,11 +498,34 @@ def test_a_return_counts_on_the_day_the_goods_came_back(api, tenant, world):
     r = next(x for x in data["rows"] if x["label"] == "Talha")
     got = {k: D(r[k]) for k in ("cash_sale", "credit_sale", "total_sale", "returns", "net_sale", "received", "pending")}
     assert got == {"cash_sale": 400, "credit_sale": 200, "total_sale": 600, "returns": 0, "net_sale": 600, "received": 150, "pending": 450}, got
-    assert r["pending_note"] == "bills still owe 350.00" and data["notes"]["pending"] == "pending_note"
+    # with the reason, a line each (owner, 16 Dec 2026: "why still owe is in nagitive?")
+    assert r["pending_note"] == "bills still owe 350.00\nreturned after these dates 100.00" and data["notes"]["pending"] == "pending_note"
     assert D(r["qty"]) == 6 and r["invoices"] == 2
     assert data["column_lines"]
     later = next(x for x in _summary(api, timezone.localdate() + timedelta(days=40))["rows"] if x["label"] == "Talha")
     assert (D(later["total_sale"]), D(later["returns"]), D(later["net_sale"]), D(later["qty"]), later["invoices"]) == (0, 100, -100, -1, 0), later
+    assert D(later["pending"]) == -100 and later["pending_note"] == "bills still owe 0.00\nreturns on older bills 100.00", later
     assert (D(later["received"]), D(later["pending"])) == (0, -100), "the return takes 100 off what is left to collect"
     for row in (r, later):
         assert D(row["net_sale"]) == D(row["received"]) + D(row["settled"]) + D(row["pending"]), row
+
+
+def test_a_return_on_a_paid_bill_is_named_under_pending(api, tenant, world):
+    """The bill is paid in full, then goods come back: the credit stays with the shop, so Pending reads below what the bill owes (16 Dec 2026)."""
+    from apps.accounting.services import PaymentService
+    from apps.delivery.models import DeliveryNote
+    from apps.sales.models import SalesInvoice
+    from apps.sales.services import CreditNoteService
+
+    w = world
+    o = _billed(api, tenant, w, w["rep"], "4", "cash")
+    with tenant_context(tenant, tenant.owner):
+        inv = SalesInvoice.objects.get(order_id=o.pk)
+        DeliveryNote.objects.filter(order_id=o.pk).update(status="delivered")
+        PaymentService.record(direction="in", partner_type="customer", partner_id=str(w["cust"].id), amount=D("400"), method="cash",
+                              allocations=[{"document_type": "sales_invoice", "document_id": str(inv.pk), "amount": D("400")}], auto_allocate=False)
+        line = inv.lines.first()
+        CreditNoteService.post(CreditNoteService.create(customer=inv.customer, invoice=SalesInvoice.objects.get(pk=inv.pk), reason="back", lines=[
+            {"variant": line.variant, "qty": D("1"), "unit_price": str(line.unit_price), "unit_cost": str(line.unit_cost), "condition": "damaged", "restock": False}]))
+    r = next(x for x in _summary(api)["rows"] if x["label"] == "Talha")
+    assert D(r["pending"]) == -100 and r["pending_note"] == "bills still owe 0.00\nreturns kept as the shop's credit 100.00", r
