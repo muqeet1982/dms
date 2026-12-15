@@ -42,11 +42,12 @@ def test_excel_and_csv_leave_out_the_unticked_columns_and_their_totals(api, exce
     assert heads == [h for h in every if h not in ("Credit", "Returns")]
     assert [c.value for c in sheet[2]][0] == "Talha" and len([c for c in sheet[2] if c.value is not None]) == len(heads)
     first_column = [row[0].value for row in sheet.iter_rows()]
-    assert "total_sale" in first_column and not {"credit_sale", "returns"} & set(first_column), "no total of a column left out"
+    # the totals go by their column's name, not "total_sale" (16 Dec 2026)
+    assert "Total Sale" in first_column and not {"Credit", "Returns", "credit_sale", "returns"} & set(first_column), "no total of a column left out"
 
     text = api.get("/api/v1/reports/sales_by_rep", _params(on, format="csv", hide_columns="credit_sale,returns")).content.decode("utf-8-sig")
     assert "Credit" not in text.splitlines()[0] and "Net Sales" in text.splitlines()[0]
-    assert "\r\ncredit_sale," not in text and "\r\ntotal_sale," in text
+    assert "\r\nCredit," not in text and "\r\ncredit_sale," not in text and "\r\nTotal Sale," in text
 
 
 def test_print_and_pdf_leave_them_out_too(api, excel_on, world, monkeypatch):

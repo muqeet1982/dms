@@ -202,7 +202,7 @@ def to_csv(result, title=""):
     if _footer_totals(result):
         w.writerow([])
         for k, v in _footer_totals(result).items():
-            w.writerow([k, v])
+            w.writerow([_col_label(result, k), v])
     return buf.getvalue().encode("utf-8-sig")
 
 
@@ -276,7 +276,7 @@ def to_xlsx(result, title=""):
     if _footer_totals(result):
         ws.append([])
         for k, v in _footer_totals(result).items():
-            ws.append([k, float(v) if isinstance(v, str) and v.replace(".", "", 1).replace("-", "", 1).isdigit() else v])
+            ws.append([_col_label(result, k), float(v) if isinstance(v, str) and v.replace(".", "", 1).replace("-", "", 1).isdigit() else v])
 
     for i in range(1, ws.max_column + 1):   # merged group cells have no column_letter of their own
         ws.column_dimensions[_gcl(i)].width = 18

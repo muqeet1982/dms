@@ -933,9 +933,15 @@ def stock_ledger(variant=None, warehouse=None, date_from=None, date_to=None, typ
     """
     Every stock movement, oldest first, with the item's running balance (owner, 7 Dec 2026: "Stock Ledger report hid. show
     that and move to all reports" — the side menu's Stock ledger page, here now). With no product picked it is every item,
-    each row's balance that item's own in the warehouses shown. Type narrows the rows, never the balance.
+    each row's balance that item's own in the warehouses shown. Type narrows the rows, never the balance. Every movement is
+    listed: it stopped at 5,000 and its totals with it, and TDN had 8,275 — the newest were missing (16 Dec 2026).
+
+    One product, every warehouse and type: the totals also say what Sales by product sold in these dates and how much more
+    went out, and that figure opens the orders behind it with the reason of each (owner, 16 Dec 2026, see out_vs_sold).
     """
     from apps.inventory.models import StockMovement
+
+    from .out_vs_sold import explain
 
     names = dict(StockMovement.TYPES)
     want = str(type or "").strip().lower()
@@ -958,8 +964,6 @@ def stock_ledger(variant=None, warehouse=None, date_from=None, date_to=None, typ
         bal[m.variant_id] += m.qty
         if want and m.movement_type != want:
             continue
-        if len(rows) >= 5000:
-            continue
         worth = (abs(m.qty) * m.unit_cost).quantize(Decimal("0.01"))
         qty_in += m.qty if m.qty > 0 else Z
         qty_out += -m.qty if m.qty < 0 else Z
@@ -972,9 +976,14 @@ def stock_ledger(variant=None, warehouse=None, date_from=None, date_to=None, typ
     # no SKU (the item code is the same), and the Item Code and UPC under the product's name (owner, 13 Dec 2026); a file
     # keeps them as columns of their own, as Stock ageing does
     cols = ["date", "warehouse", "name", "batch", "type", "reference", "qty_in", "qty_out", "unit_cost", "value", "balance", "by"]
+    totals = {"opening": str(opening), "qty_in": str(qty_in), "qty_out": str(qty_out), "value": str(value), "closing": str(sum(bal.values(), Z))}
+    more = {}
+    if variant and not warehouse and not want:
+        more["out_vs_sold"] = tie = explain(variant, date_from, date_to)
+        totals.update({"qty_sold": tie["sold"], "out_not_sold": tie["difference"]})
     return {"columns": cols, "export_columns": [*cols[:3], "item_code", "upc", *cols[3:]], "notes": {"name": "codes"}, "column_styles": {"name": "bold"},
-            "column_labels": {"name": "Product Name", "item_code": "Item Code", "upc": "UPC"}, "text_columns": ["item_code", "upc", "batch"], "rows": rows,
-            "totals": {"opening": str(opening), "qty_in": str(qty_in), "qty_out": str(qty_out), "value": str(value), "closing": str(sum(bal.values(), Z))}}
+            "column_labels": {"name": "Product Name", "item_code": "Item Code", "upc": "UPC", "qty_sold": "Sold (Sales By Product)", "out_not_sold": "Out, Not Sold"},
+            "text_columns": ["item_code", "upc", "batch"], "rows": rows, "totals": totals, **more}
 
 
 def movement_summary(date_from=None, date_to=None, warehouse=None, **_):

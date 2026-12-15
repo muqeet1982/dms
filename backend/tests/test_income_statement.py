@@ -187,5 +187,8 @@ def test_the_downloads_read_in_the_same_order_with_each_total_once(api, excel_on
 
 def test_other_reports_still_print_their_totals_underneath(api, excel_on):
     text = api.get("/api/v1/reports/trial_balance", {"format": "csv"}).content.decode("utf-8-sig")
-    assert api.get("/api/v1/reports/trial_balance").data["totals"]
-    assert any(k in text for k in api.get("/api/v1/reports/trial_balance").data["totals"])
+    totals = api.get("/api/v1/reports/trial_balance").data["totals"]
+    assert totals
+    # by the name the screen gives them, not "total_debit" (16 Dec 2026)
+    under = [line.split(",")[0] for line in text.split("\r\n\r\n")[-1].splitlines()]
+    assert len(under) == len(totals) and not any("_" in name for name in under)
