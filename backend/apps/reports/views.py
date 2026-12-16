@@ -18,7 +18,7 @@ DATE_PARAMS = {"date_from", "date_to", "as_of", "date", "compare_from", "compare
 
 
 # what a filter holding an id names in the printed heading
-_NAMED = {"rep": ("partners", "SupplierRep"), "customer": ("partners", "Customer"), "supplier": ("partners", "Supplier"), "warehouse": ("inventory", "Warehouse"),
+_NAMED = {"rep": ("partners", "SupplierRep"), "po": ("purchasing", "PurchaseOrder"), "customer": ("partners", "Customer"), "supplier": ("partners", "Supplier"), "warehouse": ("inventory", "Warehouse"),
           "variant": ("catalog", "ProductVariant"), "category": ("catalog", "Category"), "account": ("accounting", "Account"), "cost_centre": ("accounting", "CostCentre")}
 
 

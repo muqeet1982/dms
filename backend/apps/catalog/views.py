@@ -10,6 +10,7 @@ from rest_framework.views import APIView
 
 from apps.accounts.page_permissions import extra_perm, page_perms
 from apps.core.exceptions import DomainError
+from apps.core.pagination import PickerPagination
 from apps.core.permissions import IsTenantUser, require_perm
 from apps.core.viewsets import TenantModelViewSet
 from apps.core.plan_limits import PlanLimitService
@@ -242,6 +243,7 @@ class VariantViewSet(TenantModelViewSet):
     })
     search_fields = ["name", "sku", "product__name", "barcodes__code"]
     filterset_fields = ["product", "is_active", "product__brand", "product__category", "product__supplier"]
+    pagination_class = PickerPagination
     ordering_fields = ["name", "sku", "sale_price"]
 
     def get_queryset(self):

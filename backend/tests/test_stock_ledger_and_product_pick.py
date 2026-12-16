@@ -97,3 +97,11 @@ def test_the_stock_ledger_files_carry_the_codes_but_no_sku(api, two):
     day = csv[1].split(",")[0]
     assert len(day) == 16 and day[2] == "/" and day[5] == "/" and day[10] == " ", f"a date a person reads, not {day!r}"
     assert api.get("/api/v1/reports/stock_ledger", {"format": "pdf"}).status_code == 200
+
+
+def test_the_product_search_box_loads_every_product(api, two):
+    """The page asks for 2,000 and got 500: TDN had 498 products (16 Dec 2026)."""
+    from apps.catalog.views import VariantViewSet
+
+    assert VariantViewSet.pagination_class.max_page_size >= 2000
+    assert len(api.get("/api/v1/variants", {"is_active": "true", "page_size": 2000}).data["results"]) == 2

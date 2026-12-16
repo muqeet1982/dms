@@ -260,7 +260,7 @@ class ExtReportRunView(ExtBase):
         if base == "sales_by_rep" and not summary:
             r = rows[0] if rows else {}
             summary = [{"label": labels.get(c, c), "value": str(r.get(c) or 0)} for c in
-                       ("total_sale", "cash_sale", "credit_sale", "returns", "net_sale", "received", "pending", "invoices")]
+                       ("total_sale", "cash_sale", "credit_sale", "awaiting_delivery", "delivered_sale", "returns", "net_sale", "received", "pending", "invoices")]
         month = str(params.get("granularity", "")).lower() == "month"
         columns = [{"key": c, "label": labels.get(c) or c.replace("_", " ").title(), "type": _col_type(c, rows, month)} for c in cols]
         summary = [{**card, "type": card.get("type") or _card_type(card, columns)} for card in (summary or []) if not (roles and INSIDE_RE.search(str(card.get("label", "")).lower().replace(" ", "_")))]

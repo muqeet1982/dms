@@ -326,8 +326,8 @@ def test_the_original_report_is_back_and_its_names_open_the_sheet(api, tenant, w
     issue_order(api, order.pk)
     assert api.post(f"/api/v1/sales-orders/{order.pk}/invoice", {"post": True}, format="json").status_code == 201
 
-    summary = api.get("/api/v1/reports/sales_by_rep", {"date_from": on.isoformat(), "date_to": on.isoformat()}).data
-    assert summary["columns"] == ["label", "qty", "cash_sale", "credit_sale", "total_sale", "returns", "net_sale", "received", "pending", "company_share", "cogs", "margin_pct", "invoices"], "the owner's sheet, 4 Dec 2026, with COGS and Margin % (6 Dec)"
+    summary = api.get("/api/v1/reports/sales_by_rep", {"date_from": on.isoformat(), "date_to": on.isoformat(), "delivery": "All Sales"}).data
+    assert summary["columns"] == ["label", "qty", "cash_sale", "credit_sale", "total_sale", "awaiting_delivery", "delivered_sale", "returns", "net_sale", "received", "pending", "company_share", "cogs", "margin_pct", "invoices"], "the owner's sheet, 4 Dec 2026, with COGS and Margin % (6 Dec)"
     assert summary["totals"] and not summary.get("totals_in_rows") and not summary.get("header_groups")
     row = next(r for r in summary["rows"] if r["label"] == "Talha")
     assert D(row["total_sale"]) == 400 and D(row["cash_sale"]) == 400
@@ -362,7 +362,7 @@ def _billed(api, tenant, w, rep, qty, mode, customer=None):
 
 def _summary(api, on=None):
     on = (on or timezone.localdate()).isoformat()
-    r = api.get("/api/v1/reports/sales_by_rep", {"date_from": on, "date_to": on})
+    r = api.get("/api/v1/reports/sales_by_rep", {"date_from": on, "date_to": on, "delivery": "All Sales"})
     assert r.status_code == 200, r.content
     return r.data
 
@@ -382,7 +382,7 @@ def test_the_main_report_shows_how_much_on_cash_and_how_much_on_credit(api, tena
     assert (D(anza["total_sale"]), D(anza["cash_sale"]), D(anza["credit_sale"])) == (D("300"), D("0"), D("300"))
     t = data["totals"]
     assert (D(t["total_sale"]), D(t["cash_sale"]), D(t["credit_sale"]), D(t["returns"]), D(t["net_sale"])) == (D("1000"), D("500"), D("500"), D("0"), D("1000"))
-    assert list(t) == ["label", "qty", "cash_sale", "credit_sale", "total_sale", "returns", "net_sale", "received", "pending", "company_share", "cogs", "margin_pct", "invoices"][1:]
+    assert list(t) == ["label", "qty", "cash_sale", "credit_sale", "total_sale", "awaiting_delivery", "delivered_sale", "returns", "net_sale", "received", "pending", "company_share", "cogs", "margin_pct", "invoices"][1:]
 
 
 def test_a_tax_invoice_counts_its_whole_bill(api, tenant, world):
@@ -437,8 +437,8 @@ def test_the_owners_columns(api, tenant, world):
     w = world
     _billed(api, tenant, w, w["rep"], "4", "cash")
     data = _summary(api)
-    assert data["columns"] == ["label", "qty", "cash_sale", "credit_sale", "total_sale", "returns", "net_sale", "received", "pending", "company_share", "cogs", "margin_pct", "invoices"]
-    assert [data["column_labels"][c] for c in data["columns"]] == ["Sale Person", "Net Qty", "Cash", "Credit", "Total Sale", "Returns", "Net Sales", "Received", "Pending", "Company Share", "COGS", "Margin %", "Invoices"]
+    assert data["columns"] == ["label", "qty", "cash_sale", "credit_sale", "total_sale", "awaiting_delivery", "delivered_sale", "returns", "net_sale", "received", "pending", "company_share", "cogs", "margin_pct", "invoices"]
+    assert [data["column_labels"][c] for c in data["columns"]] == ["Sale Person", "Net Qty", "Cash", "Credit", "Total Sale", "Awaiting Delivery", "Delivered Sale", "Returns", "Net Sales", "Received", "Pending", "Company Share", "COGS", "Margin %", "Invoices"]
     assert not {"gross_margin", "sales_tax", "advance_tax", "net_bill"} & set(data["totals"])
     assert not data.get("header_groups")
     row = next(r for r in data["rows"] if r["label"] == "Talha")
@@ -529,3 +529,45 @@ def test_a_return_on_a_paid_bill_is_named_under_pending(api, tenant, world):
             {"variant": line.variant, "qty": D("1"), "unit_price": str(line.unit_price), "unit_cost": str(line.unit_cost), "condition": "damaged", "restock": False}]))
     r = next(x for x in _summary(api)["rows"] if x["label"] == "Talha")
     assert D(r["pending"]) == -100 and r["pending_note"] == "bills still owe 0.00\nreturns kept as the shop's credit 100.00", r
+
+
+def test_a_sale_counts_once_its_goods_are_delivered(api, tenant, world):
+    """
+    Owner, 16 Dec 2026: "only show sale in sale by sale person report after complete orders are delivered", then "report with
+    column which can on off. all, not yet delivered, and delivered only". Total Sale is every bill, Awaiting Delivery and
+    Delivered Sale its two parts; the report opens on Delivered Sales, and Net Sales, Received and Pending follow the choice.
+    """
+    from apps.delivery.models import DeliveryNote
+
+    w = world
+    there = _billed(api, tenant, w, w["rep"], "4", "cash")
+    _billed(api, tenant, w, w["rep"], "2", "credit")
+    door = _billed(api, tenant, w, w["rep"], "1", "cash")
+    with tenant_context(tenant, tenant.owner):
+        DeliveryNote.objects.filter(order_id=there.pk).update(status="delivered")
+        DeliveryNote.objects.filter(order_id=door.pk).update(status="failed")   # nobody at the shop: it goes out again
+    on = timezone.localdate().isoformat()
+
+    def talha(**more):
+        data = api.get("/api/v1/reports/sales_by_rep", {"date_from": on, "date_to": on, **more}).data
+        r = next(x for x in data["rows"] if x["label"] == "Talha")
+        return data, {k: D(r[k]) for k in ("total_sale", "awaiting_delivery", "delivered_sale", "net_sale", "pending", "invoices", "qty")}, r
+
+    parts = {"total_sale": 700, "awaiting_delivery": 300, "delivered_sale": 400}
+    data, got, r = talha()
+    assert data["params"]["delivery"] == "Delivered Sales", "what it opens on"
+    assert got == {**parts, "net_sale": 400, "pending": 400, "invoices": 1, "qty": 4} and r["awaiting_note"] == "2 invoices"
+    assert talha(delivery="Awaiting Delivery")[1] == {**parts, "net_sale": 300, "pending": 300, "invoices": 2, "qty": 3}
+    assert talha(delivery="All Sales")[1] == {**parts, "net_sale": 700, "pending": 700, "invoices": 3, "qty": 7}
+    assert {"awaiting_delivery", "delivered_sale"} <= set(data["columns"]) and data["column_labels"]["awaiting_delivery"] == "Awaiting Delivery"
+    spec = next(x for x in api.get("/api/v1/reports").data if x["key"] == "sales_by_rep")
+    pick = next(p for p in spec["params"] if p["name"] == "delivery")
+    assert (pick["label"], pick["options"], pick["default"]) == ("Sales", ["Delivered Sales", "Awaiting Delivery", "All Sales"], "Delivered Sales")
+
+
+def test_a_sale_person_with_nothing_delivered_keeps_a_row(api, tenant, world):
+    w = world
+    _billed(api, tenant, w, w["rep"], "2", "cash")
+    on = timezone.localdate().isoformat()
+    r = next(x for x in api.get("/api/v1/reports/sales_by_rep", {"date_from": on, "date_to": on}).data["rows"] if x["label"] == "Talha")
+    assert (D(r["total_sale"]), D(r["awaiting_delivery"]), D(r["net_sale"]), D(r["pending"]), r["invoices"], r["pending_note"]) == (200, 200, 0, 0, 0, "")

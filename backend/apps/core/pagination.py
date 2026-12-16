@@ -21,6 +21,12 @@ class StandardPagination(PageNumberPagination):
         )
 
 
+class PickerPagination(StandardPagination):
+    """For a list a search box loads whole: at 500 the products past it could not be found (TDN had 498, 16 Dec 2026)."""
+
+    max_page_size = 5000
+
+
 class LedgerCursorPagination(CursorPagination):
     page_size = 100
     page_size_query_param = "page_size"

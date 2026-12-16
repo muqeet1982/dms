@@ -107,7 +107,7 @@ def test_the_daily_sale_report_shows_the_days_returns(api, tenant, world):
 
 def test_sales_by_sale_person_finds_the_rep_on_the_order(api, world):
     _a, _b, naveed, _salon = world
-    labels = {r["label"]: r for r in api.get("/api/v1/reports/sales_by_rep").data["rows"]}
+    labels = {r["label"]: r for r in api.get("/api/v1/reports/sales_by_rep", {"delivery": "All Sales"}).data["rows"]}
     assert "(staff)" not in labels and set(labels) == {"NAVEED", "No Sale Person"}
     assert labels["NAVEED"]["key"] == str(naveed.id), "the name still opens their daily sheet"
 
@@ -126,7 +126,7 @@ def test_billed_adds_up_and_same_named_reps_are_told_apart(api, tenant, world):
     _a, _b, naveed, _salon = world
     with tenant_context(tenant, tenant.owner):
         SupplierRep.objects.create(supplier=naveed.supplier, code="R-2", name="NAVEED", phone="03002220000")
-    data = api.get("/api/v1/reports/sales_by_rep").data
+    data = api.get("/api/v1/reports/sales_by_rep", {"delivery": "All Sales"}).data
     assert not {"billed", "credited"} & {*data["columns"], *data["totals"]}, "not shown (owner, 25 Nov 2026)"
     for r in data["rows"]:
         assert D(r["total_sale"]) - D(r["returns"]) == D(r["net_sale"]) == D(r["received"]) + D(r["settled"]) + D(r["pending"]), r

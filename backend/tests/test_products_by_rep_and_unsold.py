@@ -48,7 +48,7 @@ def test_products_by_sale_person(api, tenant):
     got = {(r["sale_person"], r["label"]): D(r["qty"]) for r in data["rows"]}
     assert got == {("Anza", shade.name): 1, ("NAVEED", v.name): 2, ("NAVEED", shade.name): 3}
     # Sales by Sale Person counts bills, tax and all (4 Dec 2026); with no tax here the two still agree
-    assert D(data["totals"]["net_sales"]) == D(api.get("/api/v1/reports/sales_by_rep").data["totals"]["net_sale"]), "adds up to Sales by Sale Person"
+    assert D(data["totals"]["net_sales"]) == D(api.get("/api/v1/reports/sales_by_rep", {"delivery": "All Sales"}).data["totals"]["net_sale"]), "adds up to Sales by Sale Person"
     one = api.get("/api/v1/reports/product_by_rep", {"rep": str(anza.id)}).data
     assert [(r["sale_person"], r["label"]) for r in one["rows"]] == [("Anza", shade.name)]
     spec = {r["key"]: r for r in api.get("/api/v1/reports").data}["product_by_rep"]

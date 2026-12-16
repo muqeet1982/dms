@@ -328,7 +328,17 @@ def _sold_on_credit(invoice):
     return mode == "credit" if mode else bool(invoice.customer.credit_days)
 
 
-def sales_by_rep(date_from=None, date_to=None, **_):
+DELIVERED_SALES, AWAITING_SALES, ALL_SALES = SALES_TO_SHOW = ("Delivered Sales", "Awaiting Delivery", "All Sales")
+
+
+def _awaiting_delivery(inv):
+    """Billed and not with the shop yet: the rule "never overdue while not delivered" goes by (past_due_q)."""
+    from apps.sales.models import AWAITING_DELIVERY
+
+    return bool(inv is not None and inv.delivery_note_id and inv.delivery_note.status in AWAITING_DELIVERY)
+
+
+def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
     """
     Sales by Sale Person, kept simple (owner, 4 Dec 2026, with a sheet to copy: Sale Person, Net Qty, Cash, Credit, Total
     Sale, Returns, Net Sales, Received, Pending, Company Share, Invoices). One row per sale person, in bill money (tax
@@ -347,21 +357,43 @@ def sales_by_rep(date_from=None, date_to=None, **_):
     of an older month's bill back in these dates (off Pending, and below zero when the rest is paid), back after them, or back
     on a bill already paid, which leaves the shop a credit. Net Qty, Company Share and COGS are after those returns; Margin % is before tax, as every sales report's
     (owner, 6 Dec 2026: "COGS, PCT Margin - add these column").
+
+    `delivery` (owner, 16 Dec 2026: "only show sale in sale by sale person report after complete orders are delivered",
+    "all, not yet delivered, and delivered only"): which bills the row is about from Net Sales on. The page and the phone open
+    on Delivered Sales. Total Sale is every bill in all three, with its two parts beside it:
+
+        Total Sale − Awaiting Delivery = Delivered Sale;   Delivered Sale − Returns = Net Sales = Received + Pending
+
+    On Awaiting Delivery or All Sales the last line starts from that figure instead. A bill stands in its own date's month,
+    whenever its goods reach the shop; goods refused at the door were delivered and came back, and their return takes them off.
     """
-    lines = _inv_lines(date_from, date_to).select_related("invoice__order", "invoice__customer", *SALE_PERSON_RELATED)
+    every = list(_inv_lines(date_from, date_to).select_related("invoice__order", "invoice__customer", *SALE_PERSON_RELATED))
+    shows = {DELIVERED_SALES: lambda inv: not _awaiting_delivery(inv), AWAITING_SALES: _awaiting_delivery}.get(delivery, lambda inv: True)
+    lines = [l for l in every if shows(l.invoice)]
     names = _rep_names()
-    out = _group(lines, lambda l: _sale_person(l.invoice)[0], lambda l: names.get(str(_sale_person(l.invoice)[0]), _sale_person(l.invoice)[1]))
+    person = lambda inv: names.get(str(_sale_person(inv)[0]), _sale_person(inv)[1])
+    out = _group(lines, lambda l: _sale_person(l.invoice)[0], lambda l: person(l.invoice))
     out["drill"] = {"column": "label", "report": "rep_daily_sheet", "param": "rep"}   # a rep's name opens their daily sheet
 
     def zero():
         return defaultdict(lambda: Z)
     cash, credit, returned, received, settled, pending, older, later, no_bill, kept = (zero() for _ in range(10))
-    counted, cns = {}, set()
-    for l in lines:
-        if l.invoice_id not in counted:
-            inv, rep = l.invoice, str(_sale_person(l.invoice)[0])
+    waiting, waiting_bills, seen, counted, cns = zero(), defaultdict(int), set(), {}, set()
+    have = {r["key"] for r in out["rows"]}
+    for l in every:
+        if l.invoice_id in seen:
+            continue
+        inv, rep = l.invoice, str(_sale_person(l.invoice)[0])
+        seen.add(l.invoice_id)
+        (credit if inv.payment_mode == "credit" else cash)[rep] += inv.total
+        if _awaiting_delivery(inv):
+            waiting[rep] += inv.total
+            waiting_bills[rep] += 1
+        if rep not in have:   # everyone with a bill keeps a row, with none of them shown too
+            out["rows"].append({"key": rep, "label": person(inv), "qty": "0", "sales": "0", "company_share": "0", "cogs": "0", "invoices": 0})
+            have.add(rep)
+        if shows(inv):
             counted[l.invoice_id] = rep
-            (credit if inv.payment_mode == "credit" else cash)[rep] += inv.total
             received[rep] += inv.cash_paid
             settled[rep] += inv.settled_amount or Z
             pending[rep] += inv.balance
@@ -378,8 +410,8 @@ def sales_by_rep(date_from=None, date_to=None, **_):
             elif date_from and inv.date < _as_day(date_from):
                 older[rep] += l.credit_note.total
 
-    _net_of_returns(out, date_from, date_to, by_type={}, each=took_back,
-                    key_of=lambda l: (str(_sale_person(l.credit_note.invoice)[0]), names.get(str(_sale_person(l.credit_note.invoice)[0]), _sale_person(l.credit_note.invoice)[1])) if l.credit_note.invoice_id else ("None", "No Sale Person"),
+    _net_of_returns(out, date_from, date_to, by_type={}, each=took_back, keep=lambda l: shows(l.credit_note.invoice),
+                    key_of=lambda l: (str(_sale_person(l.credit_note.invoice)[0]), person(l.credit_note.invoice)) if l.credit_note.invoice_id else ("None", "No Sale Person"),
                     blank={})
     exact = out.pop("exact", {})
     from apps.sales.models import CreditNote
@@ -392,24 +424,27 @@ def sales_by_rep(date_from=None, date_to=None, **_):
     for r in out["rows"]:
         k = r["key"]
         # to the paisa first, so the columns add up as they read (the books keep 4 decimals: 1,542,614.31 read one short)
-        c, cr, back, got, short, owed = (v.quantize(paisa) for v in (cash[k], credit[k], returned[k], received[k], settled[k], pending[k]))
+        c, cr, back, got, short, owed, wait = (v.quantize(paisa) for v in (cash[k], credit[k], returned[k], received[k], settled[k], pending[k], waiting[k]))
         owed += Z   # a hair below nothing read "-0.00"
-        left = c + cr - back - got - short   # Net Sales = Received + settlement discount + Pending, as the row reads
+        shown = {DELIVERED_SALES: c + cr - wait, AWAITING_SALES: wait}.get(delivery, c + cr)
+        left = shown - back - got - short   # Net Sales = Received + settlement discount + Pending, as the row reads
         # why Pending is not what the bills owe, a line each (owner, 16 Dec 2026: "why still owe is in nagitive?" — a rep's
         # December read -25,215 with every bill cleared: three shops had sent back goods of November's)
         why = [f"bills still owe {owed:,.2f}", *(f"{said} {v:,.2f}" for said, v in (("returns on older bills", older[k]), ("returned after these dates", later[k]), ("returns with no bill", no_bill[k]),
                                                                                        ("returns kept as the shop's credit", max(kept[k], Z)), ("paid with the shop's credit", max(-kept[k], Z))) if v.quantize(paisa))]
-        r.update({"cash_sale": str(c), "credit_sale": str(cr), "total_sale": str(c + cr), "returns": str(back), "net_sale": str(c + cr - back),
+        r.update({"cash_sale": str(c), "credit_sale": str(cr), "total_sale": str(c + cr), "awaiting_delivery": str(wait), "delivered_sale": str(c + cr - wait),
+                  "awaiting_note": f"{waiting_bills[k]} {'invoice' if waiting_bills[k] == 1 else 'invoices'}" if waiting_bills[k] else "",
+                  "returns": str(back), "net_sale": str(shown - back),
                   "received": str(got), "pending": str(left), "settled": str(short), "pending_note": "\n".join(why) if left != owed else "",
                   "company_share": str(Decimal(r["company_share"]).quantize(paisa)), "cogs": str(Decimal(r["cogs"]).quantize(paisa)),
                   "settled_note": f"settlement discount {short:,.2f}" if short else ""})
     out["rows"].sort(key=lambda r: -Decimal(r["net_sale"]))
-    out["columns"] = ["label", "qty", "cash_sale", "credit_sale", "total_sale", "returns", "net_sale", "received", "pending", "company_share", "cogs", "margin_pct", "invoices"]
+    out["columns"] = ["label", "qty", "cash_sale", "credit_sale", "total_sale", "awaiting_delivery", "delivered_sale", "returns", "net_sale", "received", "pending", "company_share", "cogs", "margin_pct", "invoices"]
     out["column_lines"] = True
-    out["column_labels"] = {"label": "Sale Person", "qty": "Net Qty", "cash_sale": "Cash", "credit_sale": "Credit", "total_sale": "Total Sale",
+    out["column_labels"] = {"label": "Sale Person", "qty": "Net Qty", "cash_sale": "Cash", "credit_sale": "Credit", "total_sale": "Total Sale", "awaiting_delivery": "Awaiting Delivery", "delivered_sale": "Delivered Sale",
                             "returns": "Returns", "net_sale": "Net Sales", "received": "Received", "pending": "Pending", "company_share": "Company Share",
                             "cogs": "COGS", "margin_pct": "Margin %", "invoices": "Invoices"}
-    out["notes"] = {"received": "settled_note", "pending": "pending_note"}
+    out["notes"] = {"received": "settled_note", "pending": "pending_note", "awaiting_delivery": "awaiting_note"}
     out["totals"] = {c: str(sum((Decimal(str(r[c])) for r in out["rows"]), Z)) for c in out["columns"][1:] if c != "margin_pct"}
     # the whole team's margin on the whole team's sales, not the rows' percentages added up
     out["totals"]["margin_pct"] = _margin_pct(exact.get("gross_margin", Z), exact.get("net_sales", Z))
@@ -845,7 +880,7 @@ def receipts_by_item(date_from=None, date_to=None, supplier=None, **_):
     """
     from apps.purchasing.models import GoodsReceiptLine, PurchaseOrderLine
 
-    lines = _window(PurchaseOrderLine.objects.exclude(po__status__in=["draft", "cancelled"]), "po__date", date_from, date_to).select_related(
+    lines = _window(PurchaseOrderLine.objects.filter(po__deleted_at__isnull=True).exclude(po__status__in=["draft", "cancelled"]), "po__date", date_from, date_to).select_related(
         "po", "po__supplier", "po__warehouse", "variant", "variant__product"
     )
     if supplier:
@@ -859,21 +894,25 @@ def receipts_by_item(date_from=None, date_to=None, supplier=None, **_):
             agg["where"].add(f"{g.bin.warehouse.code} / {g.bin.code}")
         if g.reject_reason:
             agg["reasons"].add(g.reject_reason)
+    # older receipts are not tied to their order line: theirs go on it by product (16 Dec 2026)
+    untied = {(g["grn__po_id"], g["variant_id"]): g["s"] for g in GoodsReceiptLine.objects.filter(
+        grn__status="posted", po_line__isnull=True, grn__po_id__in={l.po_id for l in lines}).order_by().values("grn__po_id", "variant_id").annotate(s=Sum("qty_accepted"))}
     rows = []
     for l in lines:
         product = l.variant.product
         per = product.packing or 1
         agg = received.get(l.pk, {"damaged": Z, "short": Z, "where": set(), "reasons": set()})
+        got = l.qty_received + untied.pop((l.po_id, l.variant_id), Z)
         ordered_box, ordered_loose = boxes_loose(l.qty_ordered, per)
-        got_box, got_loose = boxes_loose(l.qty_received, per)
+        got_box, got_loose = boxes_loose(got, per)
         rows.append({
             "po": l.po.number, "date": l.po.date, "supplier": l.po.supplier.name, "warehouse": l.po.warehouse.name,
             "item_code": product.item_code, "upc": product.upc, "sku": l.variant.sku, "name": l.variant.name,
             "per_box": str(per),
             "ordered_boxes": ordered_box, "ordered_loose": ordered_loose, "ordered_units": str(l.qty_ordered),
-            "received_boxes": got_box, "received_loose": got_loose, "received_units": str(l.qty_received),
+            "received_boxes": got_box, "received_loose": got_loose, "received_units": str(got),
             "rejected": str(agg["damaged"]), "not_received": str(agg["short"]),
-            "pending_units": str(l.qty_pending), "closed": l.closed,
+            "pending_units": str(Z if l.closed else max(l.qty_ordered - got, Z)), "closed": l.closed,
             "placed_in": ", ".join(sorted(agg["where"])) or l.po.warehouse.code,
             "reason": "; ".join(sorted(agg["reasons"])),
         })

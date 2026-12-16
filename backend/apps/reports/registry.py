@@ -3,6 +3,7 @@ ReportRegistry (§12): key → {title, area, params, query, permission}. Every r
 """
 from apps.accounting import reports as fin
 from apps.reports import operational as ops
+from apps.reports import ordered_received as received
 from apps.reports import rep_daily
 
 FIN = "accounting.view_financial_reports"
@@ -84,7 +85,8 @@ REPORTS = {
     "sales_by_customer": {"title": "Sales by customer", "area": "sales", "params": DATE_RANGE + [{"name": "customer_type", "type": "select", "options": ["", "Salon", "Retailer", "Wholesaler", "LMT", "Other"]}], "query": ops.sales_by_customer, "perm": OPS, "saved_filters": False},
     "sales_by_territory": {"title": "Sales by area", "area": "sales", "params": DATE_RANGE, "query": ops.sales_by_territory, "perm": OPS},
     "sales_by_route": {"title": "Sales by route", "area": "sales", "params": DATE_RANGE, "query": ops.sales_by_route, "perm": OPS},
-    "sales_by_rep": {"title": "Sales by Sale Person", "area": "sales", "params": DATE_RANGE, "query": ops.sales_by_rep, "perm": OPS},
+    "sales_by_rep": {"title": "Sales by Sale Person", "area": "sales", "params": DATE_RANGE + [
+        {"name": "delivery", "type": "select", "label": "Sales", "options": list(ops.SALES_TO_SHOW), "default": ops.DELIVERED_SALES}], "query": ops.sales_by_rep, "perm": OPS},
     "product_by_rep": {"title": "Products by Sale Person", "area": "sales", "params": DATE_RANGE + [{"name": "rep", "type": "rep", "label": "Sale Person"}], "query": ops.product_by_rep, "perm": OPS},
     "rep_daily_sheet": {"title": "Sales by Sale Person — daily sheet", "area": "sales", "params": DATE_RANGE + [{"name": "rep", "type": "rep", "label": "Sale Person"}], "query": rep_daily.daily_sheet, "perm": OPS},
     "out_of_area_activity": {"title": "Out-of-area activity (working areas)", "area": "sales", "params": DATE_RANGE + [{"name": "rep", "type": "rep", "label": "Sale Person"}], "query": ops.out_of_area_activity, "perm": OPS},
@@ -98,6 +100,13 @@ REPORTS = {
     "rejected_orders": {"title": "Rejected / cancelled orders", "area": "sales", "params": DATE_RANGE, "query": ops.rejected_orders, "perm": OPS},
     "scheme_cost": {"title": "Scheme cost", "area": "sales", "params": DATE_RANGE, "query": ops.scheme_cost, "perm": OPS},
     # ---- purchasing
+    # owner, 16 Dec 2026: ordered by PO against what came, with PO, supplier and product to search; opens on every order
+    "ordered_vs_received": {"title": "Ordered vs Received (Purchase Orders)", "area": "purchasing", "params": [
+        {"name": "date_from", "type": "date", "default": ""}, {"name": "date_to", "type": "date", "default": ""},
+        {"name": "po", "type": "po", "label": "PO", "multi": True}, {"name": "supplier", "type": "supplier", "label": "Supplier", "multi": True}, PRODUCTS,
+        {"name": "status", "type": "select", "label": "Status", "options": ["", *received.STATUSES]}, *WAREHOUSE,
+        {"name": "show", "type": "select", "label": "Show", "options": list(received.VIEWS), "default": received.PRODUCT_WISE}],
+        "query": received.ordered_vs_received, "perm": OPS},
     "purchase_register": {"title": "Purchase register", "area": "purchasing", "params": DATE_RANGE + [{"name": "supplier", "type": "supplier"}], "query": ops.purchase_register, "perm": OPS},
     "grn_register": {"title": "GRN register", "area": "purchasing", "params": DATE_RANGE, "query": ops.grn_register, "perm": OPS},
     "receipts_by_item": {"title": "Purchase receipts by item (boxes received, rejected, still due)", "area": "purchasing", "params": DATE_RANGE + [{"name": "supplier", "type": "supplier"}], "query": ops.receipts_by_item, "perm": OPS},
