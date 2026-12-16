@@ -338,6 +338,26 @@ def _awaiting_delivery(inv):
     return bool(inv is not None and inv.delivery_note_id and inv.delivery_note.status in AWAITING_DELIVERY)
 
 
+def _sale_day_q(date_from, date_to):
+    """Invoice lines whose sale falls in the dates: the day the goods reached the shop, or the bill's own date while they have
+    not (or where no delivery day is kept). Owner, 16 Dec 2026, a bill of 30 Nov delivered on 2 Dec: "deliver for now"."""
+    from apps.delivery.models import DeliveryNote
+    from apps.sales.models import AWAITING_DELIVERY
+
+    def within(field):
+        q = Q()
+        if date_from:
+            q &= Q(**{f"{field}__gte": date_from})
+        if date_to:
+            q &= Q(**{f"{field}__lte": date_to})
+        return q
+
+    note = "invoice__delivery_note"
+    there = Q(**{f"{note}__delivered_at__isnull": False, f"{note}__status__in": [s for s, _n in DeliveryNote.STATUS if s not in AWAITING_DELIVERY]})
+    not_there = Q(**{f"{note}__isnull": True}) | Q(**{f"{note}__delivered_at__isnull": True}) | Q(**{f"{note}__status__in": AWAITING_DELIVERY})
+    return (there & within(f"{note}__delivered_at__date")) | (not_there & within("invoice__date"))
+
+
 def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
     """
     Sales by Sale Person, kept simple (owner, 4 Dec 2026, with a sheet to copy: Sale Person, Net Qty, Cash, Credit, Total
@@ -364,10 +384,13 @@ def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
 
         Total Sale − Awaiting Delivery = Delivered Sale;   Delivered Sale − Returns = Net Sales = Received + Pending
 
-    On Awaiting Delivery or All Sales the last line starts from that figure instead. A bill stands in its own date's month,
-    whenever its goods reach the shop; goods refused at the door were delivered and came back, and their return takes them off.
+    On Awaiting Delivery or All Sales the last line starts from that figure instead. A delivered bill counts on the day its
+    goods reached the shop, one still waiting on its own date (owner, 16 Dec 2026, see _sale_day_q); All Sales goes by the
+    bills' dates alone, as every other sales report does, to compare with them. Goods refused at the door were delivered and
+    came back, and their return takes them off.
     """
-    every = list(_inv_lines(date_from, date_to).select_related("invoice__order", "invoice__customer", *SALE_PERSON_RELATED))
+    by_bill = delivery not in (DELIVERED_SALES, AWAITING_SALES)
+    every = list((_inv_lines(date_from, date_to) if by_bill else _inv_lines(None, None).filter(_sale_day_q(date_from, date_to))).select_related("invoice__order", "invoice__customer", *SALE_PERSON_RELATED))
     shows = {DELIVERED_SALES: lambda inv: not _awaiting_delivery(inv), AWAITING_SALES: _awaiting_delivery}.get(delivery, lambda inv: True)
     lines = [l for l in every if shows(l.invoice)]
     names = _rep_names()
@@ -407,7 +430,7 @@ def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
             returned[rep] += l.credit_note.total
             if inv is None:
                 no_bill[rep] += l.credit_note.total
-            elif date_from and inv.date < _as_day(date_from):
+            elif inv.pk not in counted:
                 older[rep] += l.credit_note.total
 
     _net_of_returns(out, date_from, date_to, by_type={}, each=took_back, keep=lambda l: shows(l.credit_note.invoice),
@@ -418,7 +441,7 @@ def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
 
     for inv_id, on, total in CreditNote.objects.filter(status="posted", invoice_id__in=list(counted)).values_list("invoice_id", "date", "total"):
         kept[counted[inv_id]] += total   # what their returns credited, less what that credit settled on them
-        if date_to and on > _as_day(date_to):
+        if (date_to and on > _as_day(date_to)) or (date_from and on < _as_day(date_from)):
             later[counted[inv_id]] += total
     paisa = Decimal("0.01")
     for r in out["rows"]:

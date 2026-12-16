@@ -571,3 +571,30 @@ def test_a_sale_person_with_nothing_delivered_keeps_a_row(api, tenant, world):
     on = timezone.localdate().isoformat()
     r = next(x for x in api.get("/api/v1/reports/sales_by_rep", {"date_from": on, "date_to": on}).data["rows"] if x["label"] == "Talha")
     assert (D(r["total_sale"]), D(r["awaiting_delivery"]), D(r["net_sale"]), D(r["pending"]), r["invoices"], r["pending_note"]) == (200, 200, 0, 0, 0, "")
+
+
+def test_a_delivered_sale_counts_on_its_delivery_day(api, tenant, world):
+    """Owner, 16 Dec 2026, asked which month a bill of 30 Nov delivered on 2 Dec counts in: "deliver for now". All Sales stays on the bills' dates."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from apps.delivery.models import DeliveryNote
+    from apps.sales.models import SalesInvoice
+
+    w = world
+    crossed, waits = _billed(api, tenant, w, w["rep"], "4", "cash"), _billed(api, tenant, w, w["rep"], "2", "cash")
+    with tenant_context(tenant, tenant.owner):
+        SalesInvoice.objects.filter(order_id__in=[crossed.pk, waits.pk]).update(date="2026-11-30")
+        # ten past midnight on 2 December here is still 1 December in UTC
+        DeliveryNote.objects.filter(order_id=crossed.pk).update(status="delivered", delivered_at=datetime(2026, 12, 2, 0, 10, tzinfo=ZoneInfo("Asia/Karachi")))
+
+    def month(a, b, **more):
+        t = api.get("/api/v1/reports/sales_by_rep", {"date_from": a, "date_to": b, **more}).data["totals"]
+        return tuple(D(t[k]) for k in ("total_sale", "awaiting_delivery", "delivered_sale", "net_sale"))
+
+    assert month("2026-11-01", "2026-11-30") == (200, 200, 0, 0), "November keeps the one still waiting"
+    assert month("2026-12-01", "2026-12-31") == (400, 0, 400, 400)
+    assert month("2026-12-02", "2026-12-02") == (400, 0, 400, 400) and month("2026-12-01", "2026-12-01") == (0, 0, 0, 0)
+    assert month("2026-11-01", "2026-11-30", delivery="Awaiting Delivery") == (200, 200, 0, 200)
+    assert month("2026-11-01", "2026-11-30", delivery="All Sales") == (600, 200, 400, 600)
+    assert month("2026-12-01", "2026-12-31", delivery="All Sales") == (0, 0, 0, 0)
