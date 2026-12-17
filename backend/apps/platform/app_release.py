@@ -214,6 +214,11 @@ def _current(platform):
     return rel
 
 
+def play_store_url():
+    """Where the website sends people for the app (owner, 17 Dec 2026: "only give … playstore NOT the apk")."""
+    return f"https://play.google.com/store/apps/details?id={mobile_app_config()['android_package'] or 'pk.invoiceflow.dms'}"
+
+
 class PublicAppInfoView(APIView):
     """Public: current build info for the QR modal / get-app page."""
 
@@ -223,7 +228,9 @@ class PublicAppInfoView(APIView):
     def get(self, request, platform="android"):
         rel = MobileAppRelease.objects.filter(platform=platform, is_current=True).first() or MobileAppRelease.objects.filter(platform=platform).first()
         cfg = mobile_app_config()
-        identity = {"package_name": cfg["android_package"], "scheme": cfg["scheme"], "app_login_url": f"{settings.PUBLIC_BASE_URL}/app-login", "app_links_ready": bool(cfg["android_package"] and cfg["sha256_fingerprints"])}
+        play = play_store_url() if platform == "android" else ""
+        identity = {"play_url": play, "play_qr_url": f"{settings.PUBLIC_BASE_URL}/api/v1/app/{platform}/qr.png?target=play" if play else "",
+                    "package_name": cfg["android_package"], "scheme": cfg["scheme"], "app_login_url": f"{settings.PUBLIC_BASE_URL}/app-login", "app_links_ready": bool(cfg["android_package"] and cfg["sha256_fingerprints"])}
         if rel is None:
             return Response({"available": False, "platform": platform, "page_url": public_download_url(platform), **identity})
         return Response({
@@ -261,7 +268,9 @@ class PublicAppQrView(APIView):
         import segno
 
         target = request.query_params.get("target") or public_download_url(platform)
-        if not target.startswith(settings.PUBLIC_BASE_URL):
+        if target == "play" and platform == "android":
+            target = play_store_url()
+        elif not target.startswith(settings.PUBLIC_BASE_URL):
             target = public_download_url(platform)
         buf = io.BytesIO()
         segno.make(target, error="m").save(buf, kind="png", scale=int(request.query_params.get("scale", 8)), border=2, dark="#202C4B")

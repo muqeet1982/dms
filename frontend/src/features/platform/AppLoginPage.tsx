@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/api/client";
-import { useAppInfo, copyText } from "@/components/layout/AppQrModal";
+import { PlayStoreButton, copyText, useAppInfo } from "@/components/layout/AppQrModal";
 
 const isAndroid = () => /android/i.test(navigator.userAgent);
 const isPhone = () => /android|iphone|ipad|ipod/i.test(navigator.userAgent);
@@ -10,7 +10,7 @@ const isPhone = () => /android|iphone|ipad|ipod/i.test(navigator.userAgent);
 /**
  * Public landing page encoded in the "log in on phone" QR code (https://…/app-login?t=…).
  * Scanned with the DMS app → the app handles it itself. Scanned with the phone camera → this page opens:
- * it tries to hand the token to the installed app (deep link / Android intent), otherwise offers the APK download.
+ * it tries to hand the token to the installed app (deep link / Android intent), otherwise offers the app on Google Play.
  */
 export function AppLoginPage() {
   const [sp] = useSearchParams();
@@ -22,11 +22,11 @@ export function AppLoginPage() {
   const st = status.data?.status as string | undefined;
   const scheme = d?.scheme || "dms";
   const deepLink = `${scheme}://login?t=${encodeURIComponent(token)}`;
-  // Android Chrome: an intent URL opens the app when installed and falls back to the download page when it is not.
+  // Android Chrome: an intent URL opens the app when installed and falls back to Google Play when it is not.
   const intentUrl = useMemo(() => {
-    const fallback = encodeURIComponent(`${window.location.origin}/get-app`);
+    const fallback = encodeURIComponent(d?.play_url || `${window.location.origin}/get-app`);
     return d?.package_name ? `intent://login?t=${encodeURIComponent(token)}#Intent;scheme=${scheme};package=${d.package_name};S.browser_fallback_url=${fallback};end` : deepLink;
-  }, [d?.package_name, scheme, token, deepLink]);
+  }, [d?.package_name, d?.play_url, scheme, token, deepLink]);
   const openApp = () => { setTried(true); window.location.href = isAndroid() ? intentUrl : deepLink; };
   useEffect(() => { if (token && isPhone() && d && st === "pending" && !tried) { const t = setTimeout(openApp, 600); return () => clearTimeout(t); } }, [token, d, st]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -44,8 +44,7 @@ export function AppLoginPage() {
               {!isPhone() && <div className="alert alert-info fs-13">Open this link on your <strong>phone</strong> — or scan the QR code with the DMS app there.</div>}
               <p className="text-muted fs-13">If the DMS app is installed it opens and signs you in automatically. Otherwise install it first:</p>
               <button className="btn btn-primary btn-lg w-100 mb-2" onClick={openApp}><i className="ti ti-device-mobile me-2" />Open in the DMS app</button>
-              {d?.available && <a className="btn btn-outline-primary w-100 mb-2" href={d.download_url}><i className="ti ti-download me-1" />Don't have the app? Download APK ({d.size_mb} MB)</a>}
-              {d && !d.available && <div className="alert alert-warning fs-13">No Android build is published yet — ask your administrator.</div>}
+              {d?.play_url && <PlayStoreButton url={d.play_url} className="btn btn-outline-primary w-100 mb-2" />}
               <button className="btn btn-outline-secondary w-100 mb-3" onClick={() => copyText(window.location.href)}><i className="ti ti-copy me-1" />Copy this link</button>
               <div className="text-start fs-13 border rounded p-3 bg-light">
                 <div className="fw-semibold mb-1">After installing</div>

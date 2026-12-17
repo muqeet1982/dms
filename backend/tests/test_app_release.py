@@ -40,7 +40,12 @@ def test_delete_removes_apk_file(admin_api, media):
     r = admin_api.delete(f"/api/v1/platform/app-releases/{old['id']}")
     assert r.status_code == 204
     assert [p.name for p in apps_dir.iterdir()] == [rel["file_name"]]
-    assert admin_api.get("/api/v1/app/android").data["version"] == "1.0"
+    info = admin_api.get("/api/v1/app/android").data
+    assert info["version"] == "1.0"
+    # the website offers Google Play, never the APK (owner, 17 Dec 2026)
+    assert info["play_url"] == "https://play.google.com/store/apps/details?id=pk.invoiceflow.dms" and info["play_qr_url"].endswith("/qr.png?target=play")
+    play, page = admin_api.get("/api/v1/app/android/qr.png?target=play"), admin_api.get("/api/v1/app/android/qr.png")
+    assert play.status_code == 200 and play["Content-Type"] == "image/png" and play.content != page.content
 
 
 def test_purge_old_keeps_current_and_sweeps_orphans(admin_api, media):

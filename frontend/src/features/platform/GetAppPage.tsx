@@ -1,7 +1,6 @@
-import { useAppInfo, copyText } from "@/components/layout/AppQrModal";
-import { date } from "@/lib/format";
+import { PlayStoreButton, copyText, useAppInfo } from "@/components/layout/AppQrModal";
 
-/** Public page the QR code points to: big download button + install steps. No login needed. */
+/** Public page of the app: to Google Play, no APK (owner, 17 Dec 2026). No login needed. */
 export function GetAppPage() {
   const info = useAppInfo();
   const d = info.data;
@@ -13,23 +12,12 @@ export function GetAppPage() {
           <h4 className="mb-1">DMS Mobile App</h4>
           <p className="text-muted fs-13">Orders, deliveries and collections on your phone</p>
           {info.isLoading && <div className="text-muted py-3">Loading…</div>}
-          {d && !d.available && <div className="alert alert-warning">No Android build is available yet. Please check back later.</div>}
-          {d?.available && (
+          {d && !d.play_url && <div className="alert alert-warning">The app is not on Google Play yet.</div>}
+          {d?.play_url && (
             <>
-              <div className="fs-13 mb-3">Android · version <strong>{d.version}</strong>{d.build_number ? ` (${d.build_number})` : ""} · {d.size_mb} MB · {date(d.released_at)}</div>
-              <a className="btn btn-primary btn-lg w-100 mb-2" href={d.download_url}><i className="ti ti-download me-2" />Download APK</a>
-              <button className="btn btn-outline-secondary w-100 mb-3" onClick={() => copyText(d.page_url)}><i className="ti ti-copy me-1" />Copy this link</button>
-              <div className="text-start fs-13 border rounded p-3 bg-light">
-                <div className="fw-semibold mb-1">How to install</div>
-                <ol className="ps-3 mb-0" style={{ listStyle: "decimal" }}>
-                  <li>Tap <strong>Download APK</strong> and open the downloaded file.</li>
-                  <li>If asked, allow installs from this source (browser / Files).</li>
-                  <li>Tap <strong>Install</strong>, then open the app and sign in with your DMS login.</li>
-                </ol>
-              </div>
-              {d.notes && <div className="text-start fs-12 text-muted mt-3"><strong>What's new:</strong> {d.notes}</div>}
-              <div className="d-none d-md-block mt-3"><img src={`${d.qr_url}?scale=5`} alt="QR" style={{ width: 140, height: 140, imageRendering: "pixelated" }} /><div className="fs-11 text-muted">Scan on your phone</div></div>
-              <div className="fs-11 text-muted mt-2 font-monospace text-break">sha256 {d.sha256}</div>
+              <PlayStoreButton url={d.play_url} className="btn btn-primary btn-lg w-100 mb-2" />
+              <button className="btn btn-outline-secondary w-100" onClick={() => copyText(d.play_url)}><i className="ti ti-copy me-1" />Copy link</button>
+              <div className="d-none d-md-block mt-3"><img src={`${d.play_qr_url}&scale=5`} alt="QR code of the app on Google Play" style={{ width: 140, height: 140, imageRendering: "pixelated" }} /><div className="fs-11 text-muted">Scan on your phone</div></div>
             </>
           )}
         </div>

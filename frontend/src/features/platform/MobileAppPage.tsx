@@ -57,7 +57,7 @@ export function MobileAppPage() {
   return (
     <>
       <PageHeader title="Mobile app (Android APK)" crumbs={[]} />
-      <Alert kind="info">Upload each new Android build here. The <strong>current</strong> build is what the QR code (top-bar icon) and the public link <code>{cur?.page_url}</code> serve to phones. Users install it directly (sideload) — no Play Store needed.</Alert>
+      <Alert kind="info">The website gives people the app on Google Play only. Builds uploaded here are not shown to them.</Alert>
       <div className="row g-3 mb-3">
         <div className="col-md-7">
           <div className="card h-100"><div className="card-header"><strong>Upload a new build</strong></div><div className="card-body">

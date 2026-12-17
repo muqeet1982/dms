@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/api/client";
 import { toast } from "@/lib/toast";
@@ -50,8 +49,8 @@ export function QrLoginModal({ open, onClose }: { open: boolean; onClose: () => 
               <div className="fs-13 mt-3 mb-1">Open the <strong>DMS app</strong> on your phone → <strong>Scan QR to log in</strong>. No username or password needed.</div>
               <div className="fs-12 text-muted">{expired ? "Codes last 5 minutes." : <>Valid for <span className="font-monospace fw-semibold">{mm}:{ss}</span> · one-time use · anyone who scans it signs in as you</>}</div>
               <div className="fs-12 mt-3 border-top pt-2">
-                No app on the phone yet? Scan with the phone <em>camera</em> instead — it opens a page with the download link — or get it at{" "}
-                <Link to="/get-app" target="_blank">{info.data?.page_url?.replace(/^https?:\/\//, "") || "/get-app"}</Link>.
+                No app on the phone yet?{" "}
+                <a href={info.data?.play_url || "/get-app"} target="_blank" rel="noopener noreferrer">Get it on Google Play</a>.
               </div>
             </>
           )}
