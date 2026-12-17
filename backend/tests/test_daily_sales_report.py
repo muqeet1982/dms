@@ -51,7 +51,7 @@ def test_the_daily_sale_report(api, world):
     spec = {r["key"]: r for r in api.get("/api/v1/reports").data}["daily_sales"]
     assert spec["title"] == "Daily sale report"
     data = api.get("/api/v1/reports/daily_sales").data                  # opens on today
-    assert data["columns"] == ["date", "type", "invoice", "customer", "sale_person", "payment_status", "total", "discount", "discount_pct", "tax", "grand_total", "pdf"]
+    assert data["columns"] == ["date", "type", "invoice", "customer", "sale_person", "payment_status", "total", "discount", "discount_pct", "tax", "grand_total", "delivered_sale", "awaiting_delivery", "pdf"]
     assert data["column_labels"]["invoice"] == "Invoice / Return No"
     rows = {r["invoice"]: r for r in data["rows"]}
     ra, rb = rows[a["number"]], rows[b["number"]]
@@ -66,7 +66,7 @@ def test_the_daily_sale_report(api, world):
     for r in data["rows"]:
         assert D(r["total"]) - D(r["discount"]) + D(r["tax"]) == D(r["grand_total"]), r
     cards = {c["label"]: c for c in data["summary"]}
-    assert D(cards["Sales"]["value"]) == D("420") and D(cards["Received"]["value"]) == D("100") and D(cards["Outstanding"]["value"]) == D("320")
+    assert D(cards["Total sale"]["value"]) == D("420") and D(cards["Received"]["value"]) == D("100") and D(cards["Outstanding"]["value"]) == D("320")
     assert D(cards["Returns"]["value"]) == 0 and D(cards["Net sales"]["value"]) == D("420")
     assert D(data["totals"]["grand_total"]) == D("420") and D(data["totals"]["discount"]) == D("30")
     assert "pdf" not in data["export_columns"], "no button column in the spreadsheet"
@@ -151,7 +151,7 @@ def test_sales_by_customer_takes_returns_off(api, tenant, world):
         CreditNoteService.post(CreditNoteService.create(customer=inv.customer, invoice=inv, reason="all back",
                                                         lines=[{"variant": line.variant, "qty": "1", "unit_price": str(line.unit_price), "unit_cost": str(cost), "condition": "good", "restock": True}]))
     data = api.get("/api/v1/reports/sales_by_customer").data
-    assert data["columns"][:7] == ["label", "qty", "sales", "returns", "net_sales", "company_share", "cogs"]
+    assert data["columns"][:9] == ["label", "qty", "sales", "delivered_sale", "awaiting_delivery", "returns", "net_sales", "company_share", "cogs"]
     row = {r["label"]: r for r in data["rows"]}["Shine Salon"]
     assert (D(row["sales"]), D(row["returns"]), D(row["net_sales"]), D(row["qty"]), D(row["cogs"])) == (D("150"), D("150"), D("0"), D("0"), D("0")), row
     assert D(data["totals"]["net_sales"]) == D("270") and D(data["totals"]["returns"]) == D("150")
@@ -177,6 +177,32 @@ def test_every_grouped_sales_report_takes_returns_off(api, tenant, world):
     for key in ("sales_by_product", "sales_by_brand", "sales_by_supplier", "sales_by_territory", "sales_by_route", "gross_margin_by_supplier"):
         data = api.get(f"/api/v1/reports/{key}").data
         t = data["totals"]
-        assert data["columns"][2:5] == ["sales", "returns", "net_sales"], key
+        assert data["columns"][2:7] == ["sales", "delivered_sale", "awaiting_delivery", "returns", "net_sales"], key
         assert (D(t["sales"]), D(t["returns"]), D(t["net_sales"])) == (D("420"), D("150"), D("270")), (key, t)
         assert D(t["gross_margin"]) == D(t["net_sales"]) - D(t["cogs"]), key
+
+
+def test_every_sales_report_splits_delivered_from_awaiting(api, world):
+    """Owner, 17 Dec 2026: the total sale, what is actually delivered, and what is still pending, on these reports and the others."""
+    a, b, _naveed, _salon = world                              # 270 and 150, both issued and on the road
+    from apps.sales.models import SalesInvoice
+
+    reports = ["sales_by_customer", "sales_by_product", "sales_by_brand", "sales_by_supplier", "sales_by_territory", "sales_by_route", "sales_by_period", "product_by_rep"]
+
+    def split(key, sale="sales"):
+        t = api.get(f"/api/v1/reports/{key}").data["totals"]
+        return D(t[sale]), D(t["delivered_sale"]), D(t["awaiting_delivery"])
+
+    for key in reports:
+        assert split(key) == (D("420"), D("0"), D("420")), key
+    inv = SalesInvoice.all_objects.get(pk=b["id"])
+    assert api.post(f"/api/v1/sales-orders/{inv.order_id}/mark-delivered", {}, format="json").status_code == 200
+    for key in reports:
+        assert split(key) == (D("420"), D("150"), D("270")), key
+        data = api.get(f"/api/v1/reports/{key}").data
+        assert (data["column_labels"]["sales"], data["column_labels"]["delivered_sale"], data["column_labels"]["awaiting_delivery"]) == ("Total Sale", "Delivered Sale", "Awaiting Delivery")
+    assert split("daily_sales", "grand_total") == (D("420"), D("150"), D("270"))
+    daily = api.get("/api/v1/reports/daily_sales").data
+    cards = {c["label"]: D(c["value"]) for c in daily["summary"]}
+    assert (cards["Total sale"], cards["Delivered"], cards["Undelivered"]) == (D("420"), D("150"), D("270"))
+    assert {r["invoice"]: D(r["awaiting_delivery"]) for r in daily["rows"]} == {a["number"]: D("270"), b["number"]: D("0")}

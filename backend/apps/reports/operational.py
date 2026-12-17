@@ -40,7 +40,7 @@ def _as_day(v):
 def _inv_lines(date_from, date_to, **filters):
     from apps.sales.models import SalesInvoiceLine
 
-    qs = SalesInvoiceLine.objects.filter(invoice__status__in=["posted", "partially_paid", "paid", "overdue", "returned"]).select_related("invoice", "variant", "variant__product", "variant__product__brand", "variant__product__supplier", "invoice__customer", "invoice__rep")
+    qs = SalesInvoiceLine.objects.filter(invoice__status__in=["posted", "partially_paid", "paid", "overdue", "returned"]).select_related("invoice", "variant", "variant__product", "variant__product__brand", "variant__product__supplier", "invoice__customer", "invoice__rep", "invoice__delivery_note")
     qs = _window(qs, "invoice__date", date_from, date_to)
     return qs.filter(scope.invoice_q("invoice__")).filter(scope.lines_q()).filter(**filters)
 
@@ -149,7 +149,7 @@ def _sales_totals(out, keys):
     return {**totals, "margin_pct": pct} if pct else totals
 
 
-MARGIN_LABELS = {"qty": "Net Qty", "net_sales": "Net Sales", "cogs": "COGS", "margin_pct": "Margin %"}
+MARGIN_LABELS = {"qty": "Net Qty", "sales": "Total Sale", "delivered_sale": "Delivered Sale", "awaiting_delivery": "Awaiting Delivery", "net_sales": "Net Sales", "cogs": "COGS", "margin_pct": "Margin %"}
 
 
 def _group(rows, key_fn, label_fn, extra_fn=None):
@@ -158,7 +158,7 @@ def _group(rows, key_fn, label_fn, extra_fn=None):
     company pays its part of it: Waqas Traders' 7% was 3 of ours and 4 of Keune's, and the report took all 7 as ours — 3.20%
     for a sale that made 7.50% (owner, 25 Nov 2026). The income statement's gross profit counts it the same way.
     """
-    out = defaultdict(lambda: {"qty": Z, "sales": Z, "share": Z, "cogs": Z, "invoices": set()})
+    out = defaultdict(lambda: {"qty": Z, "sales": Z, "waiting": Z, "share": Z, "cogs": Z, "invoices": set()})
     funded = _company_per_unit(l.invoice_id for l in rows)
     for l in rows:
         k = key_fn(l)
@@ -168,11 +168,13 @@ def _group(rows, key_fn, label_fn, extra_fn=None):
             r["extra"] = extra_fn(l)
         r["qty"] += l.qty
         r["sales"] += _net_sales(l)
+        if _awaiting_delivery(l.invoice):
+            r["waiting"] += _net_sales(l)
         r["share"] += _q4(funded.get((l.invoice_id, l.variant_id), Z) * l.qty)
         r["cogs"] += (l.qty + l.free_qty) * l.unit_cost   # free goods cost what they cost — as the invoice's COGS journal books them
         r["invoices"].add(l.invoice_id)
-    result = [{"key": str(k), "label": r["label"], "qty": str(r["qty"]), "sales": str(r["sales"]), "company_share": str(r["share"]), "cogs": str(r["cogs"]),
-               "invoices": len(r["invoices"]), **r.get("extra", {})} for k, r in out.items()]
+    result = [{"key": str(k), "label": r["label"], "qty": str(r["qty"]), "sales": str(r["sales"]), "delivered_sale": str(r["sales"] - r["waiting"]), "awaiting_delivery": str(r["waiting"]),
+               "company_share": str(r["share"]), "cogs": str(r["cogs"]), "invoices": len(r["invoices"]), **r.get("extra", {})} for k, r in out.items()]
     return {"columns": [], "rows": result, "totals": {}}   # columns, margin and totals come once the returns are off (_net_of_returns)
 
 
@@ -261,7 +263,7 @@ def _net_of_returns(out, date_from, date_to, by_type, key_of=None, blank=None, k
     have = {r["key"] for r in out["rows"]}
     for k, b in back.items():
         if k not in have:
-            out["rows"].append({"key": k, "label": b["name"], "qty": "0", "sales": "0", "company_share": "0", "cogs": "0", "invoices": 0, **b["extra"], **(blank or {})})
+            out["rows"].append({"key": k, "label": b["name"], "qty": "0", "sales": "0", "delivered_sale": "0", "awaiting_delivery": "0", "company_share": "0", "cogs": "0", "invoices": 0, **b["extra"], **(blank or {})})
     exact = {"net_sales": Z, "company_share": Z, "cogs": Z, "gross_margin": Z}
     for r in out["rows"]:
         b = back.get(r["key"], {"value": Z, "share": Z, "cost": Z, "qty": Z})
@@ -276,8 +278,10 @@ def _net_of_returns(out, date_from, date_to, by_type, key_of=None, blank=None, k
     out["exact"] = exact
 
 
-SALES_COLUMNS = ["label", "qty", "sales", "returns", "net_sales", "company_share", "cogs", "gross_margin", "margin_pct", "invoices"]
-SALES_TOTALS = ("sales", "returns", "net_sales", "company_share", "cogs", "gross_margin")
+# Total Sale = Delivered Sale + Awaiting Delivery, and Total Sale − Returns = Net Sales, on every sales report (owner, 17 Dec 2026:
+# "total sale and sale what actually delivered and what is pending … in these 3 and other reports as well")
+SALES_COLUMNS = ["label", "qty", "sales", "delivered_sale", "awaiting_delivery", "returns", "net_sales", "company_share", "cogs", "gross_margin", "margin_pct", "invoices"]
+SALES_TOTALS = ("sales", "delivered_sale", "awaiting_delivery", "returns", "net_sales", "company_share", "cogs", "gross_margin")
 
 
 def _with_returns(out, date_from, date_to, key_of, by_type=None):
@@ -649,9 +653,14 @@ def daily_sales(date_from=None, date_to=None, rep=None, payment_status=None, sho
     sales_too = show in (None, "", "Sales and returns", "Sales only")
     returns_too = show in (None, "", "Sales and returns", "Returns only") and not payment_status
     rows = []
+
+    def by_delivery(inv, amount):   # Delivered Sale + Awaiting Delivery = Grand Total on every row, a return's too
+        waits = _awaiting_delivery(inv)
+        return {"delivered_sale": str(Z if waits else amount), "awaiting_delivery": str(amount if waits else Z)}
+
     sold = Z
-    received = pending = Z
-    n_sales = 0
+    received = pending = waiting = Z
+    n_sales = n_waiting = 0
     if sales_too:
         qs = SalesInvoice.objects.filter(status__in=list(PAYMENT_STATUS)).filter(scope.invoice_q()).select_related("customer", "rep", "order__rep", "order__trip__rep", "delivery_note__trip__rep")
         qs = _window(qs, "date", date_from, date_to)
@@ -665,12 +674,15 @@ def daily_sales(date_from=None, date_to=None, rep=None, payment_status=None, sho
             rows.append({"date": inv.date, "type": "Sale", "invoice": inv.number, "invoice_id": str(inv.pk), "customer": inv.customer.name, "sale_person": names.get(str(rep_id), person),
                          "payment_status": PAYMENT_STATUS[inv.status], "total": str(inv.subtotal), "discount": str(inv.discount),
                          "discount_pct": _pct_off(inv.discount_pct, inv.discount, inv.subtotal),
-                         "tax": str(inv.total - (inv.subtotal - inv.discount)), "grand_total": str(inv.total), "pdf": "PDF",
+                         "tax": str(inv.total - (inv.subtotal - inv.discount)), "grand_total": str(inv.total), **by_delivery(inv, inv.total), "pdf": "PDF",
                          "pdf_url": f"/api/v1/invoices/{inv.pk}/pdf", "_order": 0})
             sold += inv.total
             received += inv.cash_paid
             pending += inv.balance
             n_sales += 1
+            if _awaiting_delivery(inv):
+                waiting += inv.total
+                n_waiting += 1
     back = Z
     n_back = 0
     if returns_too:
@@ -683,15 +695,17 @@ def daily_sales(date_from=None, date_to=None, rep=None, payment_status=None, sho
             rows.append({"date": cn.date, "type": "Return", "invoice": cn.number, "customer": cn.customer.name, "sale_person": names.get(str(rep_id), person),
                          "payment_status": f"Return of {cn.invoice.number}" if cn.invoice_id else "Return", "total": str(-cn.subtotal), "discount": str(-cn.discount),
                          "discount_pct": _pct_off(None, cn.discount, cn.subtotal),
-                         "tax": str(-(cn.total - (cn.subtotal - cn.discount))), "grand_total": str(-cn.total), "pdf": "PDF",
+                         "tax": str(-(cn.total - (cn.subtotal - cn.discount))), "grand_total": str(-cn.total), **by_delivery(cn.invoice, -cn.total), "pdf": "PDF",
                          "pdf_url": f"/api/v1/credit-notes/{cn.pk}/pdf", "_order": 1})
             back += cn.total
             n_back += 1
     rows.sort(key=lambda r: (r["date"], r.pop("_order"), r["invoice"]))
-    tot = {k: sum((Decimal(r[k]) for r in rows), Z) for k in ("total", "discount", "tax", "grand_total")}
+    tot = {k: sum((Decimal(r[k]) for r in rows), Z) for k in ("total", "discount", "tax", "grand_total", "delivered_sale", "awaiting_delivery")}
     plural = lambda n, w: f"{n} {w}{'' if n == 1 else 's'}"
     summary = [
-        {"label": "Sales", "value": str(sold), "sub": plural(n_sales, "invoice")},
+        {"label": "Total sale", "value": str(sold), "sub": plural(n_sales, "invoice")},
+        {"label": "Delivered", "value": str(sold - waiting), "sub": plural(n_sales - n_waiting, "invoice"), "tone": "success"},
+        {"label": "Undelivered", "value": str(waiting), "sub": plural(n_waiting, "invoice"), "tone": "warning"},
         {"label": "Returns", "value": str(back), "sub": plural(n_back, "credit note"), "tone": "warning"},
         {"label": "Net sales", "value": str(sold - back), "sub": "sales less returns", "tone": "success"},
         {"label": "Received", "value": str(received), "sub": "on these invoices"},
@@ -699,10 +713,10 @@ def daily_sales(date_from=None, date_to=None, rep=None, payment_status=None, sho
     ]
     # Discount % beside the Discount (owner, 26 Nov 2026); the last column downloads the invoice's or the return's PDF,
     # where a View link was (owner, 26 Nov 2026: "no need for view column … instead give pdf download")
-    cols = ["date", "type", "invoice", "customer", "sale_person", "payment_status", "total", "discount", "discount_pct", "tax", "grand_total", "pdf"]
+    cols = ["date", "type", "invoice", "customer", "sale_person", "payment_status", "total", "discount", "discount_pct", "tax", "grand_total", "delivered_sale", "awaiting_delivery", "pdf"]
     return {"columns": cols, "rows": rows, "summary": summary, "totals": {k: str(v) for k, v in tot.items()},
             "column_labels": {"invoice": "Invoice / Return No", "sale_person": "Sale Person", "payment_status": "Payment Status", "discount_pct": "Discount %",
-                              "grand_total": "Grand Total", "pdf": "PDF"},
+                              "grand_total": "Grand Total", "delivered_sale": "Delivered Sale", "awaiting_delivery": "Awaiting Delivery", "pdf": "PDF"},
             "downloads": {"pdf": {"url": "pdf_url"}},   # the number is plain text, not a link (owner, 26 Nov 2026)
             "export_columns": cols[:-1]}
 
@@ -832,12 +846,20 @@ def sales_by_route(date_from=None, date_to=None, **_):
 
 
 def sales_by_period(date_from=None, date_to=None, granularity="day", **_):
-    from apps.sales.models import SalesInvoice
+    from apps.sales.models import AWAITING_DELIVERY, SalesInvoice
 
     qs = _window(SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "paid", "overdue", "returned"]).filter(scope.invoice_q()), "date", date_from, date_to)
     trunc = TruncMonth("date") if granularity == "month" else TruncDay("date")
-    rows = [{"period": r["p"].isoformat() if hasattr(r["p"], "isoformat") else str(r["p"]), "invoices": r["n"], "sales": str(r["s"] or 0), "tax": str(sum((r[k] or 0) for k in ("t1", "t2", "fed", "extra", "further")))} for r in qs.annotate(p=trunc).values("p").annotate(n=Count("id"), s=Sum("subtotal") - Sum("discount"), t1=Sum("tax1_total"), t2=Sum("tax2_total"), fed=Sum("fed_total"), extra=Sum("extra_tax_total"), further=Sum("further_tax_total")).order_by("p")]
-    return {"columns": ["period", "invoices", "sales", "tax"], "rows": rows, "totals": {"sales": str(sum((Decimal(r["sales"]) for r in rows), Z))}}
+    waits = Q(delivery_note__status__in=AWAITING_DELIVERY)
+    rows = []
+    for r in qs.annotate(p=trunc).values("p").annotate(n=Count("id"), s=Sum("subtotal") - Sum("discount"), ws=Sum("subtotal", filter=waits), wd=Sum("discount", filter=waits), t1=Sum("tax1_total"), t2=Sum("tax2_total"),
+                                                       fed=Sum("fed_total"), extra=Sum("extra_tax_total"), further=Sum("further_tax_total")).order_by("p"):
+        sale, waiting = r["s"] or Z, (r["ws"] or Z) - (r["wd"] or Z)
+        rows.append({"period": r["p"].isoformat() if hasattr(r["p"], "isoformat") else str(r["p"]), "invoices": r["n"], "sales": str(sale), "delivered_sale": str(sale - waiting), "awaiting_delivery": str(waiting),
+                     "tax": str(sum((r[k] or 0) for k in ("t1", "t2", "fed", "extra", "further")))})
+    return {"columns": ["period", "invoices", "sales", "delivered_sale", "awaiting_delivery", "tax"], "rows": rows,
+            "column_labels": {"sales": "Total Sale", "delivered_sale": "Delivered Sale", "awaiting_delivery": "Awaiting Delivery"},
+            "totals": {k: str(sum((Decimal(r[k]) for r in rows), Z)) for k in ("sales", "delivered_sale", "awaiting_delivery")}}
 
 
 def order_fulfilment(date_from=None, date_to=None, **_):

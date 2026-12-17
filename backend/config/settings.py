@@ -242,6 +242,9 @@ CSRF_TRUSTED_ORIGINS = env.list("CSRF_TRUSTED_ORIGINS", default=[])
 # ---------------------------------------------------------------------------
 CELERY_BROKER_URL = env("REDIS_URL", default="redis://127.0.0.1:6379/1")
 CELERY_RESULT_BACKEND = CELERY_BROKER_URL
+# a queue of our own: another product on this server uses the same Redis and the default queue ("celery"), and its worker
+# took about half of our jobs and dropped them as unknown (17 Dec 2026)
+CELERY_TASK_DEFAULT_QUEUE = "dms"
 CELERY_TASK_ALWAYS_EAGER = env("CELERY_TASK_ALWAYS_EAGER")
 CELERY_TASK_EAGER_PROPAGATES = True
 CELERY_TIMEZONE = "Asia/Karachi"      # so a nightly task fires at night here, not at five in the morning
