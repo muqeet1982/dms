@@ -106,6 +106,9 @@ class TenantMembership(models.Model):
     # listed in a trip's Delivery person and Helper dropdowns (owner, 27 Nov 2026: "remove asif malik and kashif malik from
     # helper / delivery person dropdowns" — the owner and a superadmin, who never ride a van)
     on_crew_lists = models.BooleanField(default=True)
+    # this user's own reports, over their roles' (owner, 17 Dec 2026: "option to set what report to show to what role and
+    # user and also on mobile app"): the same codenames a role stores. Null = the roles decide.
+    report_choice = models.JSONField(null=True, blank=True)
     joined_at = models.DateTimeField(auto_now_add=True)
     permissions_version = models.PositiveIntegerField(default=1)
 
@@ -124,7 +127,7 @@ class TenantMembership(models.Model):
         return self._full_access
 
     def permission_codenames(self):
-        from .page_permissions import all_page_codenames, expand
+        from .page_permissions import all_page_codenames, apply_report_choice, expand
 
         if self.has_full_access():
             from .permissions_catalog import all_codenames
@@ -134,7 +137,7 @@ class TenantMembership(models.Model):
             return set(all_codenames(include_external=False)) | set(all_page_codenames()) | set(report_codenames())
         stored = set(self.groups.values_list("permissions__codename", flat=True).exclude(permissions__codename=None))
         # a role saved before the page matrix holds coarse codenames — grant what they imply
-        return expand(stored)
+        return apply_report_choice(expand(stored), self.report_choice)
 
     def has_perm(self, codename):
         if self.status != "active":

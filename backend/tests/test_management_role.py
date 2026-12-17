@@ -176,3 +176,20 @@ def test_setup_leaves_a_management_role_people_hold_alone(tenant):
     call_command("setup_management_role", tenant.slug, "--commit")
     with tenant_context(tenant, tenant.owner):
         assert set(GroupProfile.objects.get(pk=mine.pk).permission_codenames) == {"sales.view_sales_order"}
+
+
+def test_one_office_users_own_reports_stand_over_the_role(api, tenant):
+    """Owner, 17 Dec 2026: "option to set what report to show to what role and user"."""
+    from apps.accounts.models import TenantMembership
+
+    c, role = _login(tenant, _chosen("daily_sales", "ar_ageing"), "one@probe.pk")
+    m = TenantMembership.objects.get(tenant=tenant, user__email="one@probe.pk")
+    own = ["reports.only_chosen_reports", *[f"reports.open_{k}" for k in GIVEN]]
+    look = api.post("/api/v1/users/preview-access", {"roles": [str(role.group.profile.id) if hasattr(role, "group") else str(role.id)], "report_choice": own}, format="json").data
+    assert set(look["role_reports"]) == {"reports.open_daily_sales", "reports.open_ar_ageing"} and set(own) <= set(look["permissions"])
+    assert api.patch(f"/api/v1/users/{m.id}", {"report_choice": own}, format="json").status_code == 200
+    r = c.post("/api/v1/auth/login", {"identifier": "one@probe.pk", "password": "Probe-9981-x", "client": "app"}, format="json")
+    c.credentials(HTTP_AUTHORIZATION=f"Bearer {r.data['access']}", HTTP_X_TENANT_ID=str(tenant.id))
+    assert {x["key"] for x in c.get("/api/v1/reports").data} == GIVEN == set(c.get("/api/v1/me").data["reports"])
+    assert c.get("/api/v1/reports/trial_balance").status_code == 200 and c.get("/api/v1/reports/daily_sales").status_code == 403
+    assert c.patch(f"/api/v1/users/{m.id}", {"report_choice": None}, format="json").status_code == 403, "nobody widens their own"

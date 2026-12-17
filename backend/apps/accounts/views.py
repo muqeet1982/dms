@@ -446,7 +446,12 @@ class PermissionsCatalogView(APIView):
 
     def get(self, request):
         role_type = request.query_params.get("role_type", "internal")
-        return Response(catalog_as_json(role_type))
+        out = catalog_as_json(role_type)
+        if role_type == "external":
+            from .page_permissions import phone_reports_for_roles
+
+            out.append(phone_reports_for_roles())
+        return Response(out)
 
 
 class PermissionReportsView(APIView):
@@ -694,6 +699,13 @@ class TenantUserViewSet(ExportableMixin, viewsets.ModelViewSet):
         if "on_crew_lists" in d and d["on_crew_lists"] != membership.on_crew_lists:
             membership.on_crew_lists = d["on_crew_lists"]
             changed.append("on_crew_lists")
+        if "report_choice" in d and d["report_choice"] != membership.report_choice:
+            if not has_tenant_perm(self.request, extra_perm("users", "manage_access")):
+                raise DomainError("You can edit this user, but not change their reports.", code="forbidden", status_code=403)
+            before, membership.report_choice = membership.report_choice, d["report_choice"]
+            changed.append("report_choice")
+            AuditService.log("user.reports_changed", membership, before={"reports": before}, after={"reports": membership.report_choice})
+            SessionService.revoke_all(membership.user, reason="role_changed")   # like a role: the app asks again what it may open
         if changed:
             membership.save(update_fields=changed)
 
@@ -794,14 +806,17 @@ class TenantUserViewSet(ExportableMixin, viewsets.ModelViewSet):
         on the day they were written and drifting from then on. The answer comes from the same resolution the
         user's own session uses.
         """
-        from .page_permissions import PAGES, expand, resolve_pages
+        from .page_permissions import PAGES, apply_report_choice, expand, open_report_codenames, resolve_pages
 
         ids = request.data.get("roles") or []
         roles = list(GroupProfile.objects.filter(tenant=request.tenant, id__in=[str(i) for i in ids]))
         stored = set()
         for role in roles:
             stored |= set(role.permission_codenames)
-        perms = sorted(expand(stored))
+        by_roles = expand(stored)
+        choice = request.data.get("report_choice")
+        web, phone = open_report_codenames(by_roles)
+        perms = sorted(apply_report_choice(by_roles, choice if isinstance(choice, list) else None))
         pages = resolve_pages(perms, is_owner=False)
         labels = {p["key"]: {"label": p["label"], "group": p["group"], "path": p["path"]} for p in PAGES}
         visible = [{
@@ -813,6 +828,9 @@ class TenantUserViewSet(ExportableMixin, viewsets.ModelViewSet):
         field = [p for p in perms if p.startswith("external.")]
         return Response({
             "roles": [{"id": str(r.id), "name": r.name, "type": r.role_type} for r in roles],
+            # for the user's own report choice: what the roles alone open, and whether a choice means anything
+            "role_permissions": sorted(by_roles), "role_reports": web, "role_phone_reports": phone,
+            "full_access": any(r.full_access and r.role_type == "internal" for r in roles),
             "unknown_roles": sorted({str(i) for i in ids} - {str(r.id) for r in roles}),
             "pages": sorted(visible, key=lambda p: (p["group"], p["label"])),
             "pages_total": len(PAGES),

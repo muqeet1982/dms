@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/api/client";
 import { useAuth } from "@/lib/auth";
-import { datetime } from "@/lib/format";
+import { datetime, labelCase } from "@/lib/format";
 import { useDoc, useOptions } from "@/lib/hooks";
 import { pageRights, usePage, usePerms } from "@/lib/perms";
 import { toast } from "@/lib/toast";
@@ -14,7 +14,7 @@ import { ListPage } from "@/components/ui/ListPage";
 import { ConfirmDialog, Modal } from "@/components/ui/Modal";
 import { PasswordFields, passwordOk, passwordProblems } from "@/components/ui/PasswordField";
 import { ResourceForm } from "@/components/ui/ResourceForm";
-import { PermissionMatrix } from "./PermissionMatrix";
+import { PermissionMatrix, ReportList, ReportPicker } from "./PermissionMatrix";
 
 export function UsersPage() {
   const page = usePage("users");
@@ -41,10 +41,10 @@ export function UserFormPage() {
   const [repError, setRepError] = useState<string | null>(null);
   const [roleError, setRoleError] = useState<string | null>(null);
   const access = useQuery<any>({ queryKey: ["user-access", id], queryFn: () => api.get(`/api/v1/users/${id}/access`), enabled: Boolean(id) && page.view });
-  const preview = usePreviewAccess(form?.roles || [], Boolean(form));
+  const preview = usePreviewAccess(form?.roles || [], Boolean(form), form?.report_choice || null);
   if (id && q.isLoading) return <Spinner />;
   // Role ids arrive as strings on the membership but as numbers in the role list, so every comparison is on String().
-  if (!form) { setForm(q.data ? { full_name: q.data.full_name, email: q.data.email || "", phone: q.data.phone || "", roles: (q.data.roles || []).map(String), warehouses: q.data.warehouses, status: q.data.status, login_surface: q.data.login_surface || "both", on_crew_lists: q.data.on_crew_lists !== false, rep_mode: q.data.supplier_rep ? "keep" : "existing", rep_id: null, rep_supplier: null } : { full_name: "", email: "", phone: "", roles: [], warehouses: [], password: "", password_confirm: "", send_invite: false, login_surface: "both", rep_mode: "existing", rep_id: null, rep_supplier: null }); return <Spinner />; }
+  if (!form) { setForm(q.data ? { full_name: q.data.full_name, email: q.data.email || "", phone: q.data.phone || "", roles: (q.data.roles || []).map(String), warehouses: q.data.warehouses, status: q.data.status, login_surface: q.data.login_surface || "both", on_crew_lists: q.data.on_crew_lists !== false, report_choice: q.data.report_choice || null, rep_mode: q.data.supplier_rep ? "keep" : "existing", rep_id: null, rep_supplier: null } : { full_name: "", email: "", phone: "", roles: [], warehouses: [], password: "", password_confirm: "", send_invite: false, login_surface: "both", report_choice: null, rep_mode: "existing", rep_id: null, rep_supplier: null }); return <Spinner />; }
   const u = q.data;
   const roleRows: any[] = roles.data || [];
   // `needs_rep` is the server's own reading of the selection, so the rep control appears on exactly the
@@ -79,6 +79,7 @@ export function UserFormPage() {
         body.roles = form.roles;
         body.warehouses = form.warehouses;
         body.login_surface = form.login_surface || "both";
+        body.report_choice = form.report_choice;
         // Only while the server says a rep is needed. `rep_for_supplier` is harmlessly ignored without a field
         // role, but `supplier_rep` is unique on the membership and its uniqueness is checked during field
         // validation — before the view can ignore it — so a pick left behind by an unticked field role would
@@ -136,7 +137,8 @@ export function UserFormPage() {
         <Field label="Delivery crew lists" col="col-md-6"><div className="form-check form-switch mt-2"><input className="form-check-input" type="checkbox" id="on-crew" checked={form.on_crew_lists !== false} onChange={(e) => setForm({ ...form, on_crew_lists: e.target.checked })} /><label className="form-check-label" htmlFor="on-crew">Show as Delivery Person and Helper</label></div></Field>
         {page.can("manage_access") && <Field label="Warehouse scope" col="col-md-6" hint="Leave all unchecked for access to every warehouse"><div className="d-flex flex-wrap gap-3">{warehouses.data?.map((w) => <div className="form-check" key={w.id}><input className="form-check-input" type="checkbox" id={`w-${w.id}`} checked={form.warehouses.includes(w.id)} onChange={(e) => setForm({ ...form, warehouses: e.target.checked ? [...form.warehouses, w.id] : form.warehouses.filter((x: string) => x !== w.id) })} /><label htmlFor={`w-${w.id}`} className="form-check-label">{w.name}</label></div>)}</div></Field>}
       </div><div className="d-flex gap-2 justify-content-end"><button className="btn btn-light" onClick={() => nav(-1)}>Cancel</button>{(id ? page.edit : page.add) && <button className="btn btn-primary" onClick={save}>Save user</button>}</div></div></div>
-      {(id || page.can("manage_access")) && <AccessPanel roleIds={form.roles} savedRoleIds={u?.roles || []} access={access.data} preview={preview.data} hasField={hasField} repLabel={keepingRep ? u.rep_name : form.rep_mode === "new" && form.rep_supplier ? "a new rep record on save" : form.rep_mode === "existing" && form.rep_id ? "the rep picked above" : ""} repChosen={repChosen} />}
+      {page.can("manage_access") && !u?.is_owner && previewReady && !preview.data.full_access && <UserReports preview={preview.data} value={form.report_choice} onChange={(report_choice) => setForm({ ...form, report_choice })} />}
+      {(id || page.can("manage_access")) && <AccessPanel choiceDirty={Boolean(id) && roleKey(form.report_choice || []) !== roleKey(u?.report_choice || [])} roleIds={form.roles} savedRoleIds={u?.roles || []} access={access.data} preview={preview.data} hasField={hasField} repLabel={keepingRep ? u.rep_name : form.rep_mode === "new" && form.rep_supplier ? "a new rep record on save" : form.rep_mode === "existing" && form.rep_id ? "the rep picked above" : ""} repChosen={repChosen} />}
       {id && activityPage.view && <ActivityCard id={id} />}
       <Modal open={dlg === "password"} title="Reset password" onClose={() => { setDlg(null); setPwd(""); setPwd2(""); }} size="md"
         footer={<><button className="btn btn-light" onClick={() => { setDlg(null); setPwd(""); setPwd2(""); }}>Cancel</button><button className="btn btn-primary" disabled={!passwordOk(pwd) || pwd !== pwd2} onClick={() => { act("reset-password", { password: pwd }); setPwd(""); setPwd2(""); }}>Reset password</button></>}>
@@ -145,6 +147,67 @@ export function UserFormPage() {
       <ConfirmDialog open={dlg === "deactivate"} title="Deactivate user" message="They will be signed out and unable to log in." danger confirmText="Deactivate" onClose={() => setDlg(null)} onConfirm={async () => { try { await api.delete(`/api/v1/users/${id}`); toast.success("Deactivated"); qc.invalidateQueries({ queryKey: ["doc", "/api/v1/users", id] }); } catch (e: any) { toast.error(e.message); } setDlg(null); }} />
       <ConfirmDialog open={dlg === "transfer"} title="Transfer ownership" message={<>Make <strong>{u?.full_name}</strong> the company owner? You will keep your roles but lose owner rights.</>} danger confirmText="Transfer" onClose={() => setDlg(null)} onConfirm={async () => { try { await api.post("/api/v1/users/transfer-ownership", { membership_id: id }); toast.success("Ownership transferred"); nav("/app/users"); } catch (e: any) { toast.error(e.message); } setDlg(null); }} />
     </>
+  );
+}
+
+type PhoneReport = { codename: string; label: string; group: string; needs: string[] };
+
+/** The phone's My Reports, ticked one by one; a report whose rights are missing cannot be ticked. */
+function PhoneReportTicks({ reports, on, missing, onChange }: { reports: PhoneReport[]; on: string[]; missing: (p: PhoneReport) => string[]; onChange: (codes: string[]) => void }) {
+  return (
+    <div className="row g-3">{[...new Set(reports.map((p) => p.group))].map((g) => (
+      <div className="col-sm-6 col-xl-3" key={g}>
+        <div className="fw-semibold fs-13 mb-1">{labelCase(g)}</div>
+        {reports.filter((p) => p.group === g).map((p) => { const needs = missing(p); return (
+          <div className="form-check" key={p.codename} title={needs.length ? `Needs ${needs.join(", ")}` : undefined}>
+            <input className="form-check-input" type="checkbox" id={p.codename} checked={on.includes(p.codename)} disabled={needs.length > 0} onChange={() => onChange(on.includes(p.codename) ? on.filter((c) => c !== p.codename) : [...on, p.codename])} />
+            <label className="form-check-label" htmlFor={p.codename}>{p.label}</label>
+          </div>); })}
+      </div>))}
+    </div>
+  );
+}
+
+/**
+ * This user's own reports, over what their roles open (owner, 17 Dec 2026: "option to set what report to show to what role
+ * and user and also on mobile app"). Office reports beside an office role, the phone's My Reports beside a field one; each
+ * starts as "as the role" and, once chosen, from what the role opens now.
+ */
+function UserReports({ preview, value, onChange }: { preview: any; value: string[] | null; onChange: (v: string[] | null) => void }) {
+  const office = (preview.roles || []).some((r: any) => r.type === "internal");
+  const field = Boolean(preview.needs_rep);
+  const list = useQuery<ReportList>({ queryKey: ["permission-reports"], queryFn: () => api.get("/api/v1/permission-reports"), staleTime: 600_000, enabled: office });
+  const catalog = useQuery<any[]>({ queryKey: ["perm-catalog", "external"], queryFn: () => api.get("/api/v1/permissions-catalog", { role_type: "external" }), staleTime: 600_000, enabled: field });
+  const [filter, setFilter] = useState("");
+  const held = new Set(value || []);
+  const put = (next: Set<string>) => onChange(next.size ? [...next].sort() : null);
+  const setWeb = (codes: string[], on: boolean) => {
+    const next = new Set(held);
+    codes.forEach((c) => (on ? next.add(c) : next.delete(c)));
+    if (on && list.data && codes.includes(list.data.only_chosen)) preview.role_reports.forEach((c: string) => next.add(c));
+    put(next);
+  };
+  const phone = (catalog.data || []).find((m: any) => m.only_chosen);
+  const names: Record<string, string> = Object.fromEntries((catalog.data || []).flatMap((m: any) => m.permissions.map((p: any) => [p.codename, p.label])));
+  const missing = (p: PhoneReport) => p.needs.filter((c) => !preview.role_permissions.includes(c)).map((c) => names[c] || c);
+  const own = Boolean(phone && held.has(phone.only_chosen));
+  const setPhone = (codes: string[] | null) => put(new Set([...[...held].filter((c) => !c.startsWith("external.")), ...(codes ? [phone.only_chosen, ...codes] : [])]));
+  const phoneOn = phone ? phone.permissions.filter((p: PhoneReport) => held.has(p.codename) && !missing(p).length).map((p: PhoneReport) => p.codename) : [];
+  return (
+    <div className="mt-3">
+      {office && list.data && <ReportPicker list={list.data} held={held} filter={filter} setFilter={setFilter} set={setWeb} title="reports this user can open" allLabel="as the role" />}
+      {field && phone && (
+        <div className="card mb-3">
+          <div className="card-header d-flex flex-wrap align-items-center gap-3">
+            <strong>{labelCase("rep app reports this user can open")}</strong>
+            <div className="form-check form-check-inline mb-0"><input className="form-check-input" type="radio" id="phone-rep-role" checked={!own} onChange={() => setPhone(null)} /><label className="form-check-label" htmlFor="phone-rep-role">{labelCase("as the role")}</label></div>
+            <div className="form-check form-check-inline mb-0"><input className="form-check-input" type="radio" id="phone-rep-own" checked={own} onChange={() => setPhone(preview.role_phone_reports)} /><label className="form-check-label" htmlFor="phone-rep-own">{labelCase("only the ticked reports")}</label></div>
+            {own && <span className="badge bg-primary-light text-primary">{phoneOn.length} of {phone.permissions.length}</span>}
+          </div>
+          {own && <div className="card-body"><PhoneReportTicks reports={phone.permissions} on={phoneOn} missing={missing} onChange={setPhone} /></div>}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -244,15 +307,15 @@ const roleKey = (ids: any[]) => ids.map(String).sort().join(",");
  * is one copy of the permission rules and this screen cannot drift from the thing it is reporting on. Keyed on
  * the sorted ids, so flicking a checkbox back serves the cached answer.
  */
-function usePreviewAccess(roleIds: string[], enabled = true) {
+function usePreviewAccess(roleIds: string[], enabled = true, choice: string[] | null = null) {
   const key = roleKey(roleIds);
   // The previous answer stays on screen while the next one loads, so ticking a second role updates the panel
   // in place instead of blanking it — and the rep control does not flicker out between two selections.
-  return useQuery<any>({ queryKey: ["preview-access", key], queryFn: () => api.post("/api/v1/users/preview-access", { roles: key ? key.split(",") : [] }), staleTime: 300_000, enabled, placeholderData: (prev: any) => prev });
+  return useQuery<any>({ queryKey: ["preview-access", key, roleKey(choice || [])], queryFn: () => api.post("/api/v1/users/preview-access", { roles: key ? key.split(",") : [], report_choice: choice }), staleTime: 300_000, enabled, placeholderData: (prev: any) => prev });
 }
 
 /** What the user can reach: the headline figure, the roles behind it, and every page they open with the actions they get. */
-function AccessPanel({ roleIds, savedRoleIds, access, preview, hasField, repLabel, repChosen }: { roleIds: string[]; savedRoleIds: string[]; access: any; preview: any; hasField: boolean; repLabel: string; repChosen: boolean }) {
+function AccessPanel({ choiceDirty, roleIds, savedRoleIds, access, preview, hasField, repLabel, repChosen }: { choiceDirty: boolean; roleIds: string[]; savedRoleIds: string[]; access: any; preview: any; hasField: boolean; repLabel: string; repChosen: boolean }) {
   const [showAll, setShowAll] = useState(false);
   // Labels and denominators only — "7 of 8 in Inventory", the name behind an extra's key, the groups that got
   // nothing. Not one grant is decided here; every true and false below comes from the server's own answer.
@@ -279,10 +342,10 @@ function AccessPanel({ roleIds, savedRoleIds, access, preview, hasField, repLabe
   const fieldPerms = useMemo(() => {
     const labels = new Map<string, string>();
     (extCatalog.data || []).forEach((m: any) => m.permissions.forEach((p: any) => labels.set(p.codename, p.label)));
-    return ((data?.field_permissions || []) as string[]).map((c) => labels.get(c) || c).sort();
+    return ((data?.field_permissions || []) as string[]).filter((c) => c !== "external.only_chosen_reports").map((c) => labels.get(c) || c).sort();
   }, [extCatalog.data, data]);
   const picked: any[] = data?.roles || [];
-  const dirty = roleKey(roleIds) !== roleKey(savedRoleIds);
+  const dirty = choiceDirty || roleKey(roleIds) !== roleKey(savedRoleIds);
   const shut = (meta.data || []).map((g: any) => g.group).filter((g: string) => !groups.some((x) => x.group === g));
   const unknown: string[] = preview?.unknown_roles || [];
   return (
@@ -398,6 +461,19 @@ export function RoleFormPage() {
   const readOnly = Boolean(q.data?.is_system) || (id ? !page.edit : !page.add);
   const toggle = (c: string) => setForm({ ...form, permissions: form.permissions.includes(c) ? form.permissions.filter((x: string) => x !== c) : [...form.permissions, c] });
   const toggleModule = (mod: any, on: boolean) => { const codes = mod.permissions.map((p: any) => p.codename); setForm({ ...form, permissions: on ? Array.from(new Set([...form.permissions, ...codes])) : form.permissions.filter((x: string) => !codes.includes(x)) }); };
+  // An external role's reports, one by one (owner, 17 Dec 2026). All ticked is how a role starts and is kept as "no
+  // limit", so a report added later shows by itself; anything less is kept as exactly the ones ticked.
+  const repReports = (catalog.data || []).find((m: any) => m.only_chosen);
+  const repRights = (catalog.data || []).filter((m: any) => !m.only_chosen);
+  const canOpen = (p: any) => p.needs.every((c: string) => form.permissions.includes(c));
+  const reportOn = (p: any) => canOpen(p) && (!form.permissions.includes(repReports.only_chosen) || form.permissions.includes(p.codename));
+  const pickReports = (codes: string[]) => {
+    const all = repReports.permissions.filter(canOpen).every((p: any) => codes.includes(p.codename));
+    const rest = form.permissions.filter((c: string) => c !== repReports.only_chosen && !repReports.permissions.some((p: any) => p.codename === c));
+    setForm({ ...form, permissions: all ? rest : [...rest, repReports.only_chosen, ...codes] });
+  };
+  const reportsOn: string[] = repReports ? repReports.permissions.filter(reportOn).map((p: any) => p.codename) : [];
+  const rightNames: Record<string, string> = Object.fromEntries(repRights.flatMap((m: any) => m.permissions.map((p: any) => [p.codename, p.label])));
   // Every key that carries role data. The global staleTime is 15s, so without this the list and the next visit
   // to this role re-serve the pre-save copy — the change looks like it was never written. `me` is in the list
   // because the signed-in user's own page rights come from the roles they hold.
@@ -438,10 +514,13 @@ export function RoleFormPage() {
               <h6 className="mb-0">Permissions</h6>
               <div className="fs-12 text-muted">What a manufacturer rep may see and do in the rep portal and the mobile app.</div>
             </div>
-            <span className="badge bg-primary-light text-primary">{form.permissions.length} selected</span>
+            <span className="badge bg-primary-light text-primary">{form.permissions.filter((c: string) => c in rightNames).length + reportsOn.length} selected</span>
           </div>
-          <div className="row g-3">{catalog.data?.map((mod: any) => { const all = mod.permissions.every((p: any) => form.permissions.includes(p.codename)); return (
-            <div className="col-md-6 col-xl-4" key={mod.module}><div className="card h-100"><div className="card-header d-flex justify-content-between align-items-center"><strong>{mod.label}</strong><div className="form-check form-switch mb-0"><input className="form-check-input" type="checkbox" checked={all} onChange={(e) => toggleModule(mod, e.target.checked)} /></div></div><div className="card-body perm-grid">{mod.permissions.map((p: any) => <div className="form-check" key={p.codename}><input className="form-check-input" type="checkbox" id={p.codename} checked={form.permissions.includes(p.codename)} onChange={() => toggle(p.codename)} /><label className="form-check-label" htmlFor={p.codename}>{p.label}</label></div>)}</div></div></div>); })}</div>
+          <div className="row g-3">{repRights.map((mod: any) => { const all = mod.permissions.every((p: any) => form.permissions.includes(p.codename)); return (
+            <div className="col-md-6 col-xl-4" key={mod.module}><div className="card h-100"><div className="card-header d-flex justify-content-between align-items-center"><strong>{mod.label}</strong><div className="form-check form-switch mb-0"><input className="form-check-input" type="checkbox" checked={all} onChange={(e) => toggleModule(mod, e.target.checked)} /></div></div><div className="card-body perm-grid">{mod.permissions.map((p: any) => <div className="form-check" key={p.codename}><input className="form-check-input" type="checkbox" id={p.codename} checked={form.permissions.includes(p.codename)} onChange={() => toggle(p.codename)} /><label className="form-check-label" htmlFor={p.codename}>{p.label}</label></div>)}</div></div></div>); })}
+            {repReports && <div className="col-12"><div className="card"><div className="card-header d-flex justify-content-between align-items-center"><strong>{repReports.label}</strong><div className="form-check form-switch mb-0"><input className="form-check-input" type="checkbox" id="rep-reports-all" checked={repReports.permissions.filter(canOpen).every(reportOn)} onChange={(e) => pickReports(e.target.checked ? repReports.permissions.filter(canOpen).map((p: any) => p.codename) : [])} /></div></div>
+              <div className="card-body"><PhoneReportTicks reports={repReports.permissions} on={reportsOn} missing={(p) => p.needs.filter((c) => !form.permissions.includes(c)).map((c) => rightNames[c] || c)} onChange={pickReports} /></div></div></div>}
+          </div>
         </>
       ) : (
         <div className={readOnly ? "pe-none opacity-75" : ""}>

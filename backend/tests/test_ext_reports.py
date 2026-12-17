@@ -203,3 +203,50 @@ def test_numbers_of_things_are_text_and_order_lists_carry_their_amount(tenant):
         for out in (pending_orders(), rejected_orders()):
             assert set(out["totals"]) == {"count", "total"}
             assert D(out["totals"]["total"]) == sum((D(r["total"]) for r in out["rows"]), D(0))
+
+
+def test_an_external_role_opens_only_the_reports_ticked_for_it(api, world, tenant):
+    """Owner, 17 Dec 2026: "in external role give option to only assign the report i want. not all"."""
+    from apps.accounts.models import GroupProfile
+
+    role = GroupProfile.objects.get(tenant=tenant, name="Field")
+    card = next(m for m in api.get("/api/v1/permissions-catalog", {"role_type": "external"}).data if m.get("only_chosen"))
+    assert {p["label"] for p in card["permissions"]} >= {"My Sales", "Overdue Invoices", "My Trips"}
+    ticked = REP_PERMS + ["external.only_chosen_reports", "external.report_my_sales", "external.report_overdue"]
+    r = api.patch(f"/api/v1/roles/{role.id}", {"permissions": ticked}, format="json")
+    assert r.status_code == 200 and set(r.data["permissions"]) == set(ticked), r.content
+    c = _phone(tenant, "talha@probe.pk")
+    assert {x["key"] for x in c.get("/ext/v1/reports").data["results"]} == {"my_sales", "overdue"}
+    assert c.get("/ext/v1/reports/my_sales").status_code == 200
+    assert c.get("/ext/v1/reports/sales_by_shop").status_code == 403
+    # a tick does not open what the role may not see: no prices, no sales
+    api.patch(f"/api/v1/roles/{role.id}", {"permissions": [p for p in ticked if p != "external.view_prices"]}, format="json")
+    c = _phone(tenant, "talha@probe.pk")
+    assert {x["key"] for x in c.get("/ext/v1/reports").data["results"]} == {"overdue"}
+    # none ticked: none; not limited: all of them again
+    api.patch(f"/api/v1/roles/{role.id}", {"permissions": REP_PERMS + ["external.only_chosen_reports"]}, format="json")
+    assert _phone(tenant, "talha@probe.pk").get("/ext/v1/reports").data["results"] == []
+    api.patch(f"/api/v1/roles/{role.id}", {"permissions": REP_PERMS}, format="json")
+    assert len(_phone(tenant, "talha@probe.pk").get("/ext/v1/reports").data["results"]) == 13
+
+
+def test_an_office_role_cannot_hold_a_reps_report(api, tenant):
+    r = api.post("/api/v1/roles", {"name": "Clerk", "role_type": "internal", "permissions": ["external.report_my_sales"]}, format="json")
+    assert r.status_code == 400
+
+
+def test_one_reps_own_reports_stand_over_the_role(api, world, tenant):
+    """Owner, 17 Dec 2026: "also option to set what report to show to what role and user and also on mobile app as well."."""
+    from apps.accounts.models import TenantMembership
+
+    m = TenantMembership.objects.get(tenant=tenant, user__email="talha@probe.pk")
+    own = ["external.only_chosen_reports", "external.report_my_sales"]
+    r = api.patch(f"/api/v1/users/{m.id}", {"report_choice": own + ["reports.only_chosen_reports", "reports.open_daily_sales"]}, format="json")
+    assert r.status_code == 200, r.content
+    c = _phone(tenant, "talha@probe.pk")
+    assert {x["key"] for x in c.get("/ext/v1/reports").data["results"]} == {"my_sales"}, "and no office report, though one was sent"
+    assert c.get("/ext/v1/reports/overdue").status_code == 403
+    assert not any(p.startswith("reports.") for p in c.get("/ext/v1/me").data["permissions"])
+    assert api.patch(f"/api/v1/users/{m.id}", {"report_choice": ["external.view_prices"]}, format="json").status_code == 400
+    assert api.patch(f"/api/v1/users/{m.id}", {"report_choice": None}, format="json").data["report_choice"] is None
+    assert len(_phone(tenant, "talha@probe.pk").get("/ext/v1/reports").data["results"]) == 13

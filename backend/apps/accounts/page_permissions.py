@@ -399,6 +399,62 @@ def reports_for_roles():
             "areas": [{"area": a, "label": AREA_LABELS.get(a, a.replace("_", " ").title()), "reports": rs} for a, rs in areas.items()]}
 
 
+# An external (rep) role too (owner, 17 Dec 2026: "in external role give option to only assign the report i want. not all"):
+# one switch per report of the phone's My Reports. A role without ONLY_CHOSEN_PHONE_REPORTS opens every report its other
+# switches allow, as before; with it, only those ticked — and still only where it may see what the report is made of.
+ONLY_CHOSEN_PHONE_REPORTS = "external.only_chosen_reports"
+PHONE_REPORT_PREFIX = "external.report_"
+
+
+def phone_reports_for_roles():
+    """The rep role editor's Reports card."""
+    from apps.integrations.ext_reports import MY_REPORTS
+
+    return {"module": "external_reports", "label": "Reports", "only_chosen": ONLY_CHOSEN_PHONE_REPORTS,
+            "permissions": [{"codename": PHONE_REPORT_PREFIX + key, "label": title, "group": group, "needs": list(needs)}
+                            for key, (title, group, _base, _who, needs, _hide, _about) in MY_REPORTS.items()]}
+
+
+def phone_report_codenames():
+    return [ONLY_CHOSEN_PHONE_REPORTS] + [p["codename"] for p in phone_reports_for_roles()["permissions"]]
+
+
+def may_open_phone_report(codenames, key):
+    return ONLY_CHOSEN_PHONE_REPORTS not in codenames or PHONE_REPORT_PREFIX + key in codenames
+
+
+def apply_report_choice(codenames, choice):
+    """
+    The rights a user's roles give, with the user's own report choice in place of the roles' (owner, 17 Dec 2026). The web
+    part counts only beside an office role and the phone part only beside an external one, so a choice left behind by
+    a role since taken off can never turn a rep into office staff or the other way round.
+    """
+    if not choice:
+        return codenames
+    out, choice = set(codenames), set(choice)
+    if ONLY_CHOSEN_REPORTS in choice and any(not c.startswith("external.") for c in codenames):
+        own = {c for c in choice if c.startswith(REPORT_PREFIX)}
+        out = {c for c in out if not c.startswith(REPORT_PREFIX)} | own | {ONLY_CHOSEN_REPORTS}
+        if own:
+            out.add("reports.view_report")
+    if ONLY_CHOSEN_PHONE_REPORTS in choice and any(c.startswith("external.") for c in codenames):
+        out = {c for c in out if not c.startswith(PHONE_REPORT_PREFIX)} | {c for c in choice if c.startswith(PHONE_REPORT_PREFIX)} | {ONLY_CHOSEN_PHONE_REPORTS}
+    return out
+
+
+def open_report_codenames(codenames):
+    """What these rights open, as report codenames: (web, phone) — where a user's own choice starts from."""
+    from apps.reports.registry import ALTERNATIVES, REPORTS
+
+    chosen, web = chosen_reports(codenames), []
+    if "reports.view_report" in codenames:
+        web = [report_codename(k) for k, s in REPORTS.items()
+               if (k in chosen if chosen is not None else any(p in codenames for p in ALTERNATIVES.get(s["perm"], (s["perm"],))))]
+    phone = [p["codename"] for p in phone_reports_for_roles()["permissions"]
+             if all(n in codenames for n in p["needs"]) and may_open_phone_report(codenames, p["codename"][len(PHONE_REPORT_PREFIX):])]
+    return web, phone
+
+
 # The Management role's starting point (13 Dec 2026): every business page to look at, nothing to add, change or delete,
 # no users, roles or settings; the reports by choice — all of them ticked to begin with, for the owner to untick.
 MANAGEMENT_PAGES = (

@@ -204,9 +204,9 @@ class RoleSerializer(serializers.ModelSerializer):
     def validate_permissions(self, perms):
         from .page_permissions import all_page_codenames
 
-        from .page_permissions import report_codenames
+        from .page_permissions import phone_report_codenames, report_codenames
 
-        valid = set(all_codenames(include_external=True)) | set(all_page_codenames()) | set(report_codenames())
+        valid = set(all_codenames(include_external=True)) | set(all_page_codenames()) | set(report_codenames()) | set(phone_report_codenames())
         bad = [p for p in perms if p not in valid]
         if bad:
             raise serializers.ValidationError(f"Unknown permissions: {', '.join(bad)}")
@@ -219,7 +219,9 @@ class RoleSerializer(serializers.ModelSerializer):
             if role_type == "external":
                 # The catalogue decides, not the `external.` prefix: a rep role legitimately holds the rep slice
                 # of visits/tracking, so a prefix test refused every seeded rep role on an unchanged save.
-                refused = sorted(set(perms) - external_role_codenames())
+                from .page_permissions import phone_report_codenames
+
+                refused = sorted(set(perms) - external_role_codenames() - set(phone_report_codenames()))
                 if refused:
                     raise serializers.ValidationError({"permissions": [f"A rep role cannot be given these permissions: {', '.join(refused)}."]})
             if role_type == "internal" and any(p.startswith("external.") for p in perms):
@@ -250,7 +252,7 @@ class TenantUserSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = TenantMembership
-        fields = ["id", "user_id", "email", "phone", "full_name", "is_active", "user_type", "is_owner", "status", "roles", "role_names", "warehouses", "login_surface", "on_crew_lists", "last_login", "joined_at", "password", "send_invite", "supplier_rep", "rep_for_supplier", "rep_name"]
+        fields = ["id", "user_id", "email", "phone", "full_name", "is_active", "user_type", "is_owner", "status", "roles", "role_names", "warehouses", "login_surface", "on_crew_lists", "report_choice", "last_login", "joined_at", "password", "send_invite", "supplier_rep", "rep_for_supplier", "rep_name"]
         read_only_fields = ["id", "is_owner", "joined_at"]
 
     def __init__(self, *args, **kwargs):
@@ -261,6 +263,16 @@ class TenantUserSerializer(serializers.ModelSerializer):
 
     def get_role_names(self, obj):
         return [g.profile.name for g in obj.groups.select_related("profile")]
+
+    def validate_report_choice(self, value):
+        from .page_permissions import ONLY_CHOSEN_PHONE_REPORTS, ONLY_CHOSEN_REPORTS, phone_report_codenames, report_codenames
+
+        if not value:
+            return None
+        known = set(report_codenames()) | set(phone_report_codenames())
+        if not isinstance(value, list) or not all(isinstance(c, str) and c in known for c in value):
+            raise serializers.ValidationError("Pick reports from the list.")
+        return sorted(set(value)) if {ONLY_CHOSEN_REPORTS, ONLY_CHOSEN_PHONE_REPORTS} & set(value) else None
 
     def get_rep_name(self, obj):
         rep = obj.supplier_rep

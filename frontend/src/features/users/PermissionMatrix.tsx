@@ -10,7 +10,7 @@ type Legacy = { code: string; grants: string[] };
 type Page = { key: string; label: string; path: string; note: string; actions: Action[]; extras: Extra[]; legacy?: Legacy[] };
 type Group = { group: string; pages: Page[] };
 type ReportItem = { key: string; title: string; codename: string; financial: boolean };
-type ReportList = { only_chosen: string; areas: { area: string; label: string; reports: ReportItem[] }[] };
+export type ReportList = { only_chosen: string; areas: { area: string; label: string; reports: ReportItem[] }[] };
 
 const COLUMNS = ["view", "add", "edit", "delete"] as const;
 const COLUMN_LABELS: Record<string, string> = { view: "View", add: "Add", edit: "Edit", delete: "Delete" };
@@ -208,7 +208,7 @@ export function PermissionMatrix({ value, onChange }: { value: string[]; onChang
  * should be able to see"). "All reports" is every role made before: the Reports switches decide. "Only the ticked
  * reports" holds `only_chosen` and opens exactly the ticked ones — on the web and on the phone.
  */
-function ReportPicker({ list, held, filter, setFilter, set }: { list: ReportList; held: Set<string>; filter: string; setFilter: (v: string) => void; set: (codes: string[], on: boolean) => void }) {
+export function ReportPicker({ list, held, filter, setFilter, set, title = "reports this role can open", allLabel = "all reports" }: { title?: string; allLabel?: string; list: ReportList; held: Set<string>; filter: string; setFilter: (v: string) => void; set: (codes: string[], on: boolean) => void }) {
   const chosen = held.has(list.only_chosen);
   const every = list.areas.flatMap((a) => a.reports);
   const ticked = every.filter((r) => held.has(r.codename)).length;
@@ -216,10 +216,10 @@ function ReportPicker({ list, held, filter, setFilter, set }: { list: ReportList
   return (
     <div className="card mb-3">
       <div className="card-header d-flex flex-wrap align-items-center gap-3">
-        <strong>{labelCase("reports this role can open")}</strong>
+        <strong>{labelCase(title)}</strong>
         <div className="form-check form-check-inline mb-0">
           <input className="form-check-input" type="radio" id="rep-all" checked={!chosen} onChange={() => set([list.only_chosen, ...every.map((r) => r.codename)], false)} />
-          <label className="form-check-label" htmlFor="rep-all">{labelCase("all reports")}</label>
+          <label className="form-check-label" htmlFor="rep-all">{labelCase(allLabel)}</label>
         </div>
         <div className="form-check form-check-inline mb-0">
           <input className="form-check-input" type="radio" id="rep-chosen" checked={chosen} onChange={() => set([list.only_chosen], true)} />

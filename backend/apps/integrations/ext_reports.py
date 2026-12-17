@@ -101,10 +101,16 @@ def _office(request):
     return m is not None and not _people(request) and not any(p.startswith("external.") for p in m.permission_codenames())
 
 
-def _allowed(request, view, who, perms, spec, key=None):
+def _allowed(request, view, who, perms, spec, key=None, phone_key=""):
     roles = dict(_people(request))
     if roles:
         if who not in roles:
+            return False
+        from apps.accounts.page_permissions import may_open_phone_report
+
+        # an external role may be given its reports one by one (owner, 17 Dec 2026)
+        m = getattr(request, "membership", None)
+        if m is not None and not m.has_full_access() and not may_open_phone_report(m.permission_codenames(), phone_key):
             return False
         try:
             for p in perms:
@@ -170,7 +176,7 @@ class ExtReportsView(ExtBase):
         out = []
         for key, (title, group, base, who, perms, _hide, about) in MY_REPORTS.items():
             spec = REPORTS[base]
-            if _allowed(request, self, who, perms, spec, base):
+            if _allowed(request, self, who, perms, spec, base, key):
                 out.append({"key": key, "title": title, "group": group, "about": about, "filters": _filters(spec)})
         return Response({"results": out, "as": [w for w, _ in _people(request)] or ["staff"], "company": _company_list(request)})
 
@@ -199,7 +205,7 @@ class ExtReportRunView(ExtBase):
             raise DomainError(f"Unknown report {key}.", status_code=404)
         title, _group, base, who, perms, hide, _about = MY_REPORTS[key]
         spec = REPORTS[base]
-        if not _allowed(request, self, who, perms, spec, base):
+        if not _allowed(request, self, who, perms, spec, base, key):
             raise DomainError("You cannot open this report.", status_code=403)
         return title, base, spec, hide, who
 
