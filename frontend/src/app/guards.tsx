@@ -105,7 +105,10 @@ export function RequireAuth({ mode }: { mode: "tenant" | "platform" | "rep" | "a
   if (!q.data && !me) return <div className="vh-100 d-flex align-items-center justify-content-center"><Spinner text="Loading your workspace…" /></div>;
   const cur = (q.data || me)!; // freshest /me, falling back to the store while a new token's copy loads
   if (mode === "platform" && !admin) return <Navigate to="/" replace />;
-  if (mode === "rep" && admin) return <Navigate to={tenantId ? "/app" : "/admin"} replace />; // admins impersonate the owner, never a rep
+  // A platform admin inside a company is its owner — until they "Log in as this user": then they are that user, and a rep's
+  // side is the rep portal (owner, 17 Dec 2026: a report-only login opened as an empty office page, "he cant see anything").
+  const acting = admin && Boolean(cur.impersonating_as);
+  if (mode === "rep" && admin && !(tenantId && acting)) return <Navigate to={tenantId ? "/app" : "/admin"} replace />;
   if (mode === "tenant" && admin && !tenantId) return <Navigate to="/admin" replace />;
   if ((mode === "tenant" || mode === "rep") && !tenantId) {
     if (memberships.length > 1) return <Navigate to="/select-company" replace />;
@@ -115,7 +118,7 @@ export function RequireAuth({ mode }: { mode: "tenant" | "platform" | "rep" | "a
   const side: Side | null = mode === "tenant" ? "office" : mode === "rep" ? "rep" : null;
   // A rep with no office pages has nothing to open in /app, so the portal is still the whole of their app; a rep
   // who also holds office pages now stays wherever they are and uses the switcher in the menu.
-  if (mode === "tenant" && !admin && sides.rep && !sides.office) return <Navigate to="/rep" replace />;
+  if (mode === "tenant" && (!admin || acting) && sides.rep && !sides.office) return <Navigate to="/rep" replace />;
   if (mode === "rep" && !sides.rep) return <Navigate to="/app" replace />;
   // Someone who holds both comes back to the side they last worked on — only on the landing screen and only from
   // the shell's own root, so a deep link into the other side still opens what it points at.
