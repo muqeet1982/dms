@@ -528,13 +528,30 @@ def inventory_reconciliation(as_of=None, **_):
     as_of = as_of or timezone.localdate()
     val = Decimal(StockService.valuation()["total"])
     gl = ReportQueries.account_balance(account_for("inventory"), as_of) + ReportQueries.account_balance(account_for("in_transit"), as_of)
-    # One-step dispatch: goods leave the stock ledger at trip start but COGS posts at invoice. Until delivery
-    # (or trip close for returns) they sit on the van — a reconciling item, not an error.
+    # Goods leave the stock ledger when a delivery note is issued, and the stock account when their invoice posts. Only what
+    # no posted invoice has billed yet is still between the two: billed goods were counted here as well, so every order
+    # billed before its delivery read as a difference (17 Dec 2026: 2,082,951 that was not missing)
     on_van = Decimal("0")
-    for l in DeliveryNoteLine.objects.filter(delivery_note__stock_out_done=True, delivery_note__status__in=["pending", "loaded"]).select_related("delivery_note"):
-        on_van += (l.qty_loaded * l.unit_cost).quantize(Decimal("0.0001"))
-    for l in DeliveryNoteLine.objects.filter(delivery_note__stock_out_done=True, delivery_note__status__in=["partially_delivered", "failed", "returned"], delivery_note__trip__status__in=["out_for_delivery", "completed"], return_settled=False):
-        on_van += (l.qty_returned * l.unit_cost).quantize(Decimal("0.0001"))
+    out = DeliveryNoteLine.objects.filter(delivery_note__stock_out_done=True).select_related("delivery_note__invoice").prefetch_related("delivery_note__invoice__lines")
+    billed = {}   # (note, product) → pieces its posted invoice still has to cover
+
+    def unbilled(line):
+        inv = getattr(line.delivery_note, "invoice", None)
+        if inv is None or inv.status in ("draft", "cancelled", "reversed"):
+            return line.qty_loaded
+        if line.delivery_note_id not in billed:
+            billed[line.delivery_note_id] = defaultdict(Decimal)
+            for x in inv.lines.all():
+                billed[line.delivery_note_id][x.variant_id] += x.qty + x.free_qty
+        left = billed[line.delivery_note_id]
+        take = min(left[line.variant_id], line.qty_loaded)
+        left[line.variant_id] -= take
+        return line.qty_loaded - take
+
+    for l in out.filter(delivery_note__status__in=["pending", "loaded"]):
+        on_van += (unbilled(l) * l.unit_cost).quantize(Decimal("0.0001"))
+    for l in out.filter(delivery_note__status__in=["partially_delivered", "failed", "returned"], delivery_note__trip__status__in=["out_for_delivery", "completed"], return_settled=False):
+        on_van += (min(unbilled(l), l.qty_returned) * l.unit_cost).quantize(Decimal("0.0001"))
     diff = val + on_van - gl
     return {"columns": ["item", "amount"], "rows": [{"item": "Stock valuation (qty × avg cost)", "amount": str(val)}, {"item": "Dispatched, not yet invoiced (on van)", "amount": str(on_van)}, {"item": "GL stock accounts", "amount": str(gl)}, {"item": "Difference", "amount": str(diff)}], "totals": {"difference": str(diff), "on_van": str(on_van)}}
 

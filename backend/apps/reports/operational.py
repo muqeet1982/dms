@@ -792,10 +792,10 @@ def _area_of():
     (owner, 2 Dec 2026: "sales by territory meaning area wise … why showing no territory?" — TDN's shops carry no
     territory, but their pins sit in the working areas drawn for the reps).
     """
-    from apps.partners.geofence import contains, coords
+    from apps.partners.geofence import contains, coords, distance_m
     from apps.partners.models import GeoFence
 
-    fences = list(GeoFence.objects.filter(is_active=True).order_by("name"))
+    fences = list(GeoFence.objects.filter(is_active=True, centre_lat__isnull=False).order_by("name"))
     seen = {}
 
     def area(c):
@@ -807,7 +807,8 @@ def _area_of():
             got = (str(c.route.territory_id), c.route.territory.name)
         else:
             pin = coords({"lat": c.gps_lat, "lng": c.gps_lng})
-            fence = next((f for f in fences if pin and contains(f, pin)), None)
+            # neighbouring areas overlap: a shop belongs to the one whose middle is nearest
+            fence = min((f for f in fences if pin and contains(f, pin)), key=lambda f: distance_m((float(f.centre_lat), float(f.centre_lng)), pin), default=None)
             got = (f"fence:{fence.pk}", fence.name) if fence else ("", "(no area)")
         seen[c.pk] = got
         return got

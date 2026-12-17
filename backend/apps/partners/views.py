@@ -12,8 +12,8 @@ from apps.core.permissions import has_tenant_perm, require_perm
 from apps.core.viewsets import TenantModelViewSet
 
 from .geofence import GeoFenceService, area_km2, coords, distance_to
-from .models import Customer, GeoFence, GeoFenceEvent, GeoFenceRep, Route, Supplier, SupplierRep, Territory
-from .serializers import CustomerSerializer, GeoFenceEventSerializer, GeoFenceSerializer, RouteSerializer, SupplierRepSerializer, SupplierSerializer, TerritorySerializer
+from .models import Customer, GeoFence, GeoFenceEvent, GeoFenceRep, Route, Supplier, SupplierRep, Territory, VisitPlanEntry
+from .serializers import CustomerSerializer, GeoFenceEventSerializer, GeoFenceSerializer, RouteSerializer, SupplierRepSerializer, SupplierSerializer, TerritorySerializer, VisitPlanEntrySerializer
 from .services import CustomerService, PartnerLedgerService, PartnerOpeningBalance, SupplierService
 
 
@@ -419,12 +419,16 @@ class GeoFenceViewSet(TenantModelViewSet):
     filterset_fields = ["type", "is_active"]
 
     def get_queryset(self):
-        qs = GeoFence.objects.prefetch_related("assignments__rep__supplier", "reps")
+        qs = GeoFence.objects.prefetch_related("assignments__rep__supplier", "reps", "visit_plan__rep")
         p = self.request.query_params
         if p.get("rep"):
             qs = qs.filter(assignments__rep_id=p["rep"]).distinct()
         if p.get("active") == "1":
             qs = qs.filter(is_active=True)
+        if p.get("on_map") == "no":
+            qs = qs.filter(min_lat__isnull=True)
+        elif p.get("on_map") == "check":
+            qs = qs.filter(source="guess")
         return qs
 
     def get_serializer_context(self):
@@ -507,7 +511,7 @@ class GeoFenceViewSet(TenantModelViewSet):
     @action(detail=False, methods=["get"])
     def map(self, request):
         """Everything the coverage map needs in one call: the areas, the customer pins, and who is in none of them."""
-        fences = list(self.get_queryset().filter(is_active=True))
+        fences = list(self.get_queryset().filter(is_active=True, min_lat__isnull=False))
         pins = list(Customer.objects.filter(gps_lat__isnull=False, gps_lng__isnull=False).select_related("route")[:3000])
         covered = set()
         for f in fences:
@@ -576,3 +580,53 @@ class GeoFenceViewSet(TenantModelViewSet):
         from .places import search_places
 
         return Response({"results": search_places(request.query_params.get("q", ""))})
+
+
+class VisitPlanViewSet(TenantModelViewSet):
+    """
+    Which places each booker visits, in which week and on which day. It is read here and changed by uploading the
+    workbook (owner, 17 Dec 2026): `preview` takes the file and saves nothing, `upload` saves what the person agreed to.
+    """
+
+    serializer_class = VisitPlanEntrySerializer
+    http_method_names = ["get", "post", "head", "options"]
+    perm_map = page_perms("geofences", {"preview": "customers.add_geofence", "upload": "customers.add_geofence"})
+    search_fields = ["name", "rep__name", "fence__name", "customer__name"]
+    ordering_fields = ["rep__name", "week", "day_of_week", "name"]
+    filterset_fields = ["rep", "day_of_week"]
+    # the file it downloads is the file it takes
+    export_fields = ["booker", "week_name", "day", "name"]
+    export_labels = {"week_name": "Week", "name": "Area / Location"}
+
+    def get_queryset(self):
+        qs = VisitPlanEntry.objects.select_related("rep", "fence", "customer")
+        if self.request.query_params.get("week") in ("1", "2"):
+            qs = qs.filter(week__in=[0, int(self.request.query_params["week"])])   # 0 is every week
+        return qs
+
+    def create(self, request, *args, **kwargs):
+        raise DomainError("The plan is changed by uploading the file.", status_code=405)
+
+    @action(detail=False, methods=["post"])
+    def preview(self, request):
+        from .visit_plan import preview
+
+        file = request.FILES.get("file")
+        if file is None:
+            raise DomainError("Choose the Excel file first.", status_code=400)
+        return Response(preview(file, file.name))
+
+    @action(detail=False, methods=["post"])
+    def upload(self, request):
+        from django.db import transaction
+
+        from .tasks import place_visit_plan_areas
+        from .visit_plan import save
+
+        if not has_tenant_perm(request, "customers.assign_geofence"):
+            raise DomainError("You may not give working areas to sale persons.", status_code=403)
+        out = save(request.data.get("rows"), request.data.get("bookers"), request.user)
+        if out["to_place"]:
+            tenant_id = str(request.tenant.pk)
+            transaction.on_commit(lambda: place_visit_plan_areas.delay(tenant_id))
+        return Response(out)

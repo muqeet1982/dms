@@ -3,7 +3,7 @@ from rest_framework import serializers
 from apps.accounts.models import GroupProfile
 
 from .geofence import GeoFenceService, area_km2
-from .models import Customer, GeoFence, GeoFenceEvent, GeoFenceRep, Route, Supplier, SupplierRep, Territory
+from .models import Customer, GeoFence, GeoFenceEvent, GeoFenceRep, Route, Supplier, SupplierRep, Territory, VisitPlanEntry
 
 
 class TerritorySerializer(serializers.ModelSerializer):
@@ -262,16 +262,28 @@ class GeoFenceSerializer(serializers.ModelSerializer):
     customers_count = serializers.SerializerMethodField()
     reps_count = serializers.IntegerField(source="reps.count", read_only=True)
     created_by_name = serializers.CharField(source="created_by.full_name", read_only=True, default="")
+    placed = serializers.SerializerMethodField()
+    visit_days = serializers.SerializerMethodField()
 
     class Meta:
         model = GeoFence
         fields = ["id", "name", "code", "type", "centre_lat", "centre_lng", "radius_m", "points", "source", "place_name",
                   "osm_ref", "colour", "min_lat", "max_lat", "min_lng", "max_lng", "reps", "assignments", "reps_count",
-                  "area_km2", "customers_count", "is_active", "notes", "created_by_name", "created_at", "updated_at"]
+                  "area_km2", "customers_count", "is_active", "notes", "placed", "visit_days", "created_by_name", "created_at", "updated_at"]
         read_only_fields = ["id", "min_lat", "max_lat", "min_lng", "max_lng", "created_at", "updated_at"]
 
     def get_area_km2(self, obj):
         return area_km2(obj)
+
+    def get_placed(self, obj):
+        from .visit_plan import placed
+
+        return placed(obj)
+
+    def get_visit_days(self, obj):
+        """When each booker goes there, from the visit plan."""
+        rows = sorted(obj.visit_plan.all(), key=lambda e: (e.rep.name, e.week, e.day_of_week))
+        return [{"rep": str(e.rep_id), "rep_name": e.rep.name, "week": e.get_week_display(), "day": e.get_day_of_week_display()} for e in rows]
 
     def get_customers_count(self, obj):
         # the list page asks for this on every row, so it is only counted when the view asks for it
@@ -293,6 +305,24 @@ class GeoFenceSerializer(serializers.ModelSerializer):
             if len([p for p in pts or [] if p]) < 3:
                 raise serializers.ValidationError({"points": ["An area needs at least three corners."]})
         return attrs
+
+
+class VisitPlanEntrySerializer(serializers.ModelSerializer):
+    booker = serializers.CharField(source="rep.name", read_only=True)
+    week_name = serializers.CharField(source="get_week_display", read_only=True)
+    day = serializers.CharField(source="get_day_of_week_display", read_only=True)
+    area = serializers.SerializerMethodField()
+    customer_name = serializers.CharField(source="customer.name", read_only=True, default="")
+
+    class Meta:
+        model = VisitPlanEntry
+        fields = ["id", "rep", "booker", "week", "week_name", "day_of_week", "day", "name", "area", "customer", "customer_name"]
+
+    def get_area(self, obj):
+        from .visit_plan import placed
+
+        f = obj.fence
+        return {"id": str(f.pk), "name": f.name, "placed": placed(f)} if f is not None and f.deleted_at is None else None
 
 
 class GeoFenceEventSerializer(serializers.ModelSerializer):

@@ -228,7 +228,8 @@ class GeoFence(TenantModel):
     """
 
     TYPES = [("circle", "Radius around a point"), ("polygon", "Drawn area")]
-    SOURCES = [("manual", "Drawn by hand"), ("osm", "From a place name"), ("import", "Imported")]
+    SOURCES = [("manual", "Drawn by hand"), ("osm", "From a place name"), ("import", "Imported"),
+               ("guess", "Imported, place to be checked")]
 
     name = models.CharField(max_length=120)
     code = models.CharField(max_length=30, blank=True)
@@ -270,6 +271,29 @@ class GeoFenceRep(TenantModel):
     class Meta:
         unique_together = [("fence", "rep")]
         ordering = ["-assigned_at"]
+
+
+class VisitPlanEntry(TenantModel):
+    """
+    One place a booker goes to: in which week, on which day (owner, 17 Dec 2026: the Area Visit Plan workbook). A working
+    area for most bookers; a shop for those whose round is shops. `name` is the place as the workbook has it.
+    """
+
+    WEEKS = [(0, "Week 1/2"), (1, "Week 1"), (2, "Week 2")]   # 0 = every week
+
+    rep = models.ForeignKey(SupplierRep, on_delete=models.CASCADE, related_name="visit_plan")
+    week = models.PositiveSmallIntegerField(choices=WEEKS, default=0)
+    day_of_week = models.PositiveSmallIntegerField(choices=Route.DAYS)
+    name = models.CharField(max_length=120)
+    fence = models.ForeignKey(GeoFence, null=True, blank=True, on_delete=models.SET_NULL, related_name="visit_plan")
+    customer = models.ForeignKey(Customer, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    sequence = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ["rep__name", "day_of_week", "week", "sequence"]
+
+    def __str__(self):
+        return f"{self.rep.name} · {self.get_week_display()} {self.get_day_of_week_display()} · {self.name}"
 
 
 class GeoFenceEvent(TenantModel):

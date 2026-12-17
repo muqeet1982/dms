@@ -764,9 +764,9 @@ class PaymentService:
 
     @staticmethod
     def settles(direction, partner_type):
-        """Whether a payment goes on the partner's documents. Money a supplier gives back is owed to it again: put on its
-        bills, it marked them paid (17 Dec 2026)."""
-        return partner_type == "customer" or (direction, partner_type) == ("out", "supplier")
+        """Whether a payment goes on the partner's documents: only money a customer pays us, or we pay a supplier. Money
+        going the other way is owed again: put on the open invoices or bills, it marked them paid (17 Dec 2026)."""
+        return (direction, partner_type) in (("in", "customer"), ("out", "supplier"))
 
     @staticmethod
     def _open_documents(partner_type, partner_id):
@@ -866,7 +866,7 @@ class PaymentService:
         remaining = amount + deduction_total  # deducted claims settle bills just like cash does
         allocations = allocations or []
         if allocations and partner_type in ("customer", "supplier") and not PaymentService.settles(direction, partner_type):
-            raise DomainError("Money a supplier gives back is not put on a bill.", code="wrong_way")
+            raise DomainError("Money a supplier gives back is not put on a bill." if partner_type == "supplier" else "Money given back to a customer is not put on an invoice.", code="wrong_way")
         # auto_allocate=False keeps the money on account — COD cash against a DRAFT invoice waits for that
         # invoice's posting (InvoiceService.post applies it) instead of settling the customer's older ones
         if not allocations and auto_allocate and PaymentService.settles(direction, partner_type) and partner_id:
@@ -1029,6 +1029,8 @@ class PaymentService:
         if payment.partner_type == "supplier":
             SupplierBills.lock(payment.partner_id)
             payment.refresh_from_db(fields=["unallocated", "status"])
+        if allocations and not PaymentService.settles(payment.direction, payment.partner_type):
+            raise DomainError(f"{payment.number} gives money back: it settles no document.", code="wrong_way")
         remaining = payment.unallocated
         for a in allocations:
             amt = q4(a["amount"])

@@ -9,6 +9,7 @@ router.register("customers", views.CustomerViewSet, basename="customers")
 router.register("territories", views.TerritoryViewSet, basename="territories")
 router.register("routes", views.RouteViewSet, basename="routes")
 router.register("geofences", views.GeoFenceViewSet, basename="geofences")
+router.register("visit-plan", views.VisitPlanViewSet, basename="visit-plan")
 from django.urls import path  # noqa: E402
 
 from . import tracking_views  # noqa: E402

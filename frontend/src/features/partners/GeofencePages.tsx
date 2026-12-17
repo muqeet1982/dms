@@ -12,9 +12,12 @@ import { ConfirmDialog } from "@/components/ui/Modal";
 import { asBox, boxPoints, DEFAULT_CENTRE, FenceMap, MapFence, MapPin, Shape } from "@/components/map/FenceMap";
 import { searchPlaces } from "@/lib/googleMaps";
 import { AssignStoresModal } from "./StorePages";
+import { AreaTabs, UploadPlanButton } from "./VisitPlan";
 
 /** The stored fence turned into something the map can draw. */
 function toShape(f: any): Shape {
+  // an area from the visit plan that is not on the map yet: start where every new one does
+  if (f.placed === false) return { type: "circle", lat: DEFAULT_CENTRE.lat, lng: DEFAULT_CENTRE.lng, radius_m: 1000 };
   return f.type === "circle"
     ? { type: "circle", lat: Number(f.centre_lat), lng: Number(f.centre_lng), radius_m: Number(f.radius_m || 0) }
     : { type: "polygon", points: (f.points || []).map((p: any) => ({ lat: Number(p.lat), lng: Number(p.lng) })) };
@@ -25,9 +28,10 @@ const asFence = (f: any): MapFence => ({ id: f.id, name: f.name, colour: f.colou
 export function GeofencesPage() {
   const cols: Column<any>[] = [
     { key: "name", header: "Area", render: (f) => <><span className="fw-semibold text-dark">{f.name}</span>{f.place_name && <div className="text-muted fs-11">{f.place_name}</div>}</> },
-    { key: "type", header: "Shape", render: (f) => (f.type === "circle" ? `${(f.radius_m / 1000).toFixed(1)} km radius` : `drawn · ${(f.points || []).length} corners`) },
-    { key: "area_km2", header: "Size", num: true, render: (f) => `${f.area_km2} km²` },
-    { key: "customers_count", header: "Customers", num: true, render: (f) => (f.customers_count ?? "—") },
+    { key: "visit_days", header: "Visit days", render: (f) => (f.visit_days?.length ? f.visit_days.map((v: any, i: number) => <div key={i} className="text-nowrap fs-12">{v.week} · {v.day}{f.assignments?.length > 1 && <span className="text-muted"> · {v.rep_name}</span>}</div>) : "—") },
+    { key: "type", header: "Shape", render: (f) => (!f.placed ? <span className="badge bg-danger-transparent">Not On Map</span> : <>{f.type === "circle" ? `${(f.radius_m / 1000).toFixed(1)} km radius` : `drawn · ${(f.points || []).length} corners`}{f.source === "guess" && <span className="badge bg-warning-transparent ms-2">Check Place</span>}</>) },
+    { key: "area_km2", header: "Size", num: true, render: (f) => (f.placed ? `${f.area_km2} km²` : "—") },
+    { key: "customers_count", header: "Customers", num: true, render: (f) => (f.placed ? f.customers_count ?? "—" : "—") },
     { key: "reps", header: "Covered by", render: (f) => (f.assignments?.length ? f.assignments.map((a: any) => a.rep_name).join(", ") : <span className="text-muted">not assigned</span>) },
     { key: "is_active", header: "Status", render: (f) => <StatusBadge status={f.is_active ? "active" : "inactive"} /> },
   ];
@@ -42,11 +46,13 @@ export function GeofencesPage() {
       createTo="/app/customers/areas/new"
       createLabel="New area"
       defaultOrdering="name"
-      actions={<Link to="/app/customers/areas/map" className="btn btn-outline-secondary me-2"><i className="ti ti-map-2 me-1" />Coverage map</Link>}
-      filters={[{ name: "type", label: "Shape", type: "select", options: [{ value: "circle", label: "Radius" }, { value: "polygon", label: "Drawn" }] },
+      actions={<><UploadPlanButton /><Link to="/app/customers/areas/map" className="btn btn-outline-secondary me-2"><i className="ti ti-map-2 me-1" />Coverage map</Link></>}
+      filters={[{ name: "rep", label: "Sale person", type: "entity", endpoint: "/api/v1/supplier-reps", mapOption: (r) => ({ id: r.id, label: r.name, sub: r.supplier_name }) },
+                { name: "on_map", label: "Places", type: "select", options: [{ value: "check", label: "Check Place" }, { value: "no", label: "Not On Map" }] },
+                { name: "type", label: "Shape", type: "select", options: [{ value: "circle", label: "Radius" }, { value: "polygon", label: "Drawn" }] },
                 { name: "is_active", label: "Status", type: "select", options: [{ value: "true", label: "Active" }, { value: "false", label: "Off" }] }]}
       emptyText={<>No working areas yet. <Link to="/app/customers/areas/new">Draw one</Link> and hand it to a rep — their orders, collections and new shops are then checked against it.</>}
-    />
+    ><AreaTabs active="areas" /></ListPage>
   );
 }
 
@@ -77,9 +83,9 @@ export function GeofenceFormPage() {
   if (existing.data && !loaded) {
     setLoaded(true);
     const f = existing.data;
-    setForm({ name: f.name, colour: f.colour, is_active: f.is_active, notes: f.notes || "", reps: (f.assignments || []).map((a: any) => a.rep), place_name: f.place_name || "", source: f.source, osm_ref: f.osm_ref || "" });
+    setForm({ name: f.name, colour: f.colour, is_active: f.is_active, notes: f.notes || "", reps: (f.assignments || []).map((a: any) => a.rep), place_name: f.place_name || "", source: f.source === "guess" ? "manual" : f.source, osm_ref: f.osm_ref || "" });
     setShape(toShape(f));
-    setMode(f.type === "circle" ? "circle" : "draw");
+    setMode(!f.placed ? "place" : f.type === "circle" ? "circle" : "draw");
     reframe();
   }
 
@@ -188,7 +194,7 @@ export function GeofenceFormPage() {
               </>
             )}
 
-            {mode === "place" && <PlaceSearch onPick={(p, typed) => {
+            {mode === "place" && <PlaceSearch start={form.name} onPick={(p, typed) => {
               setForm((f: any) => ({ ...f, name: f.name || typed || p.name, place_name: p.label, source: "osm", osm_ref: p.osm_ref }));
               // the published outline when the place has one, otherwise the box the place occupies — either way
               // you start from the area that was searched for and adjust it, never from a guessed radius
@@ -291,8 +297,8 @@ function BoxSides({ shape, onChange }: { shape: Extract<Shape, { type: "polygon"
 }
 
 /** Look a place up by name. OpenStreetMap has an outline for some places and only a point for others. */
-function PlaceSearch({ onPick }: { onPick: (p: any, typed: string) => void }) {
-  const [q, setQ] = useState("");
+function PlaceSearch({ onPick, start = "" }: { onPick: (p: any, typed: string) => void; start?: string }) {
+  const [q, setQ] = useState(start);
   const [busy, setBusy] = useState(false);
   const [rows, setRows] = useState<any[] | null>(null);
   const run = async () => {
@@ -344,13 +350,15 @@ export function GeofenceDetailPage() {
         crumbs={[{ label: "Working areas", to: "/app/customers/areas" }, { label: f.name }]}
         actions={<>{pageRights("customers").edit && <button className="btn btn-outline-primary me-2" onClick={() => setAssign(true)}><i className="ti ti-user-plus me-1" />Assign stores to a rep</button>}{rights.edit && <Link className="btn btn-primary" to={`/app/customers/areas/${f.id}/edit`}><i className="ti ti-edit me-1" />Edit area</Link>}</>} />
       <div className="row g-3 mb-3">
-        <div className="col-6 col-md-3"><StatCard label="Size" value={`${f.area_km2} km²`} icon="ti-shape" color="primary" sub={f.type === "circle" ? `${(f.radius_m / 1000).toFixed(1)} km radius` : `${(f.points || []).length} corners`} /></div>
+        <div className="col-6 col-md-3"><StatCard label="Size" value={f.placed ? `${f.area_km2} km²` : "Not On Map"} icon="ti-shape" color="primary" sub={f.type === "circle" ? `${(f.radius_m / 1000).toFixed(1)} km radius` : `${(f.points || []).length} corners`} /></div>
         <div className="col-6 col-md-3"><StatCard label="Customers inside" value={inside.data?.count ?? "…"} icon="ti-users" color="success" /></div>
         <div className="col-6 col-md-3"><StatCard label="Covered by" value={f.assignments?.length || 0} icon="ti-user-check" color="info" sub={(f.assignments || []).map((a: any) => a.rep_name).join(", ")} /></div>
-        <div className="col-6 col-md-3"><StatCard label="Source" value={f.source === "osm" ? "Place name" : "Drawn"} icon="ti-map-pin" color="secondary" sub={f.place_name} /></div>
+        <div className="col-6 col-md-3"><StatCard label="Source" value={f.source === "guess" ? "Check Place" : f.source === "import" ? "Uploaded" : f.source === "osm" ? "Place name" : "Drawn"} icon="ti-map-pin" color="secondary" sub={f.place_name} /></div>
       </div>
+      {f.visit_days?.length > 0 && <div className="card mb-3"><div className="card-body py-2 d-flex flex-wrap gap-2 align-items-center"><strong className="fs-13">Visit Days</strong>
+        {f.visit_days.map((v: any, i: number) => <span key={i} className="badge bg-light text-dark fs-12">{v.rep_name} · {v.week} · {v.day}</span>)}</div></div>}
       <div className="row g-3">
-        <div className="col-lg-7"><div className="card"><div className="card-body p-2"><FenceMap fences={[asFence(f)]} pins={pins} height={420} /></div></div></div>
+        <div className="col-lg-7"><div className="card"><div className="card-body p-2"><FenceMap fences={f.placed ? [asFence(f)] : []} pins={pins} height={420} /></div></div></div>
         <div className="col-lg-5">
           <div className="card mb-3"><div className="card-header py-2 d-flex justify-content-between align-items-center"><strong className="fs-13">Stores inside</strong><span className="text-muted fs-12">{inside.data?.count ?? 0}</span></div>
             <div className="card-body p-0 table-responsive" style={{ maxHeight: 200, overflow: "auto" }}>
@@ -466,7 +474,7 @@ export function RepAreasTab({ repId }: { repId: string }) {
           <Alert kind="warning">Some stores inside these areas are not assigned to this rep yet — they will not see them.</Alert>
         )}
       </div>
-      <div className="col-lg-5"><FenceMap fences={rows.map(asFence)} pins={rows.flatMap((f: any) => inArea(f.id)).map((s: any) => ({ id: s.id, name: s.name, lat: s.lat, lng: s.lng, covered: mine(s), sub: mine(s) ? "theirs" : "not assigned" }))} height={320} /></div>
+      <div className="col-lg-5"><FenceMap fences={rows.filter((f: any) => f.placed).map(asFence)} pins={rows.flatMap((f: any) => inArea(f.id)).map((s: any) => ({ id: s.id, name: s.name, lat: s.lat, lng: s.lng, covered: mine(s), sub: mine(s) ? "theirs" : "not assigned" }))} height={320} /></div>
       <AssignStoresModal open={Boolean(assignFence)} fence={assignFence} rep={repId} onClose={() => setAssignFence(null)} onDone={() => { setAssignFence(null); stores.refetch(); }} />
     </div>
   );

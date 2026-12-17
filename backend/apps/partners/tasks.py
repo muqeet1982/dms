@@ -37,3 +37,16 @@ def sweep_shifts():
             with tenant_context(t, t.owner):
                 out[t.slug] = sweep_tenant(t)
     return out
+
+
+@shared_task
+def place_visit_plan_areas(tenant_id):
+    """After a visit plan upload: find the areas the shops' pins could not place. A second or so each, so not in the request."""
+    from apps.core.tenancy import tenant_context
+    from apps.platform.models import Tenant
+
+    from .visit_plan import place_areas
+
+    t = Tenant.objects.get(pk=tenant_id)
+    with tenant_context(t, t.owner):
+        return place_areas()

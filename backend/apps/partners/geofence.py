@@ -243,7 +243,8 @@ class GeoFenceService:
         from .models import GeoFence
 
         today = timezone.localdate()
-        qs = GeoFence.objects.filter(assignments__rep=rep)
+        # an area with no place on the map yet cannot say who is outside it
+        qs = GeoFence.objects.filter(assignments__rep=rep, min_lat__isnull=False)
         if active_only:
             qs = qs.filter(is_active=True).exclude(assignments__rep=rep, assignments__paused_until__gte=today)
         return qs.distinct()
@@ -253,6 +254,8 @@ class GeoFenceService:
         """Customers whose pin falls inside. Pins outside the box are dropped before the exact test."""
         from .models import Customer
 
+        if bbox(fence) is None:
+            return []   # not placed on the map yet
         qs = Customer.objects.filter(gps_lat__isnull=False, gps_lng__isnull=False)
         if fence.min_lat is not None:
             qs = qs.filter(gps_lat__gte=fence.min_lat, gps_lat__lte=fence.max_lat, gps_lng__gte=fence.min_lng, gps_lng__lte=fence.max_lng)

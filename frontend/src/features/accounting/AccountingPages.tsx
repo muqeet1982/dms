@@ -360,7 +360,7 @@ export function PaymentFormPage() {
   const [saving, setSaving] = useState(false);
   const check = usePaymentCheck("Pay Anyway");
   const paysBills = form.direction === "out" && form.partner_type === "supplier";
-  const settlesDocs = paysBills || form.partner_type === "customer";   // money a supplier gives back is on no bill
+  const settlesDocs = paysBills || (form.direction === "in" && form.partner_type === "customer");   // money given back settles nothing
   const clearDocs = () => { setAlloc({}); setDeduct({}); setSettle({}); setAutoAlloc(true); setAhead(null); };
   useEffect(() => {
     const p = editing.data;
