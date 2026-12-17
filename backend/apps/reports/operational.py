@@ -863,6 +863,43 @@ def rejected_orders(date_from=None, date_to=None, **_):
     return {"columns": ["number", "date", "customer", "rep", "status", "reason", "total"], "rows": rows, "totals": {"count": len(rows), "total": str(sum((Decimal(r["total"]) for r in rows), Z))}}
 
 
+def customer_rejections(date_from=None, date_to=None, at_least=None, **_):
+    """
+    The customers who reject their orders, most first (owner, 17 Dec 2026: "poor customer report or better wording"): how many
+    of the orders they gave in these dates they refused before or at delivery, what those were worth, the last one and
+    its reason. An order the office turned down or cancelled is not the customer's, and is in neither count.
+    """
+    from apps.sales.models import SalesOrder
+    from apps.sales.services import OrderService
+
+    window = lambda qs: _window(qs.filter(scope.order_q()), "order_date", date_from, date_to)
+    refused = defaultdict(list)
+    for o in window(OrderService.customer_rejections()).select_related("customer", "rep").order_by("-order_date", "-created_at"):
+        refused[o.customer_id].append(o)
+    least = int(at_least or 1)
+    refused = {c: os for c, os in refused.items() if len(os) >= least}
+    given, kept = defaultdict(int), defaultdict(int)
+    for c, status in window(SalesOrder.objects.filter(customer_id__in=list(refused))).exclude(status__in=["draft", "cancelled", "rejected"]).values_list("customer_id", "status"):
+        given[c] += 1
+        kept[c] += status in ("delivered", "partially_delivered", "invoiced", "returned")
+    rows = []
+    for c, os in refused.items():
+        last, n = os[0], len(os)
+        why = last.rejection_reason.partition(": ")[2] or last.rejection_reason
+        rows.append({"customer": last.customer.name, "customer_id": str(c), "phone": last.customer.phone, "sale_person": last.rep.name if last.rep_id else "",
+                     "orders": given[c] + n, "delivered_orders": kept[c], "rejected": n, "rejected_pct": f"{Decimal(n) * 100 / (given[c] + n):.1f}",
+                     "rejected_value": str(sum((o.total for o in os), Z).quantize(Decimal("0.01"))), "last_rejected": last.order_date, "last_order": last.number, "last_order_id": str(last.pk),
+                     "last_reason": why, "rejected_orders": ", ".join(o.number for o in os)})
+    rows.sort(key=lambda r: (-r["rejected"], -Decimal(r["rejected_value"])))
+    total = lambda k: sum((Decimal(str(r[k])) for r in rows), Z)
+    orders, n = int(total("orders")), int(total("rejected"))
+    return {"columns": ["customer", "phone", "sale_person", "orders", "delivered_orders", "rejected", "rejected_pct", "rejected_value", "last_rejected", "last_order", "last_reason", "rejected_orders"],
+            "column_labels": {"delivered_orders": "Delivered", "rejected_pct": "Rejected %", "last_rejected": "Last Rejected (Order Date)"},
+            "links": {"customer": {"to": "/app/customers/", "id": "customer_id"}, "last_order": {"to": "/app/sales/orders/", "id": "last_order_id"}},
+            "rows": rows, "totals": {"orders": orders, "delivered_orders": int(total("delivered_orders")), "rejected": n, "rejected_pct": f"{Decimal(n) * 100 / orders:.1f}" if orders else "0.0",
+                                     "rejected_value": str(total("rejected_value"))}}
+
+
 def scheme_cost(date_from=None, date_to=None, **_):
     from apps.sales.models import SalesOrderLine
 

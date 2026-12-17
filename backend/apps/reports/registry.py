@@ -66,7 +66,7 @@ MOVEMENT_TYPES = ["Opening", "Goods receipt", "Purchase return", "Sale dispatch"
 SCOPED = {
     "sales_by_product", "sales_by_brand", "sales_by_supplier", "daily_sales", "sales_by_customer", "sales_by_territory", "sales_by_route",
     "sales_by_rep", "product_by_rep", "out_of_area_activity", "customers_without_area", "sales_by_period", "order_fulfilment", "pending_orders",
-    "dispatched_not_delivered", "returns_report", "rejected_orders", "scheme_cost", "discount_sharing", "company_claims",
+    "dispatched_not_delivered", "returns_report", "rejected_orders", "customer_rejections", "scheme_cost", "discount_sharing", "company_claims",
     "ar_ageing", "collection_report", "pending_payments", "settlement_discounts", "overdue_list", "cheque_register", "credit_utilisation",
     "trip_register", "driver_performance", "delivery_success", "cash_per_trip",
     "sales_tax_register", "advance_tax_register", "gross_margin_by_supplier",
@@ -98,6 +98,10 @@ REPORTS = {
     "dispatched_not_delivered": {"title": "Dispatched not delivered", "area": "sales", "params": [], "query": ops.dispatched_not_delivered, "perm": OPS},
     "returns_report": {"title": "Returns: back to stock / wastage", "area": "sales", "params": DATE_RANGE + [{"name": "result", "type": "select", "options": ["", "Back To Stock", "Wastage", "Not Back Yet"]}], "query": ops.returns_report, "perm": OPS},
     "rejected_orders": {"title": "Rejected / cancelled orders", "area": "sales", "params": DATE_RANGE, "query": ops.rejected_orders, "perm": OPS},
+    # owner, 17 Dec 2026: who rejects their orders, and how often; opens on every order
+    "customer_rejections": {"title": "Customer rejections", "area": "sales", "params": [
+        {"name": "date_from", "type": "date", "default": ""}, {"name": "date_to", "type": "date", "default": ""},
+        {"name": "at_least", "type": "select", "label": "Rejected At Least", "options": ["1", "2", "3", "5", "10"], "default": "1"}], "query": ops.customer_rejections, "perm": OPS},
     "scheme_cost": {"title": "Scheme cost", "area": "sales", "params": DATE_RANGE, "query": ops.scheme_cost, "perm": OPS},
     # ---- purchasing
     # owner, 16 Dec 2026: ordered by PO against what came, with PO, supplier and product to search; opens on every order

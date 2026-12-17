@@ -25,11 +25,32 @@ def _order_confirmed(order, **_):
     _webhook("order.confirmed", order)
 
 
+def _rejected_before(order):
+    """"Rejected 2 orders before, last DD-SO-00012 on 05/11/2026." — empty when the office, not the customer, refused it."""
+    from .services import OrderService
+
+    mine = OrderService.customer_rejections().filter(customer_id=order.customer_id)
+    if not mine.filter(pk=order.pk).exists():
+        return ""
+    before = mine.exclude(pk=order.pk).order_by("-order_date", "-created_at")
+    n, last = before.count(), before.first()
+    if not n:
+        return "First order this customer rejected."
+    return f"This customer rejected {n} {'order' if n == 1 else 'orders'} before, last {last.number} of {last.order_date:%d/%m/%Y}."
+
+
 @on("order.rejected")
 def _order_rejected(order, **_):
+    said = _rejected_before(order)
+    data = {"order_id": str(order.id), "screen": "order"}
+    if said:
+        # the office hears it too, with how often this customer did it (owner, 17 Dec 2026: "when customer reject order
+        # send notification and tell how many time this customer rejected order in the past")
+        notify_permission("sales.confirm_sales_order", "order.customer_rejected", f"{order.customer.name} rejected order {order.number}",
+                          f"{said} Order value {order.total:,.2f}. {order.rejection_reason}", data)
     u = _rep_user(order)
     if u:
-        notify(u, "order.rejected", f"Order {order.number} rejected", order.rejection_reason, {"order_id": str(order.id), "screen": "order"})
+        notify(u, "order.rejected", f"Order {order.number} rejected", f"{order.customer.name}: {said} {order.rejection_reason}" if said else order.rejection_reason, data)
     _webhook("order.rejected", order)
 
 

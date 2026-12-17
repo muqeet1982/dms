@@ -2,6 +2,7 @@ from datetime import timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from apps.catalog.services import PricingService
@@ -829,6 +830,11 @@ class OrderService:
             if order.status == "rejected":
                 return order
         return OrderService.cancel(order, f"Rejected by the customer{': ' + reason if reason else ''}", final_status="rejected")
+
+    @staticmethod
+    def customer_rejections():
+        """Orders the customer refused, before or at delivery — never one the office itself turned down (`reject`)."""
+        return SalesOrder.objects.filter(status="rejected").filter(Q(rejection_reason__startswith="Rejected by the customer") | Q(rejection_reason__startswith="Customer refused"))
 
     @staticmethod
     def rejected_at_door(order, dn, reason=""):

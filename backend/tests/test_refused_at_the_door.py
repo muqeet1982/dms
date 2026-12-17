@@ -140,3 +140,33 @@ def test_another_delivery_on_the_way_keeps_the_order_open(api, w):
         other = DeliveryNote.objects.create(number="X-DN-2", order=note.order, customer=note.customer, warehouse=note.warehouse, status="loaded")
         assert OrderService.rejected_at_door(note.order, note) is None
         other.delete()
+
+
+def test_the_office_hears_how_often_this_customer_rejected_and_the_report_lists_them(api, w):
+    """Owner, 17 Dec 2026: "when customer reject order send notification and tell how many time this customer rejected order
+    in the past. and poor customer report or better wording"."""
+    from apps.core.models import Notification
+
+    heard = lambda: list(Notification.all_objects.filter(type="order.customer_rejected").order_by("created_at").values_list("body", flat=True))
+    first, _inv, _t, dn = out(api, w)
+    assert _refused_button(api, dn).status_code == 200
+    assert len(heard()) == 1 and heard()[0].startswith("First order this customer rejected.")
+    second, _inv, _t, dn = out(api, w)
+    assert _refused_button(api, dn).status_code == 200
+    assert heard()[-1].startswith(f"This customer rejected 1 order before, last {first['number']} of "), heard()
+    # one kept, and one the office turned down: neither is a rejection
+    _o, _inv, _t, dn = out(api, w)
+    assert stop(api, dn, back="0").status_code == 200
+    rep = api.get("/api/v1/reports/customer_rejections").data
+    row, = rep["rows"]
+    assert (row["orders"], row["delivered_orders"], row["rejected"], row["rejected_pct"]) == (3, 1, 2, "66.7"), row
+    assert row["last_order"] == second["number"] and row["rejected_orders"] == f"{second['number']}, {first['number']}"
+    assert api.get("/api/v1/reports/customer_rejections", {"at_least": "3"}).data["rows"] == []
+    assert api.get("/api/v1/reports/customer_rejections", {"format": "xlsx"}).status_code == 200
+    with tenant_context(w.tenant, w.tenant.owner):
+        from apps.sales.models import SalesOrder
+
+        o = SalesOrder.objects.get(pk=second["id"])
+        o.rejection_reason = "no credit"
+        o.save(update_fields=["rejection_reason"])   # as the office's own Reject writes it
+    assert api.get("/api/v1/reports/customer_rejections").data["rows"][0]["rejected"] == 1
