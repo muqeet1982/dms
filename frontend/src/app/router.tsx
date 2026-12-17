@@ -28,6 +28,7 @@ import { ExpenseCategoriesPage } from "@/features/accounting/ExpenseCategoriesPa
 import { NotificationsPage } from "@/features/notifications/NotificationsPage";
 import { ActivityLogPage, ProfilePage, RoleFormPage, RolesPage, UserFormPage, UsersPage } from "@/features/users/UsersPages";
 import { ApiKeysPage, BrandingPage, CompanySettingsPage, FBRPage, DiscountContributionsPage, SalonDiscountSharingPage, ImportsPage, NotificationSettingsPage, NumberingPage, PostingRulesPage, ReasonCodesPage, SubscriptionPage, SupportPage, TaxesPage, WarehousesPage, WebhooksPage } from "@/features/settings/SettingsPages";
+import { RepReportPage, RepReportsPage } from "@/features/rep/RepReports";
 import { RepCollectionsPage as RepPortalCollectionsPage, RepCustomerDetailPage, RepCustomersPage, RepDeliveriesPage, RepHomePage, RepNewOrderPage, RepOrderDetailPage, RepOrdersPage, RepStockPage, RepCheckInPage } from "@/features/rep/RepPages";
 import { MobileAppPage } from "@/features/platform/MobileAppPage";
 import { GetAppPage } from "@/features/platform/GetAppPage";
@@ -114,7 +115,7 @@ export const router = createBrowserRouter([
       path: "/rep", element: <AppShell sections={REP_MENU} notificationsTo="/rep/notifications" />,
       children: [
         { index: true, element: <RepHomePage /> }, { path: "customers", element: <RepCustomersPage /> }, { path: "customers/:id", element: <RepCustomerDetailPage /> }, { path: "orders", element: <RepOrdersPage /> }, { path: "orders/new", element: <RepNewOrderPage /> }, { path: "orders/:id/edit", element: <RepNewOrderPage /> }, { path: "orders/:id", element: <RepOrderDetailPage /> },
-        { path: "deliveries", element: <RepDeliveriesPage /> }, { path: "collections", element: <RepPortalCollectionsPage /> }, { path: "stock", element: <RepStockPage /> }, { path: "check-in", element: <RepCheckInPage /> }, { path: "notifications", element: <NotificationsPage /> }, { path: "profile", element: <ProfilePage /> }, { path: "*", element: <NotFound /> },
+        { path: "deliveries", element: <RepDeliveriesPage /> }, { path: "collections", element: <RepPortalCollectionsPage /> }, { path: "stock", element: <RepStockPage /> }, { path: "check-in", element: <RepCheckInPage /> }, { path: "reports", element: <RepReportsPage /> }, { path: "reports/:key", element: <RepReportPage /> }, { path: "notifications", element: <NotificationsPage /> }, { path: "profile", element: <ProfilePage /> }, { path: "*", element: <NotFound /> },
       ],
     }],
   },

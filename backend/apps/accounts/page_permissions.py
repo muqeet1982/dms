@@ -400,18 +400,19 @@ def reports_for_roles():
 
 
 # An external (rep) role too (owner, 17 Dec 2026: "in external role give option to only assign the report i want. not all"):
-# one switch per report of the phone's My Reports. A role without ONLY_CHOSEN_PHONE_REPORTS opens every report its other
-# switches allow, as before; with it, only those ticked — and still only where it may see what the report is made of.
+# one switch per report of the rep portal's and the phone's Reports. A role without ONLY_CHOSEN_PHONE_REPORTS opens every
+# report its other switches allow, as before; with it, exactly those ticked, whatever its other switches (a role made only
+# to read reports had every tick greyed out). Everyone's figures (EVERYONE) are only ever given by a tick.
 ONLY_CHOSEN_PHONE_REPORTS = "external.only_chosen_reports"
 PHONE_REPORT_PREFIX = "external.report_"
 
 
 def phone_reports_for_roles():
-    """The rep role editor's Reports card."""
-    from apps.integrations.ext_reports import MY_REPORTS
+    """The rep role editor's Reports card. `ask`: never part of "all reports", only opened by its own tick."""
+    from apps.integrations.ext_reports import EVERYONE, MY_REPORTS, ROLE_LABELS
 
     return {"module": "external_reports", "label": "Reports", "only_chosen": ONLY_CHOSEN_PHONE_REPORTS,
-            "permissions": [{"codename": PHONE_REPORT_PREFIX + key, "label": title, "group": group, "needs": list(needs)}
+            "permissions": [{"codename": PHONE_REPORT_PREFIX + key, "label": ROLE_LABELS.get(key, title), "group": group, "needs": list(needs), "ask": key in EVERYONE}
                             for key, (title, group, _base, _who, needs, _hide, _about) in MY_REPORTS.items()]}
 
 
@@ -419,8 +420,13 @@ def phone_report_codenames():
     return [ONLY_CHOSEN_PHONE_REPORTS] + [p["codename"] for p in phone_reports_for_roles()["permissions"]]
 
 
-def may_open_phone_report(codenames, key):
-    return ONLY_CHOSEN_PHONE_REPORTS not in codenames or PHONE_REPORT_PREFIX + key in codenames
+def phone_report_ticked(codenames, key):
+    """True: given by its tick. False: not given. None: no choice was made, the role's other switches decide."""
+    from apps.integrations.ext_reports import EVERYONE
+
+    if ONLY_CHOSEN_PHONE_REPORTS in codenames or key in EVERYONE:
+        return PHONE_REPORT_PREFIX + key in codenames
+    return None
 
 
 def apply_report_choice(codenames, choice):
@@ -450,8 +456,8 @@ def open_report_codenames(codenames):
     if "reports.view_report" in codenames:
         web = [report_codename(k) for k, s in REPORTS.items()
                if (k in chosen if chosen is not None else any(p in codenames for p in ALTERNATIVES.get(s["perm"], (s["perm"],))))]
-    phone = [p["codename"] for p in phone_reports_for_roles()["permissions"]
-             if all(n in codenames for n in p["needs"]) and may_open_phone_report(codenames, p["codename"][len(PHONE_REPORT_PREFIX):])]
+    ticked = lambda p: phone_report_ticked(codenames, p["codename"][len(PHONE_REPORT_PREFIX):])
+    phone = [p["codename"] for p in phone_reports_for_roles()["permissions"] if ticked(p) or (ticked(p) is None and all(n in codenames for n in p["needs"]))]
     return web, phone
 
 

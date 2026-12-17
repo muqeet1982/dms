@@ -94,6 +94,7 @@ export const REP_MENU: MenuSection[] = [
     { label: "Home", to: "/rep", end: true, icon: "ti-smart-home" }, { label: "My customers", to: "/rep/customers", icon: "ti-users", perm: "external.view_assigned_customers" }, { label: "New order", to: "/rep/orders/new", icon: "ti-shopping-cart-plus", perm: "external.submit_order" },
     { label: "Check in", to: "/rep/check-in", icon: "ti-map-pin-check" }, { label: "My orders", to: "/rep/orders", end: true, icon: "ti-clipboard-list", perm: "external.view_own_orders" }, { label: "Deliveries", to: "/rep/deliveries", icon: "ti-truck", perm: "external.view_delivery_status" },
     { label: "Collections", to: "/rep/collections", icon: "ti-cash", perm: ["external.record_collection", "external.view_own_collections"] }, { label: "Stock", to: "/rep/stock", icon: "ti-box", perm: ["external.view_stock_exact", "external.view_stock_bands"] },
+    { label: "Reports", to: "/rep/reports", icon: "ti-chart-bar", perm: ["external.only_chosen_reports", "external.report_sales_by_person", "external.view_own_orders", "external.view_customer_outstanding"] },
     { label: "Notifications", to: "/rep/notifications", icon: "ti-bell", badgeKey: "unread" },
   ] },
 ];

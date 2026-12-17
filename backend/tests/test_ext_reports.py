@@ -218,7 +218,7 @@ def test_an_external_role_opens_only_the_reports_ticked_for_it(api, world, tenan
 
     role = GroupProfile.objects.get(tenant=tenant, name="Field")
     card = next(m for m in api.get("/api/v1/permissions-catalog", {"role_type": "external"}).data if m.get("only_chosen"))
-    assert {p["label"] for p in card["permissions"]} >= {"My Sales", "Overdue Invoices", "My Trips"}
+    assert {p["label"] for p in card["permissions"]} >= {"My Sales Only", "Sales by Sale Person (Everyone)", "Overdue Invoices", "My Trips"}
     ticked = REP_PERMS + ["external.only_chosen_reports", "external.report_my_sales", "external.report_overdue"]
     r = api.patch(f"/api/v1/roles/{role.id}", {"permissions": ticked}, format="json")
     assert r.status_code == 200 and set(r.data["permissions"]) == set(ticked), r.content
@@ -226,15 +226,21 @@ def test_an_external_role_opens_only_the_reports_ticked_for_it(api, world, tenan
     assert {x["key"] for x in c.get("/ext/v1/reports").data["results"]} == {"my_sales", "overdue"}
     assert c.get("/ext/v1/reports/my_sales").status_code == 200
     assert c.get("/ext/v1/reports/sales_by_shop").status_code == 403
-    # a tick does not open what the role may not see: no prices, no sales
-    api.patch(f"/api/v1/roles/{role.id}", {"permissions": [p for p in ticked if p != "external.view_prices"]}, format="json")
+    # a role with nothing but ticks opens them (TDN's "Keune Reporting": every tick was greyed out without its other rights)
+    on = timezone.localdate().isoformat()
+    api.patch(f"/api/v1/roles/{role.id}", {"permissions": ["external.only_chosen_reports", "external.report_my_sales", "external.report_sales_by_person"]}, format="json")
     c = _phone(tenant, "talha@probe.pk")
-    assert {x["key"] for x in c.get("/ext/v1/reports").data["results"]} == {"overdue"}
+    assert {x["key"] for x in c.get("/ext/v1/reports").data["results"]} == {"my_sales", "sales_by_person"}
+    mine = c.get("/ext/v1/reports/my_sales", {"date_from": on, "date_to": on}).data
+    every = c.get("/ext/v1/reports/sales_by_person", {"date_from": on, "date_to": on}).data
+    assert len(mine["rows"]) == 1 and {r["label"] for r in every["rows"]} == {"Talha", "Anza"} and D(every["totals"]["total_sale"]) == D("450")
+    assert not [k["key"] for k in every["columns"] if k["key"] in ("cogs", "margin_pct", "company_share")] and "cogs" not in every["totals"]
     # none ticked: none; not limited: all of them again
     api.patch(f"/api/v1/roles/{role.id}", {"permissions": REP_PERMS + ["external.only_chosen_reports"]}, format="json")
     assert _phone(tenant, "talha@probe.pk").get("/ext/v1/reports").data["results"] == []
     api.patch(f"/api/v1/roles/{role.id}", {"permissions": REP_PERMS}, format="json")
-    assert len(_phone(tenant, "talha@probe.pk").get("/ext/v1/reports").data["results"]) == 13
+    every = [x["key"] for x in _phone(tenant, "talha@probe.pk").get("/ext/v1/reports").data["results"]]
+    assert len(every) == 13 and "sales_by_person" not in every, "everyone's figures only by their own tick"
 
 
 def test_an_office_role_cannot_hold_a_reps_report(api, tenant):

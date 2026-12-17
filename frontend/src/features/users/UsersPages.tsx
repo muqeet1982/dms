@@ -150,19 +150,19 @@ export function UserFormPage() {
   );
 }
 
-type PhoneReport = { codename: string; label: string; group: string; needs: string[] };
+type PhoneReport = { codename: string; label: string; group: string; needs: string[]; ask: boolean };
 
-/** The phone's My Reports, ticked one by one; a report whose rights are missing cannot be ticked. */
-function PhoneReportTicks({ reports, on, missing, onChange }: { reports: PhoneReport[]; on: string[]; missing: (p: PhoneReport) => string[]; onChange: (codes: string[]) => void }) {
+/** The rep portal's and the phone's reports, ticked one by one. */
+function PhoneReportTicks({ reports, on, onChange }: { reports: PhoneReport[]; on: string[]; onChange: (codes: string[]) => void }) {
   return (
     <div className="row g-3">{[...new Set(reports.map((p) => p.group))].map((g) => (
       <div className="col-sm-6 col-xl-3" key={g}>
         <div className="fw-semibold fs-13 mb-1">{labelCase(g)}</div>
-        {reports.filter((p) => p.group === g).map((p) => { const needs = missing(p); return (
-          <div className="form-check" key={p.codename} title={needs.length ? `Needs ${needs.join(", ")}` : undefined}>
-            <input className="form-check-input" type="checkbox" id={p.codename} checked={on.includes(p.codename)} disabled={needs.length > 0} onChange={() => onChange(on.includes(p.codename) ? on.filter((c) => c !== p.codename) : [...on, p.codename])} />
+        {reports.filter((p) => p.group === g).map((p) => (
+          <div className="form-check" key={p.codename}>
+            <input className="form-check-input" type="checkbox" id={p.codename} checked={on.includes(p.codename)} onChange={() => onChange(on.includes(p.codename) ? on.filter((c) => c !== p.codename) : [...on, p.codename])} />
             <label className="form-check-label" htmlFor={p.codename}>{p.label}</label>
-          </div>); })}
+          </div>))}
       </div>))}
     </div>
   );
@@ -188,11 +188,9 @@ function UserReports({ preview, value, onChange }: { preview: any; value: string
     put(next);
   };
   const phone = (catalog.data || []).find((m: any) => m.only_chosen);
-  const names: Record<string, string> = Object.fromEntries((catalog.data || []).flatMap((m: any) => m.permissions.map((p: any) => [p.codename, p.label])));
-  const missing = (p: PhoneReport) => p.needs.filter((c) => !preview.role_permissions.includes(c)).map((c) => names[c] || c);
   const own = Boolean(phone && held.has(phone.only_chosen));
   const setPhone = (codes: string[] | null) => put(new Set([...[...held].filter((c) => !c.startsWith("external.")), ...(codes ? [phone.only_chosen, ...codes] : [])]));
-  const phoneOn = phone ? phone.permissions.filter((p: PhoneReport) => held.has(p.codename) && !missing(p).length).map((p: PhoneReport) => p.codename) : [];
+  const phoneOn = phone ? phone.permissions.filter((p: PhoneReport) => held.has(p.codename)).map((p: PhoneReport) => p.codename) : [];
   return (
     <div className="mt-3">
       {office && list.data && <ReportPicker list={list.data} held={held} filter={filter} setFilter={setFilter} set={setWeb} title="reports this user can open" allLabel="as the role" />}
@@ -204,7 +202,7 @@ function UserReports({ preview, value, onChange }: { preview: any; value: string
             <div className="form-check form-check-inline mb-0"><input className="form-check-input" type="radio" id="phone-rep-own" checked={own} onChange={() => setPhone(preview.role_phone_reports)} /><label className="form-check-label" htmlFor="phone-rep-own">{labelCase("only the ticked reports")}</label></div>
             {own && <span className="badge bg-primary-light text-primary">{phoneOn.length} of {phone.permissions.length}</span>}
           </div>
-          {own && <div className="card-body"><PhoneReportTicks reports={phone.permissions} on={phoneOn} missing={missing} onChange={setPhone} /></div>}
+          {own && <div className="card-body"><PhoneReportTicks reports={phone.permissions} on={phoneOn} onChange={setPhone} /></div>}
         </div>
       )}
     </div>
@@ -465,12 +463,17 @@ export function RoleFormPage() {
   // limit", so a report added later shows by itself; anything less is kept as exactly the ones ticked.
   const repReports = (catalog.data || []).find((m: any) => m.only_chosen);
   const repRights = (catalog.data || []).filter((m: any) => !m.only_chosen);
-  const canOpen = (p: any) => p.needs.every((c: string) => form.permissions.includes(c));
-  const reportOn = (p: any) => canOpen(p) && (!form.permissions.includes(repReports.only_chosen) || form.permissions.includes(p.codename));
+  // the delivery person's own need no right, yet an empty role starts with nothing ticked
+  const canOpen = (p: any) => p.needs.every((c: string) => form.permissions.includes(c)) && (p.needs.length > 0 || form.permissions.length > 0);
+  // a ticked report opens by its tick alone; everyone's figures (`ask`) are never part of "all", only ever ticked
+  const limited = Boolean(repReports && form.permissions.includes(repReports.only_chosen));
+  const ordinary: any[] = (repReports?.permissions || []).filter((p: any) => !p.ask);
+  const reportOn = (p: any) => (limited || p.ask ? form.permissions.includes(p.codename) : canOpen(p));
   const pickReports = (codes: string[]) => {
-    const all = repReports.permissions.filter(canOpen).every((p: any) => codes.includes(p.codename));
+    const all = ordinary.every((p: any) => canOpen(p) && codes.includes(p.codename));
+    const asked = repReports.permissions.filter((p: any) => p.ask && codes.includes(p.codename)).map((p: any) => p.codename);
     const rest = form.permissions.filter((c: string) => c !== repReports.only_chosen && !repReports.permissions.some((p: any) => p.codename === c));
-    setForm({ ...form, permissions: all ? rest : [...rest, repReports.only_chosen, ...codes] });
+    setForm({ ...form, permissions: all ? [...rest, ...asked] : [...rest, repReports.only_chosen, ...codes] });
   };
   const reportsOn: string[] = repReports ? repReports.permissions.filter(reportOn).map((p: any) => p.codename) : [];
   const rightNames: Record<string, string> = Object.fromEntries(repRights.flatMap((m: any) => m.permissions.map((p: any) => [p.codename, p.label])));
@@ -518,8 +521,8 @@ export function RoleFormPage() {
           </div>
           <div className="row g-3">{repRights.map((mod: any) => { const all = mod.permissions.every((p: any) => form.permissions.includes(p.codename)); return (
             <div className="col-md-6 col-xl-4" key={mod.module}><div className="card h-100"><div className="card-header d-flex justify-content-between align-items-center"><strong>{mod.label}</strong><div className="form-check form-switch mb-0"><input className="form-check-input" type="checkbox" checked={all} onChange={(e) => toggleModule(mod, e.target.checked)} /></div></div><div className="card-body perm-grid">{mod.permissions.map((p: any) => <div className="form-check" key={p.codename}><input className="form-check-input" type="checkbox" id={p.codename} checked={form.permissions.includes(p.codename)} onChange={() => toggle(p.codename)} /><label className="form-check-label" htmlFor={p.codename}>{p.label}</label></div>)}</div></div></div>); })}
-            {repReports && <div className="col-12"><div className="card"><div className="card-header d-flex justify-content-between align-items-center"><strong>{repReports.label}</strong><div className="form-check form-switch mb-0"><input className="form-check-input" type="checkbox" id="rep-reports-all" checked={repReports.permissions.filter(canOpen).every(reportOn)} onChange={(e) => pickReports(e.target.checked ? repReports.permissions.filter(canOpen).map((p: any) => p.codename) : [])} /></div></div>
-              <div className="card-body"><PhoneReportTicks reports={repReports.permissions} on={reportsOn} missing={(p) => p.needs.filter((c) => !form.permissions.includes(c)).map((c) => rightNames[c] || c)} onChange={pickReports} /></div></div></div>}
+            {repReports && <div className="col-12"><div className="card"><div className="card-header d-flex justify-content-between align-items-center"><strong>{repReports.label}</strong><div className="form-check form-switch mb-0"><input className="form-check-input" type="checkbox" id="rep-reports-all" checked={ordinary.every(reportOn)} onChange={(e) => pickReports(e.target.checked ? [...new Set([...reportsOn, ...ordinary.map((p: any) => p.codename)])] : [])} /></div></div>
+              <div className="card-body"><PhoneReportTicks reports={repReports.permissions} on={reportsOn} onChange={pickReports} /></div></div></div>}
           </div>
         </>
       ) : (

@@ -1,6 +1,6 @@
 import { DateInput } from "@/components/ui/DateInput";
 import { useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/api/client";
 import { useAuth } from "@/lib/auth";
@@ -50,7 +50,13 @@ export function ShiftCard() {
   );
 }
 
+/** A login given only reports (a company's own person, owner 17 Dec 2026) lands on them: it has no orders to show here. */
 export function RepHomePage() {
+  const { can } = usePerms();
+  return !can("external.view_own_orders") && can(["external.only_chosen_reports", "external.report_sales_by_person"]) ? <Navigate to="/rep/reports" replace /> : <RepHome />;
+}
+
+function RepHome() {
   const me = useAuth((s) => s.me);
   const q = useQuery({ queryKey: ["dashboard"], queryFn: () => api.get("/api/v1/dashboard") });
   const orders = useQuery({ queryKey: ["rep-orders-recent"], queryFn: () => api.get("/ext/v1/orders", { limit: 8 }) });

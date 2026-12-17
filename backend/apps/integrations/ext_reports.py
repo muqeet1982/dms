@@ -33,6 +33,8 @@ INSIDE_RE = re.compile(r"cost|cogs|margin|profit|company_share")   # any column 
 MY_REPORTS = {
     "my_sales": ("My Sales", "Sales", "sales_by_rep", "rep", SALES, ["label"],
                  "Cash and credit sales, returns, net sales, received and pending for the dates."),
+    "sales_by_person": ("Sales by Sale Person", "Sales", "sales_by_rep", "rep", SALES, [],
+                        "Every sale person's sales, returns, received and pending for the dates."),
     "daily_sales": ("Daily Sales", "Sales", "daily_sales", "rep", SALES, ["sale_person", "pdf"],
                     "Every invoice and return, one by one, with its payment status."),
     "sales_by_day": ("Sales by Day / Month", "Sales", "sales_by_period", "rep", SALES, [],
@@ -62,6 +64,11 @@ MY_REPORTS = {
     "my_trips": ("My Trips", "Delivery", "trip_register", "rider", [], ["driver"],
                  "Every trip: stops, delivered, cash collected and the value loaded."),
 }
+
+# everyone's figures, not only the login's own: opened by the owner's tick alone (owner, 17 Dec 2026: "also add sale by person
+# and my sale only in reports"), never because a role may see prices
+EVERYONE = {"sales_by_person"}
+ROLE_LABELS = {"my_sales": "My Sales Only", "sales_by_person": "Sales by Sale Person (Everyone)"}   # as the role editor names them
 
 # whole numbers and units, not money; percentages; dates
 COUNTS = {"qty", "invoices", "trips", "stops", "delivered", "refused", "shop_closed", "sent_later", "moved", "receipts", "days_overdue",
@@ -106,12 +113,13 @@ def _allowed(request, view, who, perms, spec, key=None, phone_key=""):
     if roles:
         if who not in roles:
             return False
-        from apps.accounts.page_permissions import may_open_phone_report
+        from apps.accounts.page_permissions import phone_report_ticked
 
-        # an external role may be given its reports one by one (owner, 17 Dec 2026)
+        # an external role may be given its reports one by one (owner, 17 Dec 2026); an API key was never ticked anything
         m = getattr(request, "membership", None)
-        if m is not None and not m.has_full_access() and not may_open_phone_report(m.permission_codenames(), phone_key):
-            return False
+        ticked = phone_report_ticked(m.permission_codenames() if m is not None else (), phone_key)
+        if ticked is not None and not (m is not None and m.has_full_access()):
+            return ticked
         try:
             for p in perms:
                 view.perm(request, p)
@@ -122,8 +130,8 @@ def _allowed(request, view, who, perms, spec, key=None, phone_key=""):
     from apps.reports.registry import may_see
 
     m = getattr(request, "membership", None)
-    if m is None or any(p.startswith("external.") for p in m.permission_codenames()):
-        return False   # a field login with no rep or driver behind it has no figures of its own
+    if m is None or phone_key in EVERYONE or any(p.startswith("external.") for p in m.permission_codenames()):
+        return False   # an office login's My Sales is everyone's already; a field login with no rep or driver behind it has no figures of its own
     return has_tenant_perm(request, "reports.view_report") and may_see(request, spec["perm"], key)
 
 
@@ -246,7 +254,7 @@ class ExtReportRunView(ExtBase):
         if roles:
             if who == "rep":
                 rep = roles["rep"]
-                reps = [str(rep.pk)]
+                reps = None if key in EVERYONE else [str(rep.pk)]
                 if "rep" in names or base in ("product_by_rep", "rep_daily_sheet"):
                     params["rep"] = str(rep.pk)
             else:
