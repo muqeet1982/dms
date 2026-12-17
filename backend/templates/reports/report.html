@@ -56,6 +56,6 @@ landscape when there are more columns than a portrait page can hold.
 
 {% block totals %}
 {% if totals %}<table class="totals">
-  {% for k, v in totals.items %}<tr{% if forloop.last %} class="sum"{% endif %}><td class="l">{{ k|label }}</td><td class="r">{{ v|figure }}</td></tr>{% endfor %}
+  {% for k, v in totals %}<tr{% if forloop.last %} class="sum"{% endif %}><td class="l">{{ k }}</td><td class="r">{{ v|figure }}</td></tr>{% endfor %}
 </table>{% endif %}
 {% endblock %}

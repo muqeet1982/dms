@@ -59,8 +59,8 @@ function RepSelect({ value, onChange }: { value: string; onChange: (v: string) =
 /** Several at once (owner, 2 Dec 2026: "add customer type and sale person in all report and option to multiselect"): the box
  *  reads what is chosen, and opens on a list of tick boxes — with a search when the list is long. The value is a comma list. */
 type PickOption = { value: string; label: string; search?: string; sub?: string };
-function MultiPick({ value, onChange, options, searchable = false, width = 260, empty = "All", onSearch, loading }: { value: string; onChange: (v: string) => void; options: PickOption[]; searchable?: boolean; width?: number; empty?: string;
-  /** the list is looked up as it is typed (customers), instead of being all here */ onSearch?: (text: string) => void; loading?: boolean }) {
+function MultiPick({ value, onChange, options, searchable = false, width = 260, empty = "All", onSearch, loading, single }: { value: string; onChange: (v: string) => void; options: PickOption[]; searchable?: boolean; width?: number; empty?: string;
+  /** the list is looked up as it is typed (customers), instead of being all here */ onSearch?: (text: string) => void; loading?: boolean; single?: boolean }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const box = useRef<HTMLDivElement>(null);
@@ -74,7 +74,7 @@ function MultiPick({ value, onChange, options, searchable = false, width = 260, 
     return () => document.removeEventListener("mousedown", close);
   }, [open]);   // eslint-disable-line react-hooks/exhaustive-deps
   const nameOf = (v: string) => options.find((o) => o.value === v)?.label || "…";
-  const toggle = (v: string) => onChange((chosen.includes(v) ? chosen.filter((x) => x !== v) : [...chosen, v]).join(","));
+  const toggle = (v: string) => single ? (onChange(chosen.includes(v) ? "" : v), shut()) : onChange((chosen.includes(v) ? chosen.filter((x) => x !== v) : [...chosen, v]).join(","));
   const found = options.filter((o) => onSearch || !q || `${o.label} ${o.search || ""}`.toLowerCase().includes(q.trim().toLowerCase()));
   return (
     <div className="position-relative" ref={box}>
@@ -92,6 +92,13 @@ function MultiPick({ value, onChange, options, searchable = false, width = 260, 
       </div>}
     </div>
   );
+}
+
+/** A filter of the rep and company portal: its choices come with the report itself, so a login picks only among what it may see
+ *  (owner, 17 Dec 2026: "Keune reporting should be same like other report like filters"). */
+function PortalPick({ report, param, value, onChange, empty }: { report: string; param: { name: string; type: string; multi?: boolean }; value: string; onChange: (v: string) => void; empty?: string }) {
+  const rows = useQuery<{ results: PickOption[] }>({ queryKey: ["portal-options", report, param.name], queryFn: () => api.get(`/ext/v1/reports/${report}/options`, { filter: param.name }), staleTime: 60_000 });
+  return <MultiPick searchable single={!param.multi} width={param.type === "rep" ? 260 : 340} empty={empty} value={value} onChange={onChange} loading={rows.isFetching} options={rows.data?.results || []} />;
 }
 
 /** Customers to tick, looked up as you type by name, code, phone or address (owner, 17 Dec 2026, Sales by Customer). */
@@ -158,11 +165,13 @@ function RepMulti({ value, onChange, empty }: { value: string; onChange: (v: str
 
 type Out = "print" | "pdf" | "xlsx" | "csv";
 
-export function ReportViewPage() {
+/** One report. `portal`: the same page in the rep and company portal, over the reports that login was given. */
+export function ReportViewPage({ portal = false }: { portal?: boolean }) {
   const { key } = useParams();
   const [sp, setSp] = useSearchParams();
   const { can } = usePerms();
-  const catalog = useQuery({ queryKey: ["report-catalog"], queryFn: () => api.get("/api/v1/reports") });
+  const base = portal ? "/ext/v1/reports" : "/api/v1/reports";
+  const catalog = useQuery<any[]>({ queryKey: portal ? ["portal-report-catalog"] : ["report-catalog"], queryFn: async () => portal ? (await api.get(base, { options: 1 })).results.map((r: any) => ({ ...r, params: r.filters })) : api.get(base) });
   const spec = catalog.data?.find((r: any) => r.key === key);
   const defaults = useMemo(() => { const d: Record<string, string> = {}; for (const p of spec?.params || []) { if (p.name === "date_from") d[p.name] = spec.opens_on === "month" ? startOfMonth() : today(); if (p.name === "date_to" || p.name === "as_of" || p.name === "date") d[p.name] = today(); if (p.default !== undefined) d[p.name] = p.default === "today" ? today() : String(p.default); } return d; }, [spec]);
   const params = { ...defaults, ...Object.fromEntries(sp.entries()) };
@@ -171,9 +180,9 @@ export function ReportViewPage() {
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(25);
   const form = draft || params;
-  const q = useQuery({ queryKey: ["report", key, params], queryFn: () => api.get(`/api/v1/reports/${key}`, params), enabled: Boolean(spec) });
+  const q = useQuery({ queryKey: [portal ? "portal-report" : "report", key, params], queryFn: () => api.get(`${base}/${key}`, portal ? { ...params, view: "web" } : params), enabled: Boolean(spec) });
   // the columns switched off: off the table, its totals and every file
-  const [hidden, setHidden] = useHiddenColumns(`report.hide.${key}`, [...(q.data?.columns || []), ...(q.data?.export_columns || [])]);
+  const [hidden, setHidden] = useHiddenColumns(`${portal ? "portal" : "report"}.hide.${key}`, [...(q.data?.columns || []), ...(q.data?.export_columns || [])]);
   if (catalog.isLoading) return <Spinner />;
   if (!spec) return <Alert kind="danger">You can't open this report.</Alert>;
   const run = (values: Record<string, string> = form) => { setPage(1); setSp(new URLSearchParams(Object.fromEntries(Object.entries(values).filter(([, v]) => v !== ""))), { replace: true }); setDraft(null); };
@@ -204,8 +213,8 @@ export function ReportViewPage() {
   cols.forEach((c, i) => { if (hidden.includes(c)) return; const gi = groupOf[i]; const last = shownGroups[shownGroups.length - 1] as any; if (last && last._gi === gi) last.span += 1; else shownGroups.push({ label: q.data?.header_groups?.[gi]?.label || "", span: 1, _gi: gi } as any); });
   const send = (out: Out, hide: string[] = []) => {
     const query = { ...params, format: out === "print" ? "pdf" : out, ...(hide.length ? { hide_columns: hide.join(",") } : {}) };
-    if (out === "print") api.printDoc(`/api/v1/reports/${key}?${new URLSearchParams(query).toString()}`);
-    else api.download(`/api/v1/reports/${key}`, `${key}.${out}`, query);
+    if (out === "print") api.printDoc(`${base}/${key}?${new URLSearchParams(query).toString()}`);
+    else api.download(`${base}/${key}`, `${key}.${out}`, query);
   };
   const ask = (out: Out) => send(out, hidden);
   const pageCount = Math.max(1, Math.ceil((q.data?.rows.length || 0) / size));
@@ -229,10 +238,10 @@ export function ReportViewPage() {
   const fmtCell = (v: any, c?: string) => (v === null || v === undefined ? "" : c && (IDENT_COL.test(c) || (q.data?.text_columns || []).includes(c)) ? String(v) : pctCol(c) && isNum(v) ? `${Number(Number(v).toFixed(2))}%` : typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? date(v) : typeof v === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v) ? datetime(v) : isNum(v) ? (/\.\d{3}$/.test(v) || qtyCol(c) ? qty(v) : money(v)) : typeof v === "boolean" ? (v ? "yes" : "no") : typeof v === "object" ? JSON.stringify(v) : String(v));
   return (
     <>
-      <PageHeader title={q.data?.title || spec.title} crumbs={[{ label: "Reports", to: "/app/reports" }, { label: spec.title }]} actions={pageRights("reports").extras.export && <><button className="btn btn-outline-secondary" onClick={() => ask("print")}><i className="ti ti-printer me-1" />Print</button><button className="btn btn-outline-secondary" onClick={() => ask("pdf")}><i className="ti ti-file-type-pdf me-1" />PDF</button><button className="btn btn-outline-success" onClick={() => ask("xlsx")}><i className="ti ti-file-type-xls me-1" />Excel</button><button className="btn btn-outline-secondary" onClick={() => ask("csv")}><i className="ti ti-file-type-csv me-1" />CSV</button></>} />
+      <PageHeader title={q.data?.title || spec.title} crumbs={[{ label: "Reports", to: portal ? "/rep/reports" : "/app/reports" }, { label: spec.title }]} actions={(portal || pageRights("reports").extras.export) && <><button className="btn btn-outline-secondary" onClick={() => ask("print")}><i className="ti ti-printer me-1" />Print</button><button className="btn btn-outline-secondary" onClick={() => ask("pdf")}><i className="ti ti-file-type-pdf me-1" />PDF</button><button className="btn btn-outline-success" onClick={() => ask("xlsx")}><i className="ti ti-file-type-xls me-1" />Excel</button><button className="btn btn-outline-secondary" onClick={() => ask("csv")}><i className="ti ti-file-type-csv me-1" />CSV</button></>} />
       {spec.params.length > 0 && <div className="card mb-3"><div className="card-body py-3"><form className="report-filters" onSubmit={(e) => { e.preventDefault(); run(); }}>
         {hasRange && <div><label className="rf-label">{datesOptional ? "Date" : "Period"}</label><select className="form-select" value={preset} onChange={(e) => pickPreset(e.target.value)}>{datesOptional ? <><option value="all">All dates</option>{DATE_PRESETS.map((n) => <option key={n} value={n}>{n}</option>)}<option value="">Custom</option></> : <><option value="">Custom</option>{DATE_PRESETS.map((n) => <option key={n} value={n}>{n}</option>)}</>}</select></div>}
-        {spec.params.map((p: any) => <div key={p.name}><label className="rf-label">{p.label ?? titleCase(p.name)}</label>{p.type === "date" ? <DateInput className="form-control" value={form[p.name] || ""} onChange={(e) => setDraft({ ...form, [p.name]: e.target.value })} /> : p.type === "number" ? <input type="number" className="form-control" value={form[p.name] || ""} onChange={(e) => setDraft({ ...form, [p.name]: e.target.value })} /> : p.type === "checkbox" ? <div className="form-check form-switch pt-1"><input type="checkbox" className="form-check-input" checked={["1", "true", "yes"].includes(String(form[p.name] || "").toLowerCase())} onChange={(e) => setDraft({ ...form, [p.name]: e.target.checked ? "1" : "" })} /></div> : p.type === "select" ? <select className="form-select" value={form[p.name] || ""} onChange={(e) => setDraft({ ...form, [p.name]: e.target.value })}>{p.options.map((o: string) => <option key={o} value={o}>{o || "All"}</option>)}</select> : p.type === "variant" && p.multi ? <ProductMulti empty={allOf(p)} value={form[p.name] || ""} onChange={(v) => setDraft({ ...form, [p.name]: v })} /> : p.type === "variant" ? <ProductSelect value={form[p.name] || ""} onChange={(v) => setDraft({ ...form, [p.name]: v })} /> : p.type === "po" ? <PoMulti empty={allOf(p)} value={form[p.name] || ""} onChange={(v) => setDraft({ ...form, [p.name]: v })} /> : p.type === "supplier" && p.multi ? <SupplierMulti empty={allOf(p)} value={form[p.name] || ""} onChange={(v) => setDraft({ ...form, [p.name]: v })} /> : p.type === "rep" && p.multi ? <RepMulti empty={allOf(p)} value={form[p.name] || ""} onChange={(v) => setDraft({ ...form, [p.name]: v })} /> : p.type === "customer" && p.multi ? <CustomerMulti empty={allOf(p)} value={form[p.name] || ""} onChange={(v) => setDraft({ ...form, [p.name]: v })} /> : p.type === "customer_type" ? <MultiPick empty={allOf(p)} value={form[p.name] || ""} onChange={(v) => setDraft({ ...form, [p.name]: v })} options={(p.options || []).map((o: string) => ({ value: o, label: o }))} /> : p.type === "rep" ? <RepSelect value={form[p.name] || ""} onChange={(v) => setDraft({ ...form, [p.name]: v })} /> : ENTITY_ENDPOINTS[p.type] ? <EntitySelect endpoint={ENTITY_ENDPOINTS[p.type].endpoint} query={ENTITY_ENDPOINTS[p.type].query} mapOption={ENTITY_ENDPOINTS[p.type].map} value={form[p.name] || null} onChange={(v) => setDraft({ ...form, [p.name]: v || "" })} placeholder="All" /> : <input className="form-control" value={form[p.name] || ""} onChange={(e) => setDraft({ ...form, [p.name]: e.target.value })} />}</div>)}
+        {spec.params.map((p: any) => <div key={p.name}><label className="rf-label">{p.label ?? titleCase(p.name)}</label>{p.type === "date" ? <DateInput className="form-control" value={form[p.name] || ""} onChange={(e) => setDraft({ ...form, [p.name]: e.target.value })} /> : p.type === "number" ? <input type="number" className="form-control" value={form[p.name] || ""} onChange={(e) => setDraft({ ...form, [p.name]: e.target.value })} /> : p.type === "checkbox" ? <div className="form-check form-switch pt-1"><input type="checkbox" className="form-check-input" checked={["1", "true", "yes"].includes(String(form[p.name] || "").toLowerCase())} onChange={(e) => setDraft({ ...form, [p.name]: e.target.checked ? "1" : "" })} /></div> : p.type === "select" ? <select className="form-select" value={form[p.name] || ""} onChange={(e) => setDraft({ ...form, [p.name]: e.target.value })}>{p.options.map((o: string) => <option key={o} value={o}>{o || "All"}</option>)}</select> : portal && ["customer", "variant", "rep"].includes(p.type) ? <PortalPick report={key!} param={p} empty={allOf(p)} value={form[p.name] || ""} onChange={(v) => setDraft({ ...form, [p.name]: v })} /> : p.type === "variant" && p.multi ? <ProductMulti empty={allOf(p)} value={form[p.name] || ""} onChange={(v) => setDraft({ ...form, [p.name]: v })} /> : p.type === "variant" ? <ProductSelect value={form[p.name] || ""} onChange={(v) => setDraft({ ...form, [p.name]: v })} /> : p.type === "po" ? <PoMulti empty={allOf(p)} value={form[p.name] || ""} onChange={(v) => setDraft({ ...form, [p.name]: v })} /> : p.type === "supplier" && p.multi ? <SupplierMulti empty={allOf(p)} value={form[p.name] || ""} onChange={(v) => setDraft({ ...form, [p.name]: v })} /> : p.type === "rep" && p.multi ? <RepMulti empty={allOf(p)} value={form[p.name] || ""} onChange={(v) => setDraft({ ...form, [p.name]: v })} /> : p.type === "customer" && p.multi ? <CustomerMulti empty={allOf(p)} value={form[p.name] || ""} onChange={(v) => setDraft({ ...form, [p.name]: v })} /> : p.type === "customer_type" ? <MultiPick empty={allOf(p)} value={form[p.name] || ""} onChange={(v) => setDraft({ ...form, [p.name]: v })} options={(p.options || []).map((o: string) => ({ value: o, label: o }))} /> : p.type === "rep" ? <RepSelect value={form[p.name] || ""} onChange={(v) => setDraft({ ...form, [p.name]: v })} /> : ENTITY_ENDPOINTS[p.type] ? <EntitySelect endpoint={ENTITY_ENDPOINTS[p.type].endpoint} query={ENTITY_ENDPOINTS[p.type].query} mapOption={ENTITY_ENDPOINTS[p.type].map} value={form[p.name] || null} onChange={(v) => setDraft({ ...form, [p.name]: v || "" })} placeholder="All" /> : <input className="form-control" value={form[p.name] || ""} onChange={(e) => setDraft({ ...form, [p.name]: e.target.value })} />}</div>)}
         <div className="rf-actions"><button className="btn btn-primary" type="submit"><i className="ti ti-player-play me-1" />Run</button><button className="btn btn-outline-secondary" type="button" onClick={() => { setPicked(""); run({}); }}>Reset</button></div>
       </form></div></div>}
       {/* a report that leads with its own cards does not repeat its totals as a second row of them (owner, 24 Nov 2026) */}

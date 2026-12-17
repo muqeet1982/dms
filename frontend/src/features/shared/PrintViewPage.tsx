@@ -18,7 +18,7 @@ export function PrintViewPage() {
   useEffect(() => {
     let alive = true;
     let obj = "";
-    if (!src.startsWith("/api/")) { setErr("Nothing to print."); return; }
+    if (!/^\/(api|ext)\//.test(src)) { setErr("Nothing to print."); return; }
     api.blobOf(src).then(({ blob, name }: { blob: Blob; name: string }) => { if (!alive) return; obj = URL.createObjectURL(blob); setUrl(obj); setName(name); document.title = name.replace(/\.pdf$/i, ""); })
       .catch((e: any) => alive && setErr(e.message || "Could not load the document."));
     return () => { alive = false; if (obj) URL.revokeObjectURL(obj); };

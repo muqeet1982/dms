@@ -3,6 +3,7 @@ My reports on the phone (owner, 6 Dec 2026: "i want to show report related to it
 like sale report, overude report etc."). A rep sees only their own sales and their shops' money, never cost or margin;
 a delivery person sees their own days and trips.
 """
+import re
 from datetime import timedelta
 from decimal import Decimal as D
 
@@ -53,7 +54,7 @@ def world(api, tenant):
         other = Customer.objects.create(code="C-OTHER", name="Anza Shop", phone="03001234567")
         cust.assigned_reps.add(talha)
         other.assigned_reps.add(anza)
-        role = RoleService.create_role(tenant, "Field", REP_PERMS, role_type="external")
+        role = RoleService.create_role(tenant, "Field Sales", REP_PERMS, role_type="external")
         for rep, email in ((talha, "talha@probe.pk"), (anza, "anza@probe.pk")):
             user = _login(tenant, email, role)
             rep.user, rep.role = user, role
@@ -216,7 +217,7 @@ def test_an_external_role_opens_only_the_reports_ticked_for_it(api, world, tenan
     """Owner, 17 Dec 2026: "in external role give option to only assign the report i want. not all"."""
     from apps.accounts.models import GroupProfile
 
-    role = GroupProfile.objects.get(tenant=tenant, name="Field")
+    role = GroupProfile.objects.get(tenant=tenant, name="Field Sales")
     card = next(m for m in api.get("/api/v1/permissions-catalog", {"role_type": "external"}).data if m.get("only_chosen"))
     assert {p["label"] for p in card["permissions"]} >= {"My Sales Only", "Sales by Sale Person (Everyone)", "Overdue Invoices", "My Trips"}
     ticked = REP_PERMS + ["external.only_chosen_reports", "external.report_my_sales", "external.report_overdue"]
@@ -273,7 +274,7 @@ def test_everyones_reports_are_of_the_logins_own_company_only(api, world, tenant
     from apps.sales.models import SalesInvoice, SalesInvoiceLine
 
     keys = ["sales_by_person", "shops_everyone", "products_everyone"]
-    role = GroupProfile.objects.get(tenant=tenant, name="Field")
+    role = GroupProfile.objects.get(tenant=tenant, name="Field Sales")
     api.patch(f"/api/v1/roles/{role.id}", {"permissions": ["external.only_chosen_reports", *[f"external.report_{k}" for k in keys]]}, format="json")
     c = _phone(tenant, "talha@probe.pk")
     on = timezone.localdate().isoformat()
@@ -322,3 +323,55 @@ def test_switched_off_columns_stay_on_the_login(world):
     assert talha.get("/api/v1/me").data["hidden_columns"] == {"portal.hide.my_sales": [], "portal.hide.overdue": ["phone"]}
     assert anza.get("/api/v1/me").data["hidden_columns"] == {}
     assert talha.post("/api/v1/me/columns", {"key": "x", "hide": "returns"}, format="json").status_code in (400, 422)
+
+
+def test_the_portal_gets_the_web_page_its_filters_and_files(world, tenant):
+    """Owner, 17 Dec 2026: "Keune reporting should be same like other report like filters and excel, pdf print"."""
+    from apps.accounts.models import TenantMembership
+    from apps.accounts.services import RoleService
+    from apps.catalog.models import Product
+    from apps.partners.models import Supplier, SupplierRep
+
+    with tenant_context(tenant, tenant.owner):
+        sup = SupplierRep.objects.get(name="Talha").supplier
+        role = RoleService.create_role(tenant, "Company Reporting", ["external.only_chosen_reports", "external.report_sales_by_person",
+                                                                      "external.report_shops_everyone", "external.report_products_everyone"], role_type="external")
+        user = _login(tenant, "boss@probe.pk", role)
+        boss = SupplierRep.objects.create(supplier=sup, code="R-B", name="Company Boss", user=user, role=role)
+        TenantMembership.objects.filter(user=user, tenant=tenant).update(supplier_rep=boss)
+        stranger = SupplierRep.objects.create(supplier=Supplier.objects.create(code="S-X", name="Another Company"), code="R-X", name="Stranger")
+        talha, anza = SupplierRep.objects.get(name="Talha"), SupplierRep.objects.get(name="Anza")
+        assert Product.objects.filter(supplier=sup).exists()
+    c, on = _phone(tenant, "boss@probe.pk"), timezone.localdate().isoformat()
+    dates = {"date_from": on, "date_to": on}
+    # the filters the office has; a client that does not fill lists from the server (the phone) is not offered Sale Person
+    listed = {r["key"]: r for r in c.get("/ext/v1/reports", {"options": 1}).data["results"]}
+    assert set(listed) == {"sales_by_person", "shops_everyone", "products_everyone"}
+    assert [f["name"] for f in listed["shops_everyone"]["filters"]] == ["date_from", "date_to", "customer", "customer_type", "sale_person"]
+    assert all("sale_person" not in [f["name"] for f in r["filters"]] for r in c.get("/ext/v1/reports").data["results"])
+    # what each may pick
+    pick = lambda key, f: {o["label"]: o["value"] for o in c.get(f"/ext/v1/reports/{key}/options", {"filter": f}).data["results"]}  # noqa: E731
+    assert set(pick("shops_everyone", "customer")) == {world["cust"].name, "Anza Shop"} and len(pick("products_everyone", "product")) >= 1
+    assert {"Talha", "Anza"} <= set(pick("sales_by_person", "sale_person")) and stranger.name not in pick("sales_by_person", "sale_person")
+    assert c.get("/ext/v1/reports/sales_by_shop/options", {"filter": "customer"}).status_code == 403   # not a report it was given
+    assert c.get("/ext/v1/reports/shops_everyone/options", {"filter": "warehouse"}).status_code == 404
+    # the page: the office's shape, nothing of cost or margin anywhere, and the filters narrow it
+    for key in listed:
+        page = c.get(f"/ext/v1/reports/{key}", {**dates, "view": "web"}).data
+        assert page["rows"] and isinstance(page["columns"][0], str) and "drill" not in page and "links" not in page
+        assert not re.search("cogs|margin|company_share|cost", str(page)), key
+    shops = lambda **q: sorted(r["label"] for r in c.get("/ext/v1/reports/shops_everyone", {**dates, "view": "web", **q}).data["rows"])  # noqa: E731
+    assert len(shops()) == 2 and shops(customer=str(world["other"].id)) == ["Anza Shop"] == shops(sale_person=str(anza.id))
+    assert [r["label"] for r in c.get("/ext/v1/reports/sales_by_person", {**dates, "view": "web", "sale_person": str(talha.id)}).data["rows"]] == ["Talha"]
+    # the files: the same columns, less the ones switched off
+    for fmt in ("pdf", "xlsx", "csv"):
+        r = c.get("/ext/v1/reports/shops_everyone", {**dates, "format": fmt, "sale_person": str(anza.id)})
+        assert r.status_code == 200 and f"shops_everyone.{fmt}" in r["Content-Disposition"]
+    text = c.get("/ext/v1/reports/shops_everyone", {**dates, "format": "csv", "hide_columns": "returns"}).content.decode("utf-8-sig")
+    assert "Anza Shop" in text and "Total Sale" in text and "Returns" not in text and not re.search("COGS|Margin|Company Share", text)
+    # a rep's own report stays their own, whoever they ask for, and so do its files and its list of shops
+    mine = world["talha"].get("/ext/v1/reports/sales_by_shop", {**dates, "view": "web", "sale_person": str(anza.id)}).data
+    assert [r["label"] for r in mine["rows"]] == [world["cust"].name] and "Anza" not in str(mine)
+    assert "Anza" not in world["talha"].get("/ext/v1/reports/sales_by_shop", {**dates, "format": "csv"}).content.decode("utf-8-sig")
+    assert [o["label"] for o in world["talha"].get("/ext/v1/reports/sales_by_shop/options", {"filter": "customer"}).data["results"]] == [world["cust"].name]
+    assert world["talha"].get("/ext/v1/reports/shops_everyone", {**dates, "format": "pdf"}).status_code == 403

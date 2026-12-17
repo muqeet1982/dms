@@ -8,6 +8,7 @@ urlpatterns = [
     path("me/sales-summary", v.ExtSalesSummaryView.as_view()),
     path("reports", r.ExtReportsView.as_view()),
     path("reports/<str:key>", r.ExtReportRunView.as_view()),
+    path("reports/<str:key>/options", r.ExtReportOptionsView.as_view()),
     path("company-reports/<str:key>", r.ExtCompanyReportView.as_view()),
     path("orders", v.ExtOrdersView.as_view()),
     path("orders/preview", v.ExtOrderPreviewView.as_view()),  # before <pk>: "preview" is not an order id

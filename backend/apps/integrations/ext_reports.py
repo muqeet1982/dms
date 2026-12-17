@@ -9,10 +9,14 @@ like sale report, overude report etc."). The web's own reports, run for one pers
 
 GET /ext/v1/reports           — the reports this login may open, with their filters
 GET /ext/v1/reports/<key>     — one report: columns (key, label, type), rows, totals, summary cards
+GET /ext/v1/reports/<key>?view=web — the same report in the web page's shape (the rep and company portal), and
+    ?format=pdf|xlsx|csv its files (owner, 17 Dec 2026: "Keune reporting should be same like other report")
+GET /ext/v1/reports/<key>/options?filter=customer|product|sale_person — what a filter of it may pick, within this login's own view
 GET /ext/v1/company-reports/<key> — an office login (management, 13 Dec 2026): any web report its role may open, the
                                     whole company's figures, in the same shape; listed under `company` above
 """
 import re
+import uuid
 from datetime import date
 
 from django.utils import timezone
@@ -172,25 +176,33 @@ def _card_type(card, cols):
     return "money"
 
 
-def _filters(spec, office=False):
+def _filters(spec, office=False, everyone=False):
+    """`everyone`: a report of every sale person's figures can be narrowed to some of them."""
     from apps.reports.scope import SCOPE_PARAMS
 
     # who a report is about is never a field login's to choose; an office login picks it like on the web
     params = [p for p in spec["params"] if office or p["name"] not in NOT_FILTERS]
     if not any(p["name"] == "customer_type" for p in params):
         params += [p for p in SCOPE_PARAMS if p["name"] == "customer_type"]
+    if everyone:
+        params += [p for p in SCOPE_PARAMS if p["name"] == "sale_person"]
     return [{k: v for k, v in p.items() if k in ("name", "type", "label", "options", "multi", "default")} for p in params]
 
 
 class ExtReportsView(ExtBase):
     def get(self, request):
-        from apps.reports.registry import REPORTS
+        from apps.reports.registry import OPENS_ON_MONTH, REPORTS
 
+        # a client that fills its pick lists from /reports/<key>/options also gets the Sale Person filter; the phone does not ask yet
+        picks = request.query_params.get("options") == "1"
         out = []
         for key, (title, group, base, who, perms, _hide, about) in MY_REPORTS.items():
             spec = REPORTS[base]
             if _allowed(request, self, who, perms, spec, base, key):
-                out.append({"key": key, "title": title, "group": group, "about": about, "filters": _filters(spec)})
+                row = {"key": key, "title": title, "group": group, "about": about, "filters": _filters(spec, everyone=picks and key in EVERYONE)}
+                if picks:
+                    row |= {"opens_on": "month" if base in OPENS_ON_MONTH else "today", "preset_sets": spec.get("preset_sets")}
+                out.append(row)
         return Response({"results": out, "as": [w for w, _ in _people(request)] or ["staff"], "company": _company_list(request)})
 
 
@@ -223,6 +235,23 @@ class ExtReportRunView(ExtBase):
         return title, base, spec, hide, who
 
     def get(self, request, key):
+        fmt = request.query_params.get("format") or "json"
+        if fmt not in ("json", "csv", "xlsx", "pdf"):
+            raise DomainError("format must be json, csv, xlsx or pdf", status_code=400)
+        if fmt != "json" and not _people(request) and not has_tenant_perm(request, "reports.export_reports"):
+            raise DomainError("You cannot export reports.", status_code=403)   # an office login, as on the web
+        if fmt == "xlsx":
+            from apps.core.plan_limits import effective_features
+
+            if not effective_features(request.tenant).get("excel_export"):
+                raise DomainError("Excel export is not enabled for your plan.", status_code=403)
+        ran = self.run(request, key)
+        if fmt != "json":
+            return self.as_file(request, key, fmt, ran)
+        return Response(self.as_page(ran) if request.query_params.get("view") == "web" else self.as_phone(key, ran))
+
+    def run(self, request, key):
+        """The report for this login: its figures, and which columns stay on the server."""
         from apps.reports.exporters import plain_figures
         from apps.reports.views import DATE_PARAMS
         from apps.reports.scope import scoped
@@ -259,7 +288,7 @@ class ExtReportRunView(ExtBase):
         if roles:
             if who == "rep":
                 rep = roles["rep"]
-                reps, supplier = (None, rep.supplier_id) if key in EVERYONE else ([str(rep.pk)], None)
+                reps, supplier = (_uuids(q.get("sale_person")), rep.supplier_id) if key in EVERYONE else ([str(rep.pk)], None)
                 if "rep" in names or base in ("product_by_rep", "rep_daily_sheet"):
                     params["rep"] = str(rep.pk)
             else:
@@ -270,6 +299,79 @@ class ExtReportRunView(ExtBase):
             result = plain_figures(spec["query"](**params))
         leave_out = set(hide) | (set(INSIDE) if roles else set())
         inside = (lambda k: k in leave_out or bool(INSIDE_RE.search(k))) if roles else (lambda k: k in leave_out)
+        return {"title": title, "base": base, "spec": spec, "params": params, "result": result, "inside": inside, "roles": roles,
+                "everyone": key in EVERYONE, "sale_person": ",".join(reps or []) if key in EVERYONE else "", "who": who, "customer_type": q.get("customer_type") or ""}
+
+    def as_page(self, ran):
+        """
+        The result as the web's own report page reads it, less what this login must not see: only the columns left, and of
+        each row only what they show. No link into the office, which this login cannot open.
+        """
+        result, inside = ran["result"], ran["inside"]
+        if ran["everyone"]:
+            # every sale person's figures: whose shop it is may be read (it is the report's own filter)
+            hidden, inside = inside, (lambda k: k != "sale_person" and hidden(k))
+        cols = [c for c in result.get("columns", []) if not inside(c)]
+        out = {"columns": cols}
+        if result.get("export_columns"):
+            out["export_columns"] = [c for c in result["export_columns"] if not inside(c)]
+        # a small line under a cell; "sold_by" names the sale person, so it goes where that column goes
+        beside = lambda m: {c: k for c, k in (result.get(m) or {}).items() if c in cols and not inside(k) and not (k == "sold_by" and inside("sale_person"))}  # noqa: E731
+        out["notes"], out["tags"] = beside("notes"), beside("tags")
+        show = dict.fromkeys([*cols, *out.get("export_columns", ()), *out["notes"].values(), *out["tags"].values(), "kind", "level", "is_group"])
+        out["rows"] = [{k: r[k] for k in show if k in r} for r in result.get("rows", [])]
+        out["totals"] = {k: v for k, v in (result.get("totals") or {}).items() if not inside(k)}
+        out["column_labels"] = {k: v for k, v in (result.get("column_labels") or {}).items() if not inside(k)}
+        out["column_styles"] = {k: v for k, v in (result.get("column_styles") or {}).items() if k in cols}
+        out["summary"] = [c for c in (result.get("summary") or []) if not (ran["roles"] and INSIDE_RE.search(str(c.get("label", "")).lower().replace(" ", "_")))]
+        for k in ("text_columns", "merge_down"):
+            if result.get(k):
+                out[k] = [c for c in result[k] if not inside(c)]
+        for k in ("totals_in_rows", "faint_zeros", "plain_header", "column_lines", "title_suffix"):
+            if result.get(k):
+                out[k] = result[k]
+        if result.get("header_groups"):
+            groups, at = [], 0
+            for g in result["header_groups"]:
+                span = sum(1 for c in result["columns"][at:at + g["span"]] if c in cols)
+                at += g["span"]
+                if span:
+                    groups.append({**g, "span": span})
+            out["header_groups"] = groups
+        return {**out, "title": f"{ran['title']}: {result['title_suffix']}" if result.get("title_suffix") else ran["title"]}
+
+    def as_file(self, request, key, fmt, ran):
+        from django.http import HttpResponse
+
+        from apps.reports.exporters import to_csv, to_pdf, to_xlsx, without_columns
+        from apps.reports.views import named_params
+
+        page = self.as_page(ran)
+        hide = [c for c in request.query_params.get("hide_columns", "").split(",") if c]
+        if hide:
+            page = without_columns(page, hide)
+        title = page["title"]
+        if fmt == "csv":
+            data, ct = to_csv(page, title), "text/csv"
+        elif fmt == "xlsx":
+            data, ct = to_xlsx(page, title), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        else:
+            spec = {"params": _filters(ran["spec"], everyone=ran["everyone"])}
+            named = {p["name"] for p in spec["params"]}
+            # what was picked; whose own report it is by name, never an id
+            picked = {**{k: v for k, v in ran["params"].items() if k in named}, "customer_type": ran["customer_type"], "sale_person": ran["sale_person"]}
+            heading = named_params(spec, {k: v for k, v in picked.items() if v not in (None, "")})
+            if ran["who"] == "rep" and not ran["everyone"] and "rep" in ran["roles"]:
+                heading["sale_person"] = ran["roles"]["rep"].name
+            labels = {"sale_person": "Sale Person", **{p["name"]: p["label"] for p in spec["params"] if p.get("label")}}
+            data, ct = to_pdf(page, title, request.tenant, heading, labels), "application/pdf"
+        resp = HttpResponse(data, content_type=ct)
+        resp["Content-Disposition"] = f'{"inline" if fmt == "pdf" else "attachment"}; filename="{key}.{fmt}"'
+        return resp
+
+    def as_phone(self, key, ran):
+        title, base, params, result, inside, roles = (ran[k] for k in ("title", "base", "params", "result", "inside", "roles"))
+        NOT_FILTERS = self.not_filters  # noqa: N806
         labels = result.get("column_labels") or {}
         cols = [c for c in result.get("columns", []) if not inside(c)]
         rows = [{**{c: r.get(c) for c in cols}, **{k: v for k, v in r.items() if k.endswith("_id") and v}} for r in result.get("rows", [])]
@@ -283,12 +385,71 @@ class ExtReportRunView(ExtBase):
         month = str(params.get("granularity", "")).lower() == "month"
         columns = [{"key": c, "label": labels.get(c) or c.replace("_", " ").title(), "type": _col_type(c, rows, month)} for c in cols]
         summary = [{**card, "type": card.get("type") or _card_type(card, columns)} for card in (summary or []) if not (roles and INSIDE_RE.search(str(card.get("label", "")).lower().replace(" ", "_")))]
-        return Response({
+        return {
             "key": key, "title": title, "params": {k: str(v) for k, v in params.items() if k not in NOT_FILTERS},
             "columns": columns, "rows": rows, "totals": totals, "summary": summary,
             # the report's totals are rows of its own (the Daily Sheet's total line), not the totals object
             "totals_in_rows": bool(result.get("totals_in_rows")),
-        })
+        }
+
+
+class ExtReportOptionsView(ExtReportRunView):
+    """
+    GET /ext/v1/reports/<key>/options?filter=customer|product|sale_person — every choice of one filter of a report this login
+    opens: {"results": [{value, label, sub, search}]}. Only names the report itself can show: a rep's own shops, the
+    company's own products, the sale persons of a report of everyone.
+    """
+
+    def get(self, request, key):
+        from django.db.models import Q
+
+        from apps.catalog.models import ProductVariant
+        from apps.partners.models import Customer, SupplierRep
+        from apps.partners.views import sale_person_ids
+        from apps.reports.scope import invoice_q, scoped
+        from apps.sales.models import SalesInvoice, SalesInvoiceLine
+
+        _title, _base, spec, _hide, who = self.resolve(request, key)
+        name = request.query_params.get("filter") or ""
+        kind = next((p["type"] for p in _filters(spec, everyone=key in EVERYONE) if p["name"] == name), None)
+        if kind not in ("customer", "variant", "rep"):
+            raise DomainError(f"No list for {name}.", status_code=404)
+        rep = dict(_people(request)).get("rep") if who == "rep" else None
+        supplier = rep.supplier_id if rep is not None else None
+        if kind == "customer":
+            qs = Customer.objects.all()
+            if rep is not None and key in EVERYONE:
+                qs = qs.filter(pk__in=SalesInvoiceLine.objects.filter(variant__product__supplier_id=supplier).values("invoice__customer_id"))
+            elif rep is not None:
+                with scoped(None, [str(rep.pk)]):
+                    qs = qs.filter(Q(pk__in=self.customers_qs(request).values("pk")) | Q(pk__in=SalesInvoice.objects.filter(invoice_q()).values("customer_id")))
+            rows = [{"value": str(c.pk), "label": c.name, "sub": " · ".join(x for x in (c.code, c.address) if x), "search": f"{c.code or ''} {c.phone or ''} {c.address or ''}"}
+                    for c in qs.order_by("name").only("id", "name", "code", "phone", "address")[:5000]]
+        elif kind == "variant":
+            qs = ProductVariant.objects.select_related("product").filter(is_active=True)
+            if supplier is not None:
+                qs = qs.filter(product__supplier_id=supplier)
+            rows = [{"value": str(v.pk), "label": v.name, "search": " ".join(str(x) for x in (v.sku, v.product.item_code, v.product.upc, v.product.sku) if x)}
+                    for v in qs.order_by("name")[:5000]]
+        else:
+            qs = SupplierRep.objects.filter(is_active=True, pk__in=sale_person_ids())
+            if supplier is not None:
+                qs = qs.filter(supplier_id=supplier)
+            people = list(qs.order_by("name"))
+            same = [r.name.strip().lower() for r in people]
+            rows = [{"value": str(r.pk), "label": f"{r.name} ({r.code})" if same.count(r.name.strip().lower()) > 1 else r.name, "search": r.code} for r in people]
+        return Response({"results": rows})
+
+
+def _uuids(value):
+    """The ids in a comma list; anything else in it is no choice at all."""
+    out = []
+    for v in str(value or "").split(","):
+        try:
+            out.append(str(uuid.UUID(v.strip())))
+        except ValueError:
+            continue
+    return out or None
 
 
 def _with_order_ids(rows):
