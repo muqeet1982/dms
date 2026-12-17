@@ -71,10 +71,10 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 QTY_RE = re.compile(r"^-?\d+\.\d{3}$")   # quantities carry three decimals, money two or four (the Daily Sheet's units read as money)
 # a column with no value in any row is still money by its name (Pending Payments' cash_due when nothing is due in cash)
 MONEY_NAME = re.compile(r"(^|_)(due|amount|balance|total|sales?|paid|received|pending|value|cash|credit|returns|limit|available|outstanding|current|"
-                        r"discount|tax|net|collected)($|_)|^\d+-\d+$|^\d+\+$")
+                        r"discount|tax|net|collected)($|_)|^awaiting_delivery$|^\d+-\d+$|^\d+\+$")
 # names and numbers of things: text even when they are all digits (Keune's batches) or a money word starts them (credit_note)
 TEXT_NAMES = {"batch", "invoice", "order", "credit_note", "delivery_note", "number", "phone", "code", "item_code", "upc", "sku", "trip",
-              "po", "grn", "bill", "reference", "supplier_invoice", "cheque_no", "ntn", "cnic"}
+              "po", "grn", "bill", "reference", "supplier_invoice", "cheque_no", "ntn", "cnic", "sale_person"}
 NOT_FILTERS = {"sale_person", "rep", "rider"}   # who it is about is never the phone's to choose
 
 
@@ -264,8 +264,8 @@ class ExtReportRunView(ExtBase):
         totals = {k: v for k, v in (result.get("totals") or {}).items() if not inside(k)}
         summary = result.get("summary")
         if base == "sales_by_rep" and not summary:
-            r = rows[0] if rows else {}
-            summary = [{"label": labels.get(c, c), "value": str(r.get(c) or 0)} for c in
+            # the totals, not the first row: an office login's cards are the whole company's (mobile AI, 16 Dec 2026)
+            summary = [{"label": labels.get(c, c), "value": str(totals.get(c) or 0), "type": "number" if c == "invoices" else "money"} for c in
                        ("total_sale", "cash_sale", "credit_sale", "awaiting_delivery", "delivered_sale", "returns", "net_sale", "received", "pending", "invoices")]
         month = str(params.get("granularity", "")).lower() == "month"
         columns = [{"key": c, "label": labels.get(c) or c.replace("_", " ").title(), "type": _col_type(c, rows, month)} for c in cols]

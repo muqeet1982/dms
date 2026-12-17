@@ -193,3 +193,11 @@ def test_one_office_users_own_reports_stand_over_the_role(api, tenant):
     assert {x["key"] for x in c.get("/api/v1/reports").data} == GIVEN == set(c.get("/api/v1/me").data["reports"])
     assert c.get("/api/v1/reports/trial_balance").status_code == 200 and c.get("/api/v1/reports/daily_sales").status_code == 403
     assert c.patch(f"/api/v1/users/{m.id}", {"report_choice": None}, format="json").status_code == 403, "nobody widens their own"
+
+
+def test_who_opens_reports_can_pick_a_warehouse_but_not_change_one(tenant):
+    c, _ = _login(tenant, _chosen(*GIVEN), "wh@probe.pk")
+    r = c.get("/api/v1/settings/warehouses")
+    assert r.status_code == 200, "the Warehouse filter of a report, web and phone"
+    assert c.post("/api/v1/settings/warehouses", {"name": "X", "code": "X"}, format="json").status_code == 403
+    assert "settings_warehouses" not in c.get("/api/v1/me").data["pages"] or not c.get("/api/v1/me").data["pages"]["settings_warehouses"].get("view")

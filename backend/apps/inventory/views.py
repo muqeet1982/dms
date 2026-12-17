@@ -26,7 +26,8 @@ from .services import AdjustmentService, AlertService, CountService, StockServic
 
 class WarehouseViewSet(TenantModelViewSet):
     serializer_class = WarehouseSerializer
-    perm_map = page_perms("settings_warehouses", {"set_default": "settings.change_warehouse", "bins": "settings.view_bin"})
+    perm_map = page_perms("settings_warehouses", {"set_default": "settings.change_warehouse", "bins": "settings.view_bin"},
+                          also={"list": ["reports.view_report"]})   # a report's Warehouse filter, web and phone (mobile AI, 16 Dec 2026)
     pagination_class = None
     filterset_fields = ["type", "is_active"]
     search_fields = ["name", "code"]

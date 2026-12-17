@@ -164,6 +164,13 @@ def test_the_owner_on_the_phone_sees_the_company(api, world):
     assert data["as"] == ["staff"] and "my_sales" in [r["key"] for r in data["results"]]
     rows = api.get("/ext/v1/reports/my_sales", {"date_from": on, "date_to": on}).data["rows"]
     assert sum(D(r["total_sale"]) for r in rows) == D("450"), "both reps"
+    # the cards are the company's, not the first sale person's; with no rows they keep their types (mobile AI, 16 Dec 2026)
+    for path in ("/ext/v1/reports/my_sales", "/ext/v1/company-reports/sales_by_rep"):
+        got = api.get(path, {"date_from": on, "date_to": on}).data
+        assert D({c["label"]: c["value"] for c in got["summary"]}["Total Sale"]) == D("450") == D(got["totals"]["total_sale"])
+        none = api.get(path, {"date_from": "2020-01-01", "date_to": "2020-01-02"}).data
+        assert none["rows"] == [] and {c["label"]: c["type"] for c in none["summary"]}["Awaiting Delivery"] == "money"
+        assert {c["key"]: c["type"] for c in none["columns"]}["awaiting_delivery"] == "money"
 
 
 def test_what_the_mobile_ai_found_in_the_data(world):
