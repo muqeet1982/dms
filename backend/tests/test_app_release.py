@@ -61,3 +61,25 @@ def test_purge_old_keeps_current_and_sweeps_orphans(admin_api, media):
     assert r.data["deleted"] == 2 and r.data["orphans_removed"] == 1 and r.data["count"] == 1
     assert [p.name for p in apps_dir.iterdir()] == [cur["file_name"]]
     assert admin_api.get("/api/v1/platform/app-releases").data["count"] == 1
+
+
+def test_minimum_version_is_off_until_set_and_never_above_google_play(admin_api, media, monkeypatch):
+    """Owner, 17 Dec 2026: an old app must update; set by hand on the platform page, not by uploading a build."""
+    from apps.platform import app_release
+
+    upload(admin_api, "6.0", True)
+    url, info = "/api/v1/platform/app-releases/min-version", lambda: APIClient().get("/api/v1/app/android").data
+    monkeypatch.setattr(app_release, "play_store_version", lambda: "6.10")
+    assert admin_api.get(url).data["version"] == "" and info()["min_supported_version"] == ""
+    assert admin_api.patch(url, {"version": "6.11", "message": "x"}, format="json").status_code == 422   # nothing to update to
+    assert admin_api.patch(url, {"version": "latest"}, format="json").status_code == 400
+    assert info()["min_supported_version"] == ""
+    r = admin_api.patch(url, {"version": "6.9", "message": "Update from Google Play"}, format="json")
+    assert r.status_code == 200 and r.data["play_version"] == "6.10"
+    assert (info()["min_supported_version"], info()["notes"]) == ("6.9", "Update from Google Play")
+    # Google Play not readable: only when the admin says it was checked there
+    monkeypatch.setattr(app_release, "play_store_version", lambda: "")
+    assert admin_api.patch(url, {"version": "6.8"}, format="json").status_code == 409
+    assert admin_api.patch(url, {"version": "6.8", "checked": True}, format="json").status_code == 200
+    assert admin_api.patch(url, {"version": ""}, format="json").data["version"] == "" and info()["min_supported_version"] == ""
+    assert APIClient().patch(url, {"version": "1.0"}, format="json").status_code in (401, 403)

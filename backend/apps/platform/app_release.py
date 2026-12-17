@@ -2,11 +2,14 @@
 import hashlib
 import io
 import logging
+import re
+from datetime import timedelta
 
 from django.conf import settings
 from django.db import transaction
 from django.db.models.signals import post_delete
 from django.http import FileResponse, Http404, HttpResponse
+from django.utils import timezone
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
@@ -16,6 +19,7 @@ from rest_framework.views import APIView
 
 from apps.core.audit import AuditService
 from apps.core.exceptions import DomainError
+from apps.core.models import DeviceToken
 from apps.core.permissions import IsPlatformAdmin
 
 from .models import MobileAppRelease
@@ -39,7 +43,7 @@ class MobileAppReleaseSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = MobileAppRelease
-        fields = ["id", "platform", "version", "build_number", "file", "file_name", "size", "size_mb", "sha256", "notes", "min_supported_version", "is_current", "downloads", "uploaded_by_name", "created_at", "download_url", "qr_url"]
+        fields = ["id", "platform", "version", "build_number", "file", "file_name", "size", "size_mb", "sha256", "notes", "is_current", "downloads", "uploaded_by_name", "created_at", "download_url", "qr_url"]
         read_only_fields = ["id", "file_name", "size", "sha256", "downloads", "created_at"]
         extra_kwargs = {"file": {"write_only": True}}
 
@@ -119,6 +123,36 @@ class MobileAppReleaseViewSet(viewsets.ModelViewSet):
             AuditService.log("platform.app_config.updated", model="PlatformSetting", after=cur, actor=request.user)
         cfg = mobile_app_config()
         return Response({**cfg, "assetlinks_url": f"{settings.PUBLIC_BASE_URL}/.well-known/assetlinks.json", "assetlinks_ready": bool(cfg["android_package"] and cfg["sha256_fingerprints"]), "app_login_url": f"{settings.PUBLIC_BASE_URL}/app-login"})
+
+    @action(detail=False, methods=["get", "patch"], url_path="min-version")
+    def min_version(self, request):
+        """
+        The oldest app version that may still be used, off when blank (owner, 17 Dec 2026, asked for by the mobile AI): an older
+        phone shows "Update required" and the message, with a button to Google Play. Never above what Google Play has: that
+        would lock every phone with nothing to update to.
+        """
+        from .models import PlatformSetting
+
+        if request.method == "PATCH":
+            version, message = str(request.data.get("version") or "").strip(), str(request.data.get("message") or "").strip()
+            if version:
+                if not re.fullmatch(r"\d{1,4}(\.\d{1,4}){1,3}", version):
+                    raise DomainError("Write the version like 6.2.", status_code=400)
+                play = play_store_version()
+                if play and _version(version) > _version(play):
+                    raise DomainError(f"Google Play has {play}. A higher version would lock every phone.", status_code=422)
+                if not play and not request.data.get("checked"):
+                    raise DomainError("Google Play's version could not be read. Check it there first.", status_code=409, code="play_unknown")
+            before = min_version()
+            PlatformSetting.set("app_min_version", {"version": version, "message": message[:500]})
+            AuditService.log("platform.app_min_version.updated", model="PlatformSetting", before=before, after=min_version(), actor=request.user)
+        # one phone, its latest app: an update or a new install registers it again
+        latest, phones = {}, {}
+        for who, name, v in DeviceToken.objects.filter(platform="android", last_seen__gte=timezone.now() - timedelta(days=30)).exclude(app_version="").order_by("last_seen").values_list("user_id", "device_name", "app_version"):
+            latest[(who, name)] = v
+        for v in latest.values():
+            phones[v] = phones.get(v, 0) + 1
+        return Response({**min_version(), "play_version": play_store_version(), "phones": [{"version": v, "count": n} for v, n in sorted(phones.items(), key=lambda x: _version(x[0]), reverse=True)]})
 
     @action(detail=False, methods=["get"])
     def storage(self, request):
@@ -214,6 +248,34 @@ def _current(platform):
     return rel
 
 
+def min_version():
+    """{version, message}: the oldest app version allowed, "" when every version is."""
+    from .models import PlatformSetting
+
+    v = PlatformSetting.get("app_min_version", {}) or {}
+    return {"version": v.get("version") or "", "message": v.get("message") or ""}
+
+
+def _version(text):
+    """"6.10" after "6.9"; anything that is not a number counts as 0."""
+    parts = [int(p) if p.isdigit() else 0 for p in str(text).split(".")]
+    while parts and parts[-1] == 0:
+        parts.pop()
+    return parts
+
+
+def play_store_version():
+    """The version Google Play gives people now, "" when its page cannot be read."""
+    import requests
+
+    try:
+        page = requests.get(play_store_url(), params={"hl": "en"}, timeout=6)
+        found = re.search(r'\[\[\["(\d+(?:\.\d+)+)"', page.text) if page.status_code == 200 else None
+    except requests.RequestException:
+        found = None
+    return found.group(1) if found else ""
+
+
 def play_store_url():
     """Where the website sends people for the app (owner, 17 Dec 2026: "only give … playstore NOT the apk")."""
     return f"https://play.google.com/store/apps/details?id={mobile_app_config()['android_package'] or 'pk.invoiceflow.dms'}"
@@ -229,13 +291,15 @@ class PublicAppInfoView(APIView):
         rel = MobileAppRelease.objects.filter(platform=platform, is_current=True).first() or MobileAppRelease.objects.filter(platform=platform).first()
         cfg = mobile_app_config()
         play = play_store_url() if platform == "android" else ""
-        identity = {"play_url": play, "play_qr_url": f"{settings.PUBLIC_BASE_URL}/api/v1/app/{platform}/qr.png?target=play" if play else "",
+        least = min_version()
+        identity = {"min_supported_version": least["version"], "notes": least["message"] if least["version"] else (rel.notes if rel else ""),
+                    "play_url": play, "play_qr_url": f"{settings.PUBLIC_BASE_URL}/api/v1/app/{platform}/qr.png?target=play" if play else "",
                     "package_name": cfg["android_package"], "scheme": cfg["scheme"], "app_login_url": f"{settings.PUBLIC_BASE_URL}/app-login", "app_links_ready": bool(cfg["android_package"] and cfg["sha256_fingerprints"])}
         if rel is None:
             return Response({"available": False, "platform": platform, "page_url": public_download_url(platform), **identity})
         return Response({
             "available": True, "platform": platform, "version": rel.version, "build_number": rel.build_number, "size": rel.size, "size_mb": round(rel.size / 1024 / 1024, 1), "sha256": rel.sha256,
-            "notes": rel.notes, "min_supported_version": rel.min_supported_version, "released_at": rel.created_at, "file_name": rel.file_name,
+            "released_at": rel.created_at, "file_name": rel.file_name,
             "download_url": api_download_url(platform), "page_url": public_download_url(platform), "qr_url": f"{settings.PUBLIC_BASE_URL}/api/v1/app/{platform}/qr.png", **identity,
         })
 

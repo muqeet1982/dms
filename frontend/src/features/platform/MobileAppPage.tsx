@@ -9,12 +9,44 @@ import { copyText, useAppInfo } from "@/components/layout/AppQrModal";
 
 const P = "/api/v1/platform/app-releases";
 
+const REMOVE_FIRST = "If the Play Store cannot update it: send everything waiting, remove this app, then install InvoiceFlow DMS from the Play Store and sign in. Drafts and unsent work are lost when the app is removed.";
+const older = (a: string, b: string) => { const x = a.split(".").map(Number), y = b.split(".").map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); return false; };
+
+/** The oldest app version that may be used (owner, 17 Dec 2026). Off until a version is saved; older phones then show "Update required". */
+function MinVersionCard() {
+  const qc = useQueryClient();
+  const q = useQuery<{ version: string; message: string; play_version: string; phones: { version: string; count: number }[] }>({ queryKey: ["app-min-version"], queryFn: () => api.get(`${P}/min-version`) });
+  const [draft, setDraft] = useState<{ version: string; message: string } | null>(null);
+  const [ask, setAsk] = useState(false);
+  const d = q.data;
+  const form = draft ?? { version: d?.version || "", message: d?.message || REMOVE_FIRST };
+  const locked = (d?.phones || []).filter((p) => form.version && older(p.version, form.version)).reduce((n, p) => n + p.count, 0);
+  const save = async (version: string) => {
+    try { await api.patch(`${P}/min-version`, { version, message: form.message, checked: !d?.play_version }); toast.success(version ? `Versions older than ${version} must update` : "Switched off"); setDraft(null); qc.invalidateQueries({ queryKey: ["app-min-version"] }); qc.invalidateQueries({ queryKey: ["app-info"] }); } catch (e: any) { toast.error(e.message); }
+    setAsk(false);
+  };
+  return (
+    <div className="card mb-3"><div className="card-header d-flex align-items-center gap-2"><strong>Minimum app version</strong>{d && <span className={`badge ${d.version ? "bg-success-light text-success" : "bg-secondary-light text-secondary"}`}>{d.version ? `On · ${d.version}` : "Off"}</span>}</div><div className="card-body">
+      {q.isLoading ? <Spinner /> : <>
+        <div className="row">
+          <Field label="Oldest version allowed" col="col-md-3"><input className="form-control" placeholder={d?.play_version || "6.2"} value={form.version} onChange={(e) => setDraft({ ...form, version: e.target.value.trim() })} /></Field>
+          <Field label="On Google Play now" col="col-md-3"><input className="form-control" readOnly value={d?.play_version || "Not readable"} /></Field>
+          <Field label="Phones in the last 30 days" col="col-md-6"><div className="d-flex flex-wrap gap-2 pt-1">{(d?.phones || []).map((p) => <span key={p.version} className={`badge ${form.version && older(p.version, form.version) ? "bg-danger-light text-danger" : "bg-light text-dark"}`}>{p.version} · {p.count}</span>)}</div></Field>
+          <Field label="Message on the update screen" col="col-md-12"><textarea className="form-control" rows={2} maxLength={500} value={form.message} onChange={(e) => setDraft({ ...form, message: e.target.value })} /></Field>
+        </div>
+        <div className="d-flex gap-2"><button className="btn btn-primary" disabled={!form.version || !draft} onClick={() => setAsk(true)}><i className="ti ti-lock me-1" />Switch on</button>{d?.version && <button className="btn btn-outline-secondary" onClick={() => save("")}>Switch off</button>}</div>
+      </>}
+      <ConfirmDialog open={ask} title={`Stop versions older than ${form.version}?`} confirmText="Switch on" danger message={<>The app stops working on <strong>{locked}</strong> phone{locked === 1 ? "" : "s"} until it is updated from Google Play.{!d?.play_version && <> Google Play's version could not be read: make sure {form.version} is live there.</>}</>} onClose={() => setAsk(false)} onConfirm={() => save(form.version)} />
+    </div></div>
+  );
+}
+
 export function MobileAppPage() {
   const qc = useQueryClient();
   const releases = useQuery({ queryKey: ["app-releases"], queryFn: () => api.list(P, { page_size: 100 }) });
   const info = useAppInfo();
   const fileRef = useRef<HTMLInputElement>(null);
-  const [form, setForm] = useState({ version: "", build_number: "", notes: "", min_supported_version: "", is_current: true });
+  const [form, setForm] = useState({ version: "", build_number: "", notes: "", is_current: true });
   const [file, setFile] = useState<File | null>(null);
   const [progress, setProgress] = useState<number | null>(null);
   const [del, setDel] = useState<any>(null);
@@ -29,7 +61,7 @@ export function MobileAppPage() {
   const upload = () => {
     if (!file || !form.version) return toast.error("Choose the .apk file and enter a version");
     const fd = new FormData();
-    fd.append("platform", "android"); fd.append("version", form.version); fd.append("notes", form.notes); fd.append("min_supported_version", form.min_supported_version); fd.append("is_current", String(form.is_current));
+    fd.append("platform", "android"); fd.append("version", form.version); fd.append("notes", form.notes); fd.append("is_current", String(form.is_current));
     if (form.build_number) fd.append("build_number", form.build_number);
     fd.append("file", file);
     // XMLHttpRequest for upload progress (APKs are large). Tokens live 15 min, so refresh first and retry once on 401.
@@ -58,6 +90,7 @@ export function MobileAppPage() {
     <>
       <PageHeader title="Mobile app (Android APK)" crumbs={[]} />
       <Alert kind="info">The website gives people the app on Google Play only. Builds uploaded here are not shown to them.</Alert>
+      <MinVersionCard />
       <div className="row g-3 mb-3">
         <div className="col-md-7">
           <div className="card h-100"><div className="card-header"><strong>Upload a new build</strong></div><div className="card-body">
@@ -65,7 +98,6 @@ export function MobileAppPage() {
               <Field label="APK file *" col="col-md-12"><input ref={fileRef} type="file" accept=".apk,.aab,application/vnd.android.package-archive" className="form-control" onChange={(e) => setFile(e.target.files?.[0] || null)} />{file && <div className="form-text">{file.name} · {(file.size / 1024 / 1024).toFixed(1)} MB</div>}</Field>
               <Field label="Version *" col="col-md-4"><input className="form-control" placeholder="1.0.0" value={form.version} onChange={(e) => setForm({ ...form, version: e.target.value })} /></Field>
               <Field label="Build number" col="col-md-4"><input type="number" className="form-control" value={form.build_number} onChange={(e) => setForm({ ...form, build_number: e.target.value })} /></Field>
-              <Field label="Min supported version" col="col-md-4"><input className="form-control" placeholder="optional" value={form.min_supported_version} onChange={(e) => setForm({ ...form, min_supported_version: e.target.value })} /></Field>
               <Field label="Release notes" col="col-md-12"><textarea className="form-control" rows={3} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="What changed in this build" /></Field>
               <div className="col-md-12 mb-3"><div className="form-check"><input className="form-check-input" type="checkbox" id="cur" checked={form.is_current} onChange={(e) => setForm({ ...form, is_current: e.target.checked })} /><label htmlFor="cur" className="form-check-label">Make this the current build (served by the QR / download link)</label></div></div>
             </div>
