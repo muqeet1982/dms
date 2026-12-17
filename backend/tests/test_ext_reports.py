@@ -263,3 +263,49 @@ def test_one_reps_own_reports_stand_over_the_role(api, world, tenant):
     assert api.patch(f"/api/v1/users/{m.id}", {"report_choice": ["external.view_prices"]}, format="json").status_code == 400
     assert api.patch(f"/api/v1/users/{m.id}", {"report_choice": None}, format="json").data["report_choice"] is None
     assert len(_phone(tenant, "talha@probe.pk").get("/ext/v1/reports").data["results"]) == 13
+
+
+def test_everyones_reports_are_of_the_logins_own_company_only(api, world, tenant):
+    """Owner, 17 Dec 2026: "Everyone" versions of Sales By Shop and By Product, showing a Keune person only Keune products."""
+    from apps.accounts.models import GroupProfile
+    from apps.catalog.models import ProductVariant
+    from apps.partners.models import Supplier
+    from apps.sales.models import SalesInvoice, SalesInvoiceLine
+
+    keys = ["sales_by_person", "shops_everyone", "products_everyone"]
+    role = GroupProfile.objects.get(tenant=tenant, name="Field")
+    api.patch(f"/api/v1/roles/{role.id}", {"permissions": ["external.only_chosen_reports", *[f"external.report_{k}" for k in keys]]}, format="json")
+    c = _phone(tenant, "talha@probe.pk")
+    on = timezone.localdate().isoformat()
+    run = lambda k: c.get(f"/ext/v1/reports/{k}", {"date_from": on, "date_to": on}).data
+    assert {x["key"] for x in c.get("/ext/v1/reports").data["results"]} == set(keys)
+    assert len(run("shops_everyone")["rows"]) == 2 and len(run("products_everyone")["rows"]) == 1, "both reps' shops, one product"
+    for k in keys:
+        assert not [x["key"] for x in run(k)["columns"] if x["key"] in ("cogs", "gross_margin", "margin_pct", "company_share")], k
+
+    # a third of Talha's bill becomes another company's product: that part leaves all three, its own two thirds stay
+    before = {k: run(k)["totals"] for k in keys}
+    with tenant_context(tenant, tenant.owner):
+        inv = SalesInvoice.objects.get(pk=world["invs"]["Talha"]["id"])
+        line = inv.lines.first()
+        v = line.variant
+        other = type(v.product).objects.get(pk=v.product_id)
+        other.pk, other.code = None, "OTHER-1"
+        for f in ("sku", "item_code", "upc"):
+            if hasattr(other, f):
+                setattr(other, f, "OTHER-1")
+        other.name, other.supplier = "Other Cream", Supplier.objects.create(code="S-2", name="Other Maker")
+        other._state.adding = True
+        other.save()
+        ov = ProductVariant.objects.create(product=other, name="Other Cream", sku="OTHER-1", sale_price=v.sale_price)
+        SalesInvoiceLine.objects.filter(pk=line.pk).update(qty=line.qty * 2 / 3, line_total=line.line_total * 2 / 3)
+        line.pk, line.variant, line.qty, line.line_total = None, ov, line.qty / 3, line.line_total / 3
+        line._state.adding = True
+        line.save()
+    after = {k: run(k)["totals"] for k in keys}
+    assert [r["label"] for r in run("products_everyone")["rows"]] != [] and "Other Cream" not in str(run("products_everyone"))
+    lost = D(world["invs"]["Talha"]["total"]) / 3
+    assert abs(D(before["sales_by_person"]["total_sale"]) - D(after["sales_by_person"]["total_sale"]) - lost) < D("0.02")
+    for k in ("shops_everyone", "products_everyone"):
+        assert abs(D(before[k]["net_sales"]) - D(after[k]["net_sales"]) - lost) < D("0.02"), k
+    assert D(api.get("/ext/v1/reports/my_sales", {"date_from": on, "date_to": on}).data["totals"]["total_sale"]) == D("450"), "the office still reads every company"

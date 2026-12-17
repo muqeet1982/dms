@@ -32,10 +32,11 @@ def many(value):
 
 
 @contextmanager
-def scoped(customer_type=None, sale_person=None):
+def scoped(customer_type=None, sale_person=None, supplier=None):
+    """`supplier`: one company's products only, on the sales reports an external login reads for everyone (owner, 17 Dec 2026)."""
     types = [TYPES[t.lower()] for t in many(customer_type) if t.lower() in TYPES]
     reps = many(sale_person)
-    token = _SCOPE.set({"types": types, "reps": reps} if (types or reps) else None)
+    token = _SCOPE.set({"types": types, "reps": reps, "supplier": supplier} if (types or reps or supplier) else None)
     try:
         yield
     finally:
@@ -43,7 +44,13 @@ def scoped(customer_type=None, sale_person=None):
 
 
 def current():
-    return _SCOPE.get() or {"types": [], "reps": []}
+    return _SCOPE.get() or {"types": [], "reps": [], "supplier": None}
+
+
+def lines_q():
+    """For the lines of an invoice or a credit note: the supplier's products."""
+    s = current()["supplier"]
+    return Q(variant__product__supplier_id=s) if s else Q()
 
 
 def active():

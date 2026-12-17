@@ -35,6 +35,10 @@ MY_REPORTS = {
                  "Cash and credit sales, returns, net sales, received and pending for the dates."),
     "sales_by_person": ("Sales by Sale Person", "Sales", "sales_by_rep", "rep", SALES, [],
                         "Every sale person's sales, returns, received and pending for the dates."),
+    "shops_everyone": ("Sales by Shop (Everyone)", "Sales", "sales_by_customer", "rep", SALES, ["sale_person"],
+                       "What every shop bought, whoever sold it, less what it returned."),
+    "products_everyone": ("Sales by Product (Everyone)", "Sales", "sales_by_product", "rep", SALES, [],
+                          "Each product sold by every sale person, less returns."),
     "daily_sales": ("Daily Sales", "Sales", "daily_sales", "rep", SALES, ["sale_person", "pdf"],
                     "Every invoice and return, one by one, with its payment status."),
     "sales_by_day": ("Sales by Day / Month", "Sales", "sales_by_period", "rep", SALES, [],
@@ -66,9 +70,10 @@ MY_REPORTS = {
 }
 
 # everyone's figures, not only the login's own: opened by the owner's tick alone (owner, 17 Dec 2026: "also add sale by person
-# and my sale only in reports"), never because a role may see prices
-EVERYONE = {"sales_by_person"}
-ROLE_LABELS = {"my_sales": "My Sales Only", "sales_by_person": "Sales by Sale Person (Everyone)"}   # as the role editor names them
+# and my sale only in reports"), never because a role may see prices. Of the login's own company's products only
+EVERYONE = {"sales_by_person", "shops_everyone", "products_everyone"}
+ROLE_LABELS = {"my_sales": "My Sales Only", "sales_by_person": "Sales by Sale Person (Everyone)",
+               "sales_by_shop": "Sales by Shop (Own Only)", "sales_by_product": "Sales by Product (Own Only)"}   # as the role editor names them
 
 # whole numbers and units, not money; percentages; dates
 COUNTS = {"qty", "invoices", "trips", "stops", "delivered", "refused", "shop_closed", "sent_later", "moved", "receipts", "days_overdue",
@@ -250,18 +255,18 @@ class ExtReportRunView(ExtBase):
             params[name] = v
         if "date_from" in params and "date_to" in params and params["date_from"] > params["date_to"]:
             raise DomainError("date_from is after date_to.", status_code=400)
-        reps = None
+        reps = supplier = None
         if roles:
             if who == "rep":
                 rep = roles["rep"]
-                reps = None if key in EVERYONE else [str(rep.pk)]
+                reps, supplier = (None, rep.supplier_id) if key in EVERYONE else ([str(rep.pk)], None)
                 if "rep" in names or base in ("product_by_rep", "rep_daily_sheet"):
                     params["rep"] = str(rep.pk)
             else:
                 params["rider"] = str(roles["rider"].pk)
         if not roles and who == "office":
             reps = q.get("sale_person") or None   # an office login filters by sale person as on the web
-        with scoped(q.get("customer_type"), reps):
+        with scoped(q.get("customer_type"), reps, supplier):
             result = plain_figures(spec["query"](**params))
         leave_out = set(hide) | (set(INSIDE) if roles else set())
         inside = (lambda k: k in leave_out or bool(INSIDE_RE.search(k))) if roles else (lambda k: k in leave_out)

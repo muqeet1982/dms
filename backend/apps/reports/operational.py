@@ -42,7 +42,17 @@ def _inv_lines(date_from, date_to, **filters):
 
     qs = SalesInvoiceLine.objects.filter(invoice__status__in=["posted", "partially_paid", "paid", "overdue", "returned"]).select_related("invoice", "variant", "variant__product", "variant__product__brand", "variant__product__supplier", "invoice__customer", "invoice__rep")
     qs = _window(qs, "invoice__date", date_from, date_to)
-    return qs.filter(scope.invoice_q("invoice__")).filter(**filters)
+    return qs.filter(scope.invoice_q("invoice__")).filter(scope.lines_q()).filter(**filters)
+
+
+def _supplier_part(model, parent, ids):
+    """id → how much of each bill or return is the scoped supplier's products, 0 to 1 (a bill can carry two companies').
+    Empty when the report is not narrowed to a supplier: everything counts in full."""
+    if not scope.current()["supplier"]:
+        return {}
+    of = lambda qs: dict(qs.filter(**{f"{parent}__in": list(ids)}).values_list(parent).annotate(s=Sum("line_total")))
+    whole, mine = of(model.objects.all()), of(model.objects.filter(scope.lines_q()))
+    return {k: (mine.get(k) or Z) / v for k, v in whole.items() if v}
 
 
 def _net_sales(l):
@@ -214,7 +224,7 @@ def _net_of_returns(out, date_from, date_to, by_type, key_of=None, blank=None, k
     from apps.sales.models import CreditNoteLine
 
     key_of = key_of or (lambda l: (str(l.credit_note.customer_id), l.credit_note.customer.name))
-    cnl = CreditNoteLine.objects.filter(credit_note__status="posted", **by_type).filter(scope.credit_q("credit_note__")).select_related(
+    cnl = CreditNoteLine.objects.filter(credit_note__status="posted", **by_type).filter(scope.credit_q("credit_note__")).filter(scope.lines_q()).select_related(
         "variant__product__brand", "variant__product__supplier", "credit_note__customer__territory", "credit_note__customer__route",
         "credit_note__invoice__rep", "credit_note__invoice__order__rep", "credit_note__invoice__order__trip__rep",
         "credit_note__invoice__delivery_note__trip__rep", "credit_note__invoice__order", "credit_note__invoice__customer")
@@ -403,35 +413,40 @@ def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
     cash, credit, returned, received, settled, pending, older, later, no_bill, kept = (zero() for _ in range(10))
     waiting, waiting_bills, seen, counted, cns = zero(), defaultdict(int), set(), {}, set()
     have = {r["key"] for r in out["rows"]}
+    from apps.sales.models import CreditNoteLine, SalesInvoiceLine
+
+    part = _supplier_part(SalesInvoiceLine, "invoice_id", {l.invoice_id for l in every})
     for l in every:
         if l.invoice_id in seen:
             continue
         inv, rep = l.invoice, str(_sale_person(l.invoice)[0])
         seen.add(l.invoice_id)
-        (credit if inv.payment_mode == "credit" else cash)[rep] += inv.total
+        own = part.get(l.invoice_id, Decimal(1))
+        (credit if inv.payment_mode == "credit" else cash)[rep] += inv.total * own
         if _awaiting_delivery(inv):
-            waiting[rep] += inv.total
+            waiting[rep] += inv.total * own
             waiting_bills[rep] += 1
         if rep not in have:   # everyone with a bill keeps a row, with none of them shown too
             out["rows"].append({"key": rep, "label": person(inv), "qty": "0", "sales": "0", "company_share": "0", "cogs": "0", "invoices": 0})
             have.add(rep)
         if shows(inv):
             counted[l.invoice_id] = rep
-            received[rep] += inv.cash_paid
-            settled[rep] += inv.settled_amount or Z
-            pending[rep] += inv.balance
-            kept[rep] -= inv.credited_amount or Z
+            received[rep] += inv.cash_paid * own
+            settled[rep] += (inv.settled_amount or Z) * own
+            pending[rep] += inv.balance * own
+            kept[rep] -= (inv.credited_amount or Z) * own
 
     def took_back(l, _value):   # the credit note's whole amount, tax and all, once
         if l.credit_note_id not in cns:
             cns.add(l.credit_note_id)
             inv = l.credit_note.invoice
             rep = str(_sale_person(inv)[0]) if inv is not None else "None"
-            returned[rep] += l.credit_note.total
+            came = l.credit_note.total * _supplier_part(CreditNoteLine, "credit_note_id", [l.credit_note_id]).get(l.credit_note_id, Decimal(1))
+            returned[rep] += came
             if inv is None:
-                no_bill[rep] += l.credit_note.total
+                no_bill[rep] += came
             elif inv.pk not in counted:
-                older[rep] += l.credit_note.total
+                older[rep] += came
 
     _net_of_returns(out, date_from, date_to, by_type={}, each=took_back, keep=lambda l: shows(l.credit_note.invoice),
                     key_of=lambda l: (str(_sale_person(l.credit_note.invoice)[0]), person(l.credit_note.invoice)) if l.credit_note.invoice_id else ("None", "No Sale Person"),

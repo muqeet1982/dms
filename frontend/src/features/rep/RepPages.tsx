@@ -53,7 +53,7 @@ export function ShiftCard() {
 /** A login given only reports (a company's own person, owner 17 Dec 2026) lands on them: it has no orders to show here. */
 export function RepHomePage() {
   const { can } = usePerms();
-  return !can("external.view_own_orders") && can(["external.only_chosen_reports", "external.report_sales_by_person"]) ? <Navigate to="/rep/reports" replace /> : <RepHome />;
+  return !can("external.view_own_orders") && can(["external.only_chosen_reports", "external.report_sales_by_person", "external.report_shops_everyone", "external.report_products_everyone"]) ? <Navigate to="/rep/reports" replace /> : <RepHome />;
 }
 
 function RepHome() {
