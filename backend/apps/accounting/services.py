@@ -16,6 +16,7 @@ from apps.core.tenancy import get_current_tenant, get_current_user
 
 from .coa_template import ensure_fiscal_year
 from .models import GL_LIVE, Account, AccountingPeriod, Expense, FiscalYear, JournalEntry, JournalLine, OpeningBalanceBatch, Payment, PaymentAllocation, PostingRule
+from .supplier_bills import PaymentChecks, SupplierBills
 
 Q4 = Decimal("0.0001")
 
@@ -98,6 +99,7 @@ class PostingService:
                     raise DomainError(f"Cannot post to group account {l.account}.")
                 JournalLine.objects.create(entry=held, account=l.account, debit=l.debit, credit=l.credit, description=l.description, partner_type=l.partner_type, partner_id=l.partner_id, cost_centre=l.cost_centre, tax_type=l.tax_type, sequence=i)
             AuditService.log("journal.updated", held, after={"debit": str(total_d), "memo": memo[:120]})
+            SupplierBills.ledger_changed(held)
             return held
         entry = JournalEntry.objects.create(
             number=number or next_number("journal"), date=date_, type=type_, memo=memo[:300], status=status, period=period,
@@ -109,6 +111,7 @@ class PostingService:
             if l.account.is_group:
                 raise DomainError(f"Cannot post to group account {l.account}.")
             JournalLine.objects.create(entry=entry, account=l.account, debit=l.debit, credit=l.credit, description=l.description, partner_type=l.partner_type, partner_id=l.partner_id, cost_centre=l.cost_centre, tax_type=l.tax_type, sequence=i)
+        SupplierBills.ledger_changed(entry)
         return entry
 
     @staticmethod
@@ -134,6 +137,9 @@ class PostingService:
         entry.total_debit, entry.total_credit = d, c
         entry.save()
         AuditService.log("journal.posted", entry, after={"debit": str(d), "credit": str(c)})
+        if not entry.source_type:
+            # a voucher that pays a supplier is on its bills from here on (owner, 17 Dec 2026)
+            SupplierBills.voucher_posted(entry)
         return entry
 
     @staticmethod
@@ -170,6 +176,7 @@ class PostingService:
         entry.status, entry.period, entry.posted_at = "draft", None, None
         entry.save(update_fields=["status", "period", "posted_at", "updated_at"])
         AuditService.log("journal.held", entry, after={"reason": memo or "document reopened for editing"})
+        SupplierBills.ledger_changed(entry)
         return entry
 
     @staticmethod
@@ -204,12 +211,19 @@ class PostingService:
     def reverse(entry, date_=None, memo=None):
         if entry.status != "posted":
             raise DomainError("Only posted journals can be reversed.")
+        by_hand = entry.source_type in ("", "JournalEntry")
+        if by_hand:
+            SupplierBills.lock_voucher(entry)
         lines = [Line(l.account, l.credit, l.debit, f"Reversal: {l.description}", l.partner_type, l.partner_id, l.cost_centre, l.tax_type) for l in entry.lines.select_related("account")]
         rev = PostingService.post(lines, date_=date_ or timezone.localdate(), memo=memo or f"Reversal of {entry.number}", source=entry, type_=entry.type)
         entry.status = "reversed"
         entry.reversed_by_entry = rev
         entry.save(update_fields=["status", "reversed_by_entry", "updated_at"])
         AuditService.log("journal.reversed", entry, after={"reversed_by": rev.number})
+        if by_hand:
+            SupplierBills.voucher_reversed(entry, rev)
+        else:
+            SupplierBills.ledger_changed(entry)
         return rev
 
     # --------------------------------------------------------------- purchasing
@@ -749,15 +763,19 @@ class PaymentService:
             raise DomainError("Pick where the cash collected went — a cash or bank account.", code="money_account")
 
     @staticmethod
+    def settles(direction, partner_type):
+        """Whether a payment goes on the partner's documents. Money a supplier gives back is owed to it again: put on its
+        bills, it marked them paid (17 Dec 2026)."""
+        return partner_type == "customer" or (direction, partner_type) == ("out", "supplier")
+
+    @staticmethod
     def _open_documents(partner_type, partner_id):
         if partner_type == "customer":
             from apps.sales.models import SalesInvoice
 
             return [(d, d.total - d.paid_amount, "sales_invoice") for d in SalesInvoice.objects.filter(customer_id=partner_id, status__in=["posted", "partially_paid", "overdue"]).order_by("date")]
         if partner_type == "supplier":
-            from apps.purchasing.models import PurchaseBill
-
-            return [(d, d.total - d.paid_amount, "purchase_bill") for d in PurchaseBill.objects.filter(supplier_id=partner_id, status__in=["posted", "partially_paid"]).order_by("due_date", "bill_date")]
+            return [(d, d.total - d.paid_amount, "purchase_bill") for d in SupplierBills.open_bills(partner_id)]
         if partner_type == "company":
             from apps.sales.models import CompanyClaim
 
@@ -783,7 +801,8 @@ class PaymentService:
             document.status = InvoiceService.settle_status(document)
             document.save(update_fields=["paid_amount", "status", "updated_at"])
             return
-        if document.paid_amount >= document.total:
+        # an invoice's rule too: bills carry four decimals and money two, and a bill paid to the paisa stayed open (17 Dec 2026)
+        if document.paid_amount >= document.total - Decimal("0.005"):
             document.status = "paid"
         elif document.paid_amount > 0:
             document.status = "partially_paid"
@@ -793,10 +812,13 @@ class PaymentService:
 
     @staticmethod
     @transaction.atomic
-    def record(*, direction, partner_type, partner_id="", partner_name="", amount, method="cash", date_=None, bank_account=None, cash_account=None, allocations=None, cheque_no="", cheque_date=None, cheque_bank="", reference="", notes="", withholding_tax=None, withholding_amount=Decimal("0"), trip=None, delivery_note=None, collected_by=None, claim_deductions=None, other_account=None, auto_allocate=True, settle_over_limit=False):
+    def record(*, direction, partner_type, partner_id="", partner_name="", amount, method="cash", date_=None, bank_account=None, cash_account=None, allocations=None, cheque_no="", cheque_date=None, cheque_bank="", reference="", notes="", withholding_tax=None, withholding_amount=Decimal("0"), trip=None, delivery_note=None, collected_by=None, claim_deductions=None, other_account=None, auto_allocate=True, settle_over_limit=False, advance=True):
+        """`advance=False` (the Make Payment screen): a supplier's payment goes on its bills, and what is over them is
+        refused unless somebody says it is paid ahead (owner, 17 Dec 2026)."""
         amount = q4(amount)
         if amount <= 0:
             raise DomainError("Amount must be positive.")
+        supplier = SupplierBills.lock(partner_id) if partner_type == "supplier" else None
         # Paying a manufacturer for purchases may deduct their outstanding discount-share claims: the bills are
         # settled for cash + deductions, the claims receivable is cleared for the deducted part (post_payment).
         deduction_total = Decimal("0")
@@ -843,9 +865,11 @@ class PaymentService:
             ChequeBookService.take(pay)
         remaining = amount + deduction_total  # deducted claims settle bills just like cash does
         allocations = allocations or []
+        if allocations and partner_type in ("customer", "supplier") and not PaymentService.settles(direction, partner_type):
+            raise DomainError("Money a supplier gives back is not put on a bill.", code="wrong_way")
         # auto_allocate=False keeps the money on account — COD cash against a DRAFT invoice waits for that
         # invoice's posting (InvoiceService.post applies it) instead of settling the customer's older ones
-        if not allocations and auto_allocate and partner_type in ("customer", "supplier") and partner_id:
+        if not allocations and auto_allocate and PaymentService.settles(direction, partner_type) and partner_id:
             # FIFO by default (§6.1)
             for doc, balance, dtype in PaymentService._open_documents(partner_type, partner_id):
                 if remaining <= 0:
@@ -857,6 +881,8 @@ class PaymentService:
                 remaining -= take
         allocations = allocations + claim_allocs
         remaining = PaymentService._allocate_into(pay, allocations, amount + deduction_total, settle_over_limit)
+        if not advance and direction == "out" and supplier is not None:
+            PaymentChecks.over_bills(supplier, remaining)
         pay.unallocated = max(remaining, Decimal("0"))
         pay.journal = PostingService.post_payment(pay)
         pay.save(update_fields=["unallocated", "journal"])
@@ -873,7 +899,7 @@ class PaymentService:
         # a supplier payment's deducted claims are inside the budget already (they settle bills like cash does)
         taken = sum((q4(a["amount"]) for a in allocations if q4(a["amount"]) > 0 and not (pay.direction == "out" and a["document_type"] == "company_claim")), Decimal("0"))
         if taken > budget + Decimal("0.01"):
-            raise DomainError(f"The invoices take more than the {budget:,.2f} received.", code="over_allocated")
+            raise DomainError(f"The invoices take more than the {budget:,.2f} received." if pay.direction == "in" else f"The bills take more than the {budget:,.2f} paid.", code="over_allocated")
         for a in allocations:
             amt = q4(a["amount"])
             if amt <= 0:
@@ -883,7 +909,7 @@ class PaymentService:
                 raise DomainError(f"{doc.number} is {doc.status} — post it before receiving money against it.", code="not_posted")
             balance = doc.total - doc.paid_amount
             if amt > balance + Decimal("0.01"):
-                raise DomainError(f"Allocation {amt} exceeds balance {balance} of {doc.number}.")
+                raise DomainError(f"{doc.number} has only {balance:,.2f} left to pay, not {amt:,.2f}.", code="over_balance")
             settle = q4(a.get("settlement") or 0)
             if settle:
                 PaymentService._check_settlement(pay, a["document_type"], doc, amt, settle, balance, settle_over_limit)
@@ -1000,6 +1026,9 @@ class PaymentService:
     @staticmethod
     @transaction.atomic
     def allocate(payment, allocations):
+        if payment.partner_type == "supplier":
+            SupplierBills.lock(payment.partner_id)
+            payment.refresh_from_db(fields=["unallocated", "status"])
         remaining = payment.unallocated
         for a in allocations:
             amt = q4(a["amount"])
@@ -1066,8 +1095,16 @@ class PaymentService:
     @staticmethod
     @transaction.atomic
     def cancel(payment, reason=""):
+        supplier = None
+        if payment.partner_type == "supplier":
+            supplier = SupplierBills.lock(payment.partner_id)
+            payment = Payment.objects.get(pk=payment.pk)
         if payment.status == "cancelled":
             raise DomainError("Already cancelled.")
+        if SupplierBills.is_set_off(payment):
+            raise DomainError(f"{payment.number} is {payment.partner_name}'s discount claims and returns. It changes with them, and is not cancelled by hand.", code="set_off")
+        if payment.status == "draft":
+            raise DomainError(f"{payment.number} follows {payment.journal.number if payment.journal_id else 'its voucher'}, which is a draft. Post or delete that voucher.", code="held_payment")
         # a bounced cheque was undone by its bounce — allocations, entries and any refund — so cancelling it only
         # closes the record; undoing it again would credit the customer twice (review, 30 Oct 2026)
         if payment.cheque_status != "bounced":
@@ -1075,6 +1112,9 @@ class PaymentService:
                 doc = PaymentService._load(a.document_type, a.document_id)
                 PaymentService._unsettle(doc, a)
                 PaymentService._apply(doc, a.document_type, -(a.amount + (a.settlement or 0)))
+            # cancelled before its entry is reversed: reversing a voucher cancels what it paid, and this one is done already
+            payment.status = "cancelled"
+            payment.save(update_fields=["status", "updated_at"])
             if payment.journal_id:
                 PostingService.reverse(payment.journal, memo=f"Cancelled {payment.number}: {reason}")
             # a cleared cheque also moved the bank: that comes off too, or the cheque account is left holding it
@@ -1085,6 +1125,8 @@ class PaymentService:
         payment.notes = (payment.notes + f"\nCancelled: {reason}").strip()
         payment.save(update_fields=["status", "notes", "updated_at"])
         AuditService.log("payment.cancelled", payment, after={"reason": reason})
+        if supplier is not None:
+            SupplierBills.settle(supplier)
         return payment
 
     @staticmethod
@@ -1094,6 +1136,7 @@ class PaymentService:
             raise DomainError("Not a cheque payment.")
         if payment.status == "cancelled":
             raise DomainError(f"{payment.number} is cancelled — its cheque is no longer tracked.")
+        supplier = SupplierBills.lock(payment.partner_id) if payment.partner_type == "supplier" else None
         order = ["pending", "deposited", "cleared"]
         if event == "deposited" and payment.cheque_status != "pending":
             raise DomainError("Cheque is not pending.")
@@ -1116,6 +1159,8 @@ class PaymentService:
             payment.allocations.all().delete()
             payment.unallocated = Decimal("0")
             payment.save(update_fields=["unallocated"])
+            if supplier is not None:
+                SupplierBills.settle(supplier)
         AuditService.log(f"cheque.{event}", payment, after={"journal": je.number if je else None})
         return payment
 
@@ -1204,6 +1249,12 @@ class PeriodService:
         gl_inv = ReportQueries.account_balance(account_for("inventory"), period.end)
         if abs(inv_value - gl_inv) > Decimal("1"):
             issues.append({"level": "warning", "message": f"Inventory value {inv_value:.2f} ≠ GL stock account {gl_inv:.2f}."})
+        from apps.partners.models import Supplier
+
+        for s in Supplier.objects.all():
+            off = SupplierBills.difference(s)
+            if abs(off) > Decimal("1"):
+                issues.append({"level": "warning", "message": f"{s.name}: its bills say {SupplierBills.owed(s):,.2f} is owed, its ledger {SupplierBills.ledger(s):,.2f}."})
         days = get_current_tenant().setting("rep_unsettled_alert_days")
         n = RepCollection.objects.filter(status="held_by_rep", date__lte=period.end - timezone.timedelta(days=days or 3)).count()
         if n:

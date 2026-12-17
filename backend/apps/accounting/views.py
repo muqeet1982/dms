@@ -25,6 +25,7 @@ from .serializers import (
 from django.db import transaction
 
 from .services import BankOpeningBalance, ChequeBookService, ExpenseService, PaymentService, PeriodService, PostingService, ReconciliationService, ReportQueries
+from .supplier_bills import PaymentChecks, SupplierBills
 
 
 class AccountViewSet(TenantModelViewSet):
@@ -89,14 +90,17 @@ def _own_partner(account):
     ("supplier" | "customer", id) when this account is one supplier's (or one customer's) own account — a manual voucher
     on it is that partner's, and their ledger must show it. TDN's advances to Keune (BRV-00004/-00005, CPV-00059, 26-27 Nov
     2026) hit "Trade Payables Keune Pakistan" with no supplier named, so Keune's ledger read Rs 6.07M too high.
+
+    The company's shared payables account is a supplier's only while that supplier alone uses it: with a second one on it
+    the voucher form asks which (17 Dec 2026), or the second one's payments would go on the first one's bills.
     """
-    from apps.partners.models import Customer, Supplier
+    from apps.partners.models import Customer
 
     pk = getattr(account, "pk", account)
     if not pk:
         return None
-    for kind, model in (("supplier", Supplier), ("customer", Customer)):
-        ids = list(model.objects.filter(account_id=pk).values_list("id", flat=True)[:2])
+    for kind, owners in (("supplier", SupplierBills.suppliers_of(pk)), ("customer", Customer.objects.filter(account_id=pk))):
+        ids = list(owners.values_list("id", flat=True)[:2])
         if len(ids) == 1:
             return kind, str(ids[0])
     return None
@@ -110,6 +114,7 @@ class JournalEntryViewSet(DocumentViewSet):
         "reset_to_draft": extra_perm("journals", "reverse"),
         "print": "accounting.view_journal",
         "pdf": "accounting.view_journal",
+        "suppliers": "accounting.view_journal",
     })
     filterset_fields = ["status", "type", "voucher_type", "source_type", "period", "date"]
     search_fields = ["number", "memo", "source_number", "lines__description"]
@@ -139,13 +144,30 @@ class JournalEntryViewSet(DocumentViewSet):
         vt = str(self.request.data.get("voucher_type") or d.get("voucher_type") or "jv").lower()
         if vt not in dict(JournalEntry.VOUCHER_TYPES):
             raise DomainError(f"Unknown voucher type {vt!r}.")
+        post = bool(self.request.data.get("post")) and self.request.membership.has_perm("accounting.post_journal")
+        if post:
+            # the suppliers it pays, before its number (see SupplierBills.lock)
+            for sid in sorted({w[1] for w in (self._partner_of(l) for l in lines) if w is not None and w[0] == "supplier"}):
+                SupplierBills.lock(sid)
         # each voucher family numbers its own series (CPV-00001 …); plain JV shares the journal series
         entry = JournalEntry.objects.create(number=next_number("journal" if vt == "jv" else f"journal_{vt}"), date=d.get("date", timezone.localdate()), type="manual", voucher_type=vt, memo=d.get("memo", ""), notes=d.get("notes", ""), status="draft")
         self._write_lines(entry, lines)
         serializer.instance = entry
         AuditService.log("journal.created", entry, request=self.request)
-        if self.request.data.get("post") and self.request.membership.has_perm("accounting.post_journal"):
-            PostingService.post_draft(entry)
+        if post:
+            self._post(entry)
+
+    def _post(self, entry):
+        """Posted once the person has seen what there is to look at: the supplier just paid, not enough money … (17 Dec 2026)."""
+        PaymentChecks.voucher(entry, confirmed=bool(self.request.data.get("confirm_checks")))
+        return PostingService.post_draft(entry)
+
+    @staticmethod
+    def _partner_of(line):
+        """(kind, id) of a voucher line: the partner typed on it, else whoever its account belongs to."""
+        if line.get("partner_type") or line.get("partner_id"):
+            return line.get("partner_type") or "", str(line.get("partner_id") or "")
+        return _own_partner(line.get("account"))
 
     def _write_lines(self, entry, lines):
         from .models import ChequeLeaf
@@ -173,10 +195,9 @@ class JournalEntryViewSet(DocumentViewSet):
                 leaf.status = "issued"
                 leaf.save(update_fields=["status"])
                 l = {**l, "cheque_leaf": leaf}
-            if not l.get("partner_type") and not l.get("partner_id"):
-                who = _own_partner(l.get("account"))
-                if who is not None:
-                    l = {**l, "partner_type": who[0], "partner_id": who[1]}
+            who = self._partner_of(l)
+            if who is not None:
+                l = {**l, "partner_type": who[0], "partner_id": who[1]}
             JournalLine.objects.create(entry=entry, sequence=i, **{k: v for k, v in l.items() if k != "sequence"})
             d += l.get("debit", 0) or 0
             c += l.get("credit", 0) or 0
@@ -206,10 +227,14 @@ class JournalEntryViewSet(DocumentViewSet):
                              after={"voucher_type": vt, "number": entry.number}, request=self.request)
         if lines is not None:
             self._write_lines(entry, lines)
+        # "Save & post" on a draft being edited saved it and left it a draft (17 Dec 2026)
+        if self.request.data.get("post") and self.request.membership.has_perm("accounting.post_journal"):
+            self._post(entry)
 
     def perform_destroy(self, instance):
         if instance.status != "draft":
             raise DomainError("Only draft journals can be deleted.")
+        SupplierBills.voucher_gone(instance, f"voucher {instance.number} was deleted")
         from .models import ChequeLeaf
 
         held = set(instance.lines.exclude(cheque_leaf=None).values_list("cheque_leaf_id", flat=True))
@@ -220,7 +245,13 @@ class JournalEntryViewSet(DocumentViewSet):
     @action(detail=True, methods=["post"])
     @require_perm("accounting.post_journal")
     def post(self, request, pk=None):
-        return Response(JournalEntrySerializer(PostingService.post_draft(self.get_object())).data)
+        return Response(JournalEntrySerializer(self._post(self.get_object())).data)
+
+    @action(detail=False, methods=["get"])
+    def suppliers(self, request):
+        """The suppliers on a payables account: with more than one, the voucher line asks which it pays."""
+        account = request.query_params.get("account")
+        return Response([{"id": str(s.pk), "name": s.name} for s in SupplierBills.suppliers_of(account)] if account else [])
 
     @action(detail=True, methods=["post"], url_path="reset-to-draft")
     @require_perm("accounting.reverse_journal")
@@ -250,6 +281,7 @@ class JournalEntryViewSet(DocumentViewSet):
         e.period = None
         e.save(update_fields=["status", "posted_by", "posted_at", "period", "updated_at"])
         AuditService.log("journal.reset_to_draft", e, after={"by": request.user.email or str(request.user.pk)})
+        SupplierBills.voucher_held(e)
         return Response(JournalEntrySerializer(e).data)
 
     @action(detail=True, methods=["post"])
@@ -262,6 +294,10 @@ class JournalEntryViewSet(DocumentViewSet):
         if je.source_type and je.source_type != "JournalEntry":
             raise DomainError(f"{je.number} belongs to {je.source_number or je.source_type}. Cancel or correct {je.source_number or 'that document'} on its own page "
                               "— reversing only its journal leaves the document counting.", code="document_journal")
+        root = SupplierBills.root(je)
+        if root.source_type and je.lines.filter(partner_type="supplier").exists():
+            # it took a payment or a bill off the supplier's books: reversed, the ledger has it back and the bills do not
+            raise DomainError(f"{je.number} took {root.source_number or root.source_type} off the books. Enter that document again instead.", code="document_journal")
         rev = PostingService.reverse(je, request.data.get("date"), request.data.get("memo"))
         return Response(JournalEntrySerializer(rev).data, status=201)
 
@@ -448,7 +484,7 @@ class PaymentViewSet(DocumentViewSet):
         "print": "accounting.view_payment",
         "edit": extra_perm("payments", "edit_receipt"),   # the owner has every switch; checked again in the action
     }, also={"create": [extra_perm("payments", "receive"), extra_perm("payments", "pay")]})
-    filterset_fields = ["direction", "partner_type", "partner_id", "method", "status", "cheque_status", "bank_account", "cash_account", "collected_by", "trip"]
+    filterset_fields = ["direction", "partner_type", "partner_id", "method", "status", "cheque_status", "bank_account", "cash_account", "collected_by", "trip", "journal"]
     search_fields = ["number", "partner_name", "reference", "cheque_no", "notes"]
     ordering_fields = ["date", "amount", "number", "created_at"]
     http_method_names = ["get", "post", "patch", "head", "options"]
@@ -475,16 +511,26 @@ class PaymentViewSet(DocumentViewSet):
         # auto cash in hand. always ask when receive payment")
         if not d.get("cash_account") and not d.get("bank_account"):
             raise DomainError("Pick where the money went — a cash or bank account." if d["direction"] == "in" else "Pick where the money came from — a cash or bank account.", code="money_account")
+        # "Other" on a supplier's own account would move its ledger and leave its bills open (17 Dec 2026)
+        if d["partner_type"] == "other" and d.get("other_account") and SupplierBills.suppliers_of(d["other_account"].pk).exists():
+            raise DomainError(f"{d['other_account'].name} is a supplier's account. Pick Partner Type Supplier, so it goes on that supplier's bills.", code="supplier_account")
         allocations = [{"document_type": a["document_type"], "document_id": a["document_id"], "amount": a["amount"], "settlement": a.get("settlement") or 0} for a in d.pop("allocations", [])]
         claim_deductions = self.request.data.get("claim_deductions") or []
         if claim_deductions and not (m.has_perm("sales.settle_company_claim") or m.is_owner):
             raise DomainError("You cannot settle company discount claims.", code="forbidden", status_code=403)
+        if d["direction"] == "out":
+            # the supplier just paid, or more than the bank or cash holds: asked once, recorded when the person goes ahead
+            PaymentChecks.payment(partner_type=d["partner_type"], partner_id=d.get("partner_id", ""), amount=(d["amount"] or 0) - (d.get("withholding_amount") or 0), on_date=d.get("date") or timezone.localdate(),
+                                  account=(d.get("bank_account") or d.get("cash_account")).account, confirmed=bool(self.request.data.get("confirm_checks")))
         serializer.instance = PaymentService.record(
             direction=d["direction"], partner_type=d["partner_type"], partner_id=d.get("partner_id", ""), amount=d["amount"], method=d.get("method", "cash"), date_=d.get("date"),
             bank_account=d.get("bank_account"), cash_account=d.get("cash_account"), allocations=allocations or None, cheque_no=d.get("cheque_no", ""), cheque_date=d.get("cheque_date"), cheque_bank=d.get("cheque_bank", ""),
             reference=d.get("reference", ""), notes=d.get("notes", ""), withholding_tax=d.get("withholding_tax"), withholding_amount=d.get("withholding_amount", 0), trip=d.get("trip"), delivery_note=d.get("delivery_note"), collected_by=d.get("collected_by"),
             claim_deductions=claim_deductions or None, other_account=d.get("other_account"),
             settle_over_limit=bool(m.is_owner or m.has_perm("cash.settlement_over_limit")),
+            advance=bool(self.request.data.get("advance")),
+            # the screen shows which bills it goes on, and says so when it is on none: then it is not put on the oldest
+            auto_allocate=self.request.data.get("auto_allocate") is not False,
         )
 
     def perform_update(self, serializer):
@@ -528,7 +574,8 @@ class PaymentViewSet(DocumentViewSet):
     @action(detail=False, methods=["get"], url_path="open-documents")
     def open_documents(self, request):
         pt, pid = request.query_params.get("partner_type"), request.query_params.get("partner_id")
-        docs = PaymentService._open_documents(pt, pid)
+        direction = request.query_params.get("direction")
+        docs = PaymentService._open_documents(pt, pid) if not direction or PaymentService.settles(direction, pt) else []
         if request.query_params.get("payment"):
             # editing a receipt: its own invoices are open again by what it paid them, even one it paid off
             pay = Payment.objects.filter(pk=request.query_params["payment"], status="posted").prefetch_related("allocations").first()
@@ -560,18 +607,23 @@ class PaymentViewSet(DocumentViewSet):
     def legs(self, request):
         """What the partner side of this payment will hit — shown on the form so both Dr and Cr are visible
         before saving, resolved by the same code that posts the journal."""
+        from apps.partners.models import Supplier
+
         p = request.query_params
         other = None
         if p.get("other_account"):
             other = Account.objects.filter(pk=p["other_account"]).first()
         acct = PostingService.resolve_partner_account(p.get("direction", "in"), p.get("partner_type", "customer"), p.get("partner_id") or None, other)
         locked = p.get("partner_type", "customer") != "other"
+        supplier = Supplier.objects.filter(pk=p["partner_id"]).first() if p.get("direction") == "out" and p.get("partner_type") == "supplier" and p.get("partner_id") else None
         m = request.membership
         return Response({"account": f"{acct.code} {acct.name}", "account_id": str(acct.id), "locked": locked,
                          "why": "allocating to invoices/bills must move this control account, or the ledger and the document balances drift apart" if locked else "your choice of head",
                          # how much a receipt may let go to close an invoice, and whether this user may let more go (owner, 27 Nov 2026)
                          "settlement_limit": str(request.tenant.setting("settlement_discount_limit") or 0) if getattr(request, "tenant", None) else "0",
-                         "settle_over_limit": bool(m and (m.is_owner or m.has_perm("cash.settlement_over_limit")))})
+                         "settle_over_limit": bool(m and (m.is_owner or m.has_perm("cash.settlement_over_limit"))),
+                         # owed from before DMS: money on no bill pays that before it is an advance (17 Dec 2026)
+                         "opening_left": str(SupplierBills.opening_left(supplier) if supplier is not None else 0)})
 
     @action(detail=True, methods=["get"])
     def print(self, request, pk=None):

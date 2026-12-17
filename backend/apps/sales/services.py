@@ -2689,7 +2689,10 @@ class CreditNoteService:
                         ol.save(update_fields=["qty_returned"])
 
         # 3 · its trail goes: every journal it posted (and any reversal of one), every stock movement it made
+        from apps.accounting.supplier_bills import SupplierBills
+
         for je in JournalEntry.objects.filter(source_type="CreditNote", source_id=str(cn.pk)):
+            SupplierBills.ledger_changed(je)   # what it put back on a manufacturer's payable comes off its bills too
             rev = je.reversed_by_entry
             AuditService.log("journal.deleted", je, after={"memo": je.memo[:120], "credit_note": cn.number}, actor=actor)
             je.delete()

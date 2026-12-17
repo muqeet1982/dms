@@ -157,8 +157,8 @@ class CashAccountSerializer(serializers.ModelSerializer):
 class PaymentAllocationSerializer(serializers.ModelSerializer):
     class Meta:
         model = PaymentAllocation
-        fields = ["id", "document_type", "document_id", "document_number", "amount", "settlement"]
-        read_only_fields = ["id", "document_number"]
+        fields = ["id", "document_type", "document_id", "document_number", "amount", "settlement", "auto"]
+        read_only_fields = ["id", "document_number", "auto"]
         extra_kwargs = {"settlement": {"required": False}}
 
 
@@ -173,10 +173,15 @@ class PaymentSerializer(serializers.ModelSerializer):
     cash_account_name = serializers.CharField(source="cash_account.name", read_only=True, default="")
     collected_by_name = serializers.CharField(source="collected_by.full_name", read_only=True, default="")
     journal_number = serializers.CharField(source="journal.number", read_only=True, default="")
+    kind = serializers.SerializerMethodField()
+
+    def get_kind(self, obj):
+        """What brought it here when nobody typed it as a payment: a voucher, or a supplier's claims and returns (supplier_bills.py)."""
+        return "" if obj.method != "adjustment" else "voucher" if obj.journal_id else "set_off"
 
     class Meta:
         model = Payment
-        fields = ["id", "number", "direction", "partner_type", "partner_id", "partner_name", "date", "amount", "method", "bank_account", "bank_account_name", "cash_account", "cash_account_name", "other_account", "other_account_name", "collected_by", "collected_by_name", "cheque_no", "cheque_date", "cheque_bank", "cheque_status", "reference", "withholding_tax", "withholding_amount", "status", "journal", "journal_number", "trip", "delivery_note", "unallocated", "notes", "allocations", "created_at"]
+        fields = ["id", "number", "direction", "partner_type", "partner_id", "partner_name", "date", "amount", "method", "bank_account", "bank_account_name", "cash_account", "cash_account_name", "other_account", "other_account_name", "collected_by", "collected_by_name", "cheque_no", "cheque_date", "cheque_bank", "cheque_status", "reference", "withholding_tax", "withholding_amount", "status", "journal", "journal_number", "kind", "trip", "delivery_note", "unallocated", "notes", "allocations", "created_at"]
         read_only_fields = ["id", "number", "partner_name", "cheque_status", "status", "journal", "unallocated", "created_at"]
 
 

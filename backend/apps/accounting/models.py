@@ -276,6 +276,9 @@ class PaymentAllocation(TenantModel):
     amount = models.DecimalField(**MONEY)
     # what the receipt let go to close the invoice — 604 billed, 600 paid, 4 here (owner, 27 Nov 2026); not money
     settlement = models.DecimalField(**MONEY)
+    # put on a supplier's bill by the system — a voucher, a claim, an advance meeting its bill (supplier_bills.py) — so
+    # cancelling the bill lets it go again; a row somebody typed on Make Payment is theirs to cancel first
+    auto = models.BooleanField(default=False, db_default=False)   # db_default: staff keep recording while a deploy is half way
 
 
 class Expense(DocumentModel):

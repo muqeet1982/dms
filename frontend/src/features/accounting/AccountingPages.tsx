@@ -16,6 +16,7 @@ import { ConfirmDialog, Modal } from "@/components/ui/Modal";
 import { FieldDef, ResourceForm, ResourceModal } from "@/components/ui/ResourceForm";
 import { DocTabs, JournalTab } from "@/components/documents/DocTabs";
 import { LedgerTable } from "../partners/CustomerPages";
+import { usePaymentCheck } from "./usePaymentCheck";
 
 const acctOption = (a: any) => ({ id: a.id, label: `${a.code} ${a.name}`, sub: a.type });
 const GROUP_LEVELS = ["", "class", "group", "sub-group"];
@@ -150,16 +151,22 @@ export function JournalDetailPage() {
   const { run, busy } = useAction("/api/v1/accounting/journals", id);
   const [rev, setRev] = useState(false);
   const [unpost, setUnpost] = useState(false);
+  const check = usePaymentCheck("Post Anyway");
+  // a voucher that pays a supplier is on its bills (owner, 17 Dec 2026): which ones, beside the entry
+  const paysSupplier = Boolean(q.data && !q.data.source_type && q.data.lines.some((l: any) => l.partner_type === "supplier"));
+  const paid = useQuery({ queryKey: ["voucher-payments", id, q.data?.status], queryFn: () => api.list("/api/v1/accounting/payments", { journal: id, status: "posted" }), enabled: paysSupplier && q.data?.status === "posted" && pageRights("payments").view });
   if (q.isLoading) return <Spinner />;
   const j = q.data;
   if (!j) return null;
+  const post = async (confirmed = false) => { try { await run("post", confirmed ? { confirm_checks: true } : {}, { asked: (e) => check.caught(e, () => post(true)) }); } catch { /* said on screen */ } };
   const src: Record<string, string> = { SalesInvoice: "/app/sales/invoices/", SalesOrder: "/app/sales/orders/", PurchaseBill: "/app/purchasing/bills/", GoodsReceipt: "/app/purchasing/grns/", Payment: "/app/accounting/payments/", StockAdjustment: "/app/inventory/adjustments/", Expense: "/app/accounting/expenses/", CreditNote: "/app/sales/credit-notes/", StockTransfer: "/app/inventory/transfers/", DeliveryTrip: "/app/delivery/trips/", PurchaseReturn: "/app/purchasing/returns/" };
   return (
     <>
       <PageHeader title={j.number} badge={<><span className="badge bg-info-light text-info me-1">{j.voucher_code}</span><StatusBadge status={j.status} /></>} crumbs={[{ label: "Journal entries", to: "/app/accounting/journals" }, { label: j.number }]}
-        actions={<>{j.status === "draft" && pageRights("journals").add && <Link to={`/app/accounting/journals/${j.id}/edit`} className="btn btn-outline-primary"><i className="ti ti-edit me-1" />Edit</Link>}{j.status === "draft" && pageRights("journals").extras.post && <button className="btn btn-success" disabled={!!busy} onClick={() => run("post")}><i className="ti ti-check me-1" />Post</button>}{j.status === "posted" && !j.source_type && pageRights("journals").extras.reverse && <button className="btn btn-outline-warning" onClick={() => setUnpost(true)}><i className="ti ti-arrow-back me-1" />Reset to Draft</button>}{j.status === "posted" && (!j.source_type || j.source_type === "JournalEntry") && pageRights("journals").extras.reverse && <button className="btn btn-outline-danger" onClick={() => setRev(true)}>Reverse</button>}<button className="btn btn-outline-secondary" onClick={() => api.printDoc(`/api/v1/accounting/journals/${j.id}/print`)}><i className="ti ti-printer me-1" />Print</button><button className="btn btn-outline-secondary" onClick={() => api.download(`/api/v1/accounting/journals/${j.id}/pdf`)}><i className="ti ti-file-type-pdf me-1" />PDF</button></>} />
+        actions={<>{j.status === "draft" && pageRights("journals").add && <Link to={`/app/accounting/journals/${j.id}/edit`} className="btn btn-outline-primary"><i className="ti ti-edit me-1" />Edit</Link>}{j.status === "draft" && pageRights("journals").extras.post && <button className="btn btn-success" disabled={!!busy} onClick={() => post()}><i className="ti ti-check me-1" />Post</button>}{j.status === "posted" && !j.source_type && pageRights("journals").extras.reverse && <button className="btn btn-outline-warning" onClick={() => setUnpost(true)}><i className="ti ti-arrow-back me-1" />Reset to Draft</button>}{j.status === "posted" && (!j.source_type || j.source_type === "JournalEntry") && pageRights("journals").extras.reverse && <button className="btn btn-outline-danger" onClick={() => setRev(true)}>Reverse</button>}<button className="btn btn-outline-secondary" onClick={() => api.printDoc(`/api/v1/accounting/journals/${j.id}/print`)}><i className="ti ti-printer me-1" />Print</button><button className="btn btn-outline-secondary" onClick={() => api.download(`/api/v1/accounting/journals/${j.id}/pdf`)}><i className="ti ti-file-type-pdf me-1" />PDF</button></>} />
       <div className="card mb-3"><div className="card-body">
-        <div className="row g-3 mb-3"><InfoItem label="Date / type">{date(j.date)} · {titleCase(j.type)}</InfoItem>{j.lines.every((l: any) => l.description) && j.memo && <InfoItem label="Memo">{j.memo}</InfoItem>}{j.lines.some((l: any) => l.cheque_number) && <InfoItem label="Reference">{j.lines.filter((l: any) => l.cheque_number).map((l: any) => `Chq# ${l.cheque_number}`).join(", ")}</InfoItem>}<InfoItem label="Source">{j.source_type && src[j.source_type] ? <Link to={`${src[j.source_type]}${j.source_id}`}>{j.source_type} {j.source_number}</Link> : j.source_type ? `${j.source_type} ${j.source_number}` : "manual"}</InfoItem><InfoItem label="Posted">{j.posted_by_name} {datetime(j.posted_at)}{j.reversed_by_number && <div className="fs-12 text-danger">reversed by {j.reversed_by_number}</div>}</InfoItem></div>
+        <div className="row g-3 mb-3"><InfoItem label="Date / type">{date(j.date)} · {titleCase(j.type)}</InfoItem>{j.lines.every((l: any) => l.description) && j.memo && <InfoItem label="Memo">{j.memo}</InfoItem>}{j.lines.some((l: any) => l.cheque_number) && <InfoItem label="Reference">{j.lines.filter((l: any) => l.cheque_number).map((l: any) => `Chq# ${l.cheque_number}`).join(", ")}</InfoItem>}<InfoItem label="Source">{j.source_type && src[j.source_type] ? <Link to={`${src[j.source_type]}${j.source_id}`}>{j.source_type} {j.source_number}</Link> : j.source_type ? `${j.source_type} ${j.source_number}` : "manual"}</InfoItem><InfoItem label="Posted">{j.posted_by_name} {datetime(j.posted_at)}{j.reversed_by_number && <div className="fs-12 text-danger">reversed by {j.reversed_by_number}</div>}</InfoItem>
+          {(paid.data?.results || []).map((p: any) => <InfoItem key={p.id} label="Paid Bills">{p.allocations.map((a: any) => <div key={a.id}><Link to={`/app/purchasing/bills/${a.document_id}`}>{a.document_number}</Link> {money(a.amount)}</div>)}{Number(p.unallocated) > 0 && <div>Advance {money(p.unallocated)}</div>}<Link className="fs-12" to={`/app/accounting/payments/${p.id}`}>{p.number}</Link></InfoItem>)}</div>
         {(() => {
           /* the owner's voucher layout (30 Oct 2026), the same as the PDF and the print: code, account, the line's
              description — the journal's memo where a line has none — debit and credit; the total closes the table
@@ -186,6 +193,7 @@ export function JournalDetailPage() {
       <DocTabs model="JournalEntry" id={j.id} showJournal={false} />
       <ConfirmDialog open={unpost} title="Reset to Draft" message="The posting is removed — this entry stops counting in every balance and report until it is posted again. No reversing entry is written." confirmText="Reset to Draft" onClose={() => setUnpost(false)} onConfirm={async () => { await run("reset-to-draft"); setUnpost(false); }} />
       <ConfirmDialog open={rev} title="Reverse journal" message="A mirror entry will be posted today and this entry marked reversed." withReason confirmText="Reverse" onClose={() => setRev(false)} onConfirm={async (r) => { await run("reverse", { memo: r || undefined }); setRev(false); }} />
+      {check.dialog}
     </>
   );
 }
@@ -207,6 +215,20 @@ function LineCheque({ account, value, number, onChange }: { account: string | nu
   );
 }
 
+/** A payables account that more than one supplier uses: the line says which one it is for, and that one's bills follow it (owner, 17 Dec 2026). */
+function LineSupplier({ account, value, name, onChange }: { account: string | null; value?: string | null; name?: string; onChange: (supplier: string) => void }) {
+  const q = useQuery({ queryKey: ["line-suppliers", account], queryFn: () => api.get("/api/v1/accounting/journals/suppliers", { account }), enabled: Boolean(account), staleTime: 60_000 });
+  const rows = (q.data || []) as any[];
+  if (rows.length < 2) return null;
+  return (
+    <select className="form-select form-select-sm mt-1" value={value || ""} onChange={(e) => onChange(e.target.value)}>
+      <option value="">Which Supplier?</option>
+      {value && !rows.some((r) => r.id === value) && <option value={value}>{name || value}</option>}
+      {rows.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+    </select>
+  );
+}
+
 export function JournalFormPage() {
   const { id } = useParams();
   const nav = useNavigate();
@@ -214,27 +236,30 @@ export function JournalFormPage() {
   const existing = useDoc("/api/v1/accounting/journals", id);
   const [form, setForm] = useState<any>(null);
   const [lines, setLines] = useState<any[]>([]);
+  const [saving, setSaving] = useState(false);
+  const check = usePaymentCheck("Post Anyway");
   if (id && existing.isLoading) return <Spinner />;
   if (!form) {
     const j = existing.data;
     setForm(j ? { date: j.date, memo: j.memo, notes: j.notes, version: j.version, voucher_type: j.voucher_type || "jv" } : { date: new Date().toISOString().slice(0, 10), memo: "", notes: "", voucher_type: "jv" });
-    setLines(j ? j.lines.map((l: any) => ({ key: l.id, account: l.account, account_label: `${l.account_code} ${l.account_name}`, debit: l.debit, credit: l.credit, description: l.description, partner_type: l.partner_type, partner_id: l.partner_id, cheque_leaf: l.cheque_leaf, cheque_number: l.cheque_number })) : [{ key: "a", account: null, debit: "", credit: "", description: "" }, { key: "b", account: null, debit: "", credit: "", description: "" }]);
+    setLines(j ? j.lines.map((l: any) => ({ key: l.id, account: l.account, account_label: `${l.account_code} ${l.account_name}`, debit: l.debit, credit: l.credit, description: l.description, partner_type: l.partner_type, partner_id: l.partner_id, partner_name: l.partner_name, cheque_leaf: l.cheque_leaf, cheque_number: l.cheque_number })) : [{ key: "a", account: null, debit: "", credit: "", description: "" }, { key: "b", account: null, debit: "", credit: "", description: "" }]);
     return <Spinner />;
   }
   const td = lines.reduce((s, l) => s + Number(l.debit || 0), 0);
   const tc = lines.reduce((s, l) => s + Number(l.credit || 0), 0);
   const upd = (k: string, patch: any) => setLines(lines.map((l) => (l.key === k ? { ...l, ...patch } : l)));
-  const submit = async (post: boolean) => {
+  const submit = async (post: boolean, confirmed = false) => {
     const valid = lines.filter((l) => l.account && (Number(l.debit) || Number(l.credit)));
     if (valid.length < 2) return toast.error("At least two lines with amounts are required");
     if (Math.abs(td - tc) > 0.005) return toast.error(`Journal does not balance (debit ${money(td)} ≠ credit ${money(tc)})`);
+    setSaving(true);
     try {
-      const body = { ...form, post, lines: valid.map((l, i) => ({ account: l.account, debit: l.debit || 0, credit: l.credit || 0, description: l.description || "", partner_type: l.partner_type || "", partner_id: l.partner_id || "", cheque_leaf: l.cheque_leaf || null, sequence: i })) };
+      const body = { ...form, post, ...(confirmed ? { confirm_checks: true } : {}), lines: valid.map((l, i) => ({ account: l.account, debit: l.debit || 0, credit: l.credit || 0, description: l.description || "", partner_type: l.partner_type || "", partner_id: l.partner_id || "", cheque_leaf: l.cheque_leaf || null, sequence: i })) };
       const r = id ? await api.patch(`/api/v1/accounting/journals/${id}`, body) : await api.post("/api/v1/accounting/journals", body, true);
       // a new voucher type moves the journal into that type's series — say the new number
       toast.success(id && existing.data?.number && r.number !== existing.data.number ? `Saved — renumbered ${existing.data.number} → ${r.number}` : "Saved");
       nav(`/app/accounting/journals/${r.id}`);
-    } catch (e: any) { toast.error(e.message); }
+    } catch (e: any) { if (!check.caught(e, () => submit(post, true))) toast.error(e.message); } finally { setSaving(false); }
   };
   return (
     <>
@@ -242,7 +267,7 @@ export function JournalFormPage() {
       <div className="card mb-3"><div className="card-body">
         <div className="row"><Field label="Date" col="col-md-2"><DateInput className="form-control" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} /></Field><Field label="Voucher type" col="col-md-3" hint="its own numbering series (CPV-00001 …)"><select className="form-select" value={form.voucher_type} onChange={(e) => setForm({ ...form, voucher_type: e.target.value })}>{[["cpv", "CPV — Cash Payment"], ["crv", "CRV — Cash Receipt"], ["bpv", "BPV — Bank Payment"], ["brv", "BRV — Bank Receipt"], ["jv", "JV — Journal"], ["jrv", "JRV — Journal Receipt"], ["jpv", "JPV — Journal Payment"], ["jcv", "JCV — Journal Contra"], ["sjv", "SJV — Standing Journal"]].map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select></Field><Field label="Memo *" col="col-md-7"><input className="form-control" value={form.memo} onChange={(e) => setForm({ ...form, memo: e.target.value })} /></Field></div>
         <table className="table table-sm align-middle"><thead className="table-light"><tr><th style={{ minWidth: 280 }}>Account</th><th>Description</th><th style={{ width: 140 }} className="num">Debit</th><th style={{ width: 140 }} className="num">Credit</th><th style={{ width: 40 }} /></tr></thead>
-          <tbody>{lines.map((l) => <tr key={l.key}><td><EntitySelect endpoint="/api/v1/accounting/accounts" query={{ is_group: false, is_active: true }} value={l.account} onChange={(v) => upd(l.key, { account: v, cheque_leaf: null, cheque_number: "" })} mapOption={acctOption} size="sm" allowClear={false} /><LineCheque account={l.account} value={l.cheque_leaf} number={l.cheque_number} onChange={(leaf, num) => upd(l.key, { cheque_leaf: leaf, cheque_number: num })} /></td><td><input className="form-control form-control-sm" value={l.description} onChange={(e) => upd(l.key, { description: e.target.value })} /></td><td><input type="number" step="0.01" className="form-control form-control-sm text-end" value={l.debit} onChange={(e) => upd(l.key, { debit: e.target.value, credit: e.target.value ? "" : l.credit })} /></td><td><input type="number" step="0.01" className="form-control form-control-sm text-end" value={l.credit} onChange={(e) => upd(l.key, { credit: e.target.value, debit: e.target.value ? "" : l.debit })} /></td><td><button className="btn btn-sm btn-outline-danger" onClick={() => setLines(lines.filter((x) => x.key !== l.key))}><i className="ti ti-x" /></button></td></tr>)}</tbody>
+          <tbody>{lines.map((l) => <tr key={l.key}><td><EntitySelect endpoint="/api/v1/accounting/accounts" query={{ is_group: false, is_active: true }} value={l.account} onChange={(v) => upd(l.key, { account: v, cheque_leaf: null, cheque_number: "", ...(v === l.account ? {} : { partner_type: "", partner_id: "", partner_name: "" }) })} mapOption={acctOption} size="sm" allowClear={false} /><LineSupplier account={l.account} value={l.partner_type === "supplier" ? l.partner_id : ""} name={l.partner_name} onChange={(v) => upd(l.key, { partner_type: v ? "supplier" : "", partner_id: v, partner_name: "" })} /><LineCheque account={l.account} value={l.cheque_leaf} number={l.cheque_number} onChange={(leaf, num) => upd(l.key, { cheque_leaf: leaf, cheque_number: num })} /></td><td><input className="form-control form-control-sm" value={l.description} onChange={(e) => upd(l.key, { description: e.target.value })} /></td><td><input type="number" step="0.01" className="form-control form-control-sm text-end" value={l.debit} onChange={(e) => upd(l.key, { debit: e.target.value, credit: e.target.value ? "" : l.credit })} /></td><td><input type="number" step="0.01" className="form-control form-control-sm text-end" value={l.credit} onChange={(e) => upd(l.key, { credit: e.target.value, debit: e.target.value ? "" : l.debit })} /></td><td><button className="btn btn-sm btn-outline-danger" onClick={() => setLines(lines.filter((x) => x.key !== l.key))}><i className="ti ti-x" /></button></td></tr>)}</tbody>
           <tfoot><tr><td colSpan={2} className="text-end fw-semibold">Totals</td><td className="num fw-bold">{money(td)}</td><td className="num fw-bold">{money(tc)}</td><td /></tr>{Math.abs(td - tc) > 0.005 && <tr><td colSpan={5} className="text-danger fs-12">Difference: {money(td - tc)}</td></tr>}</tfoot></table>
         <button className="btn btn-outline-primary btn-sm" onClick={() => setLines([...lines, { key: crypto.randomUUID(), account: null, debit: "", credit: "", description: "" }])}><i className="ti ti-plus me-1" />Add line</button>
         {/* the narration (owner, 30 Oct 2026): under the lines, as on a paper voucher — the entries, then what they are for */}
@@ -250,17 +275,21 @@ export function JournalFormPage() {
           <textarea className="form-control" rows={3} value={form.notes || ""} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
         </Field>
       </div></div>
-      <div className="d-flex gap-2 justify-content-end"><button className="btn btn-light" onClick={() => nav(-1)}>Cancel</button><button className="btn btn-outline-primary" onClick={() => submit(false)}>Save draft</button>{pageRights("journals").extras.post && <button className="btn btn-primary" onClick={() => submit(true)}>Save & post</button>}</div>
+      <div className="d-flex gap-2 justify-content-end"><button className="btn btn-light" onClick={() => nav(-1)}>Cancel</button><button className="btn btn-outline-primary" disabled={saving} onClick={() => submit(false)}>Save draft</button>{pageRights("journals").extras.post && <button className="btn btn-primary" disabled={saving} onClick={() => submit(true)}>{saving ? "Saving…" : "Save & post"}</button>}</div>
+      {check.dialog}
     </>
   );
 }
 
+/** How a payment was made: a supplier's vouchers and its claims are on its bills too, and nobody typed those here (owner, 17 Dec 2026). */
+export const paidBy = (p: any): string => (p.kind === "voucher" ? "Voucher" : p.kind === "set_off" ? "Claims & Returns" : titleCase(p.method));
+
 export function PaymentsPage() {
   const { can } = usePerms();
-  const cols: Column<any>[] = [{ key: "number", header: "#", sortKey: "number", render: (p) => <span className="fw-semibold text-dark">{p.number}</span> }, { key: "date", header: "Date", sortKey: "date", render: (p) => date(p.date) }, { key: "direction", header: "Kind", render: (p) => <span className={`badge ${p.direction === "in" ? "bg-success-light text-success" : "bg-danger-light text-danger"}`}>{p.direction === "in" ? "Receipt" : "Payment"}</span> }, { key: "partner_name", header: "Partner", render: (p) => <>{p.partner_name}<div className="text-muted fs-11">{p.partner_type}</div></> }, { key: "method", header: "Method", render: (p) => <>{titleCase(p.method)}{p.cheque_no && <div className="text-muted fs-11">{p.cheque_no} · {p.cheque_status}</div>}</> }, { key: "allocations", header: "Allocated to", render: (p) => p.allocations.map((a: any) => a.document_number).join(", ") || (Number(p.unallocated) > 0 ? <span className="text-warning">advance</span> : "—") }, { key: "collected_by_name", header: "By" }, { key: "amount", header: "Amount", num: true, sortKey: "amount", render: (p) => <span className="fw-semibold">{money(p.amount)}</span> }, { key: "status", header: "Status", render: (p) => <StatusBadge status={p.status} /> }];
+  const cols: Column<any>[] = [{ key: "number", header: "#", sortKey: "number", render: (p) => <span className="fw-semibold text-dark">{p.number}</span> }, { key: "date", header: "Date", sortKey: "date", render: (p) => date(p.date) }, { key: "direction", header: "Kind", render: (p) => <span className={`badge ${p.direction === "in" ? "bg-success-light text-success" : "bg-danger-light text-danger"}`}>{p.direction === "in" ? "Receipt" : "Payment"}</span> }, { key: "partner_name", header: "Partner", render: (p) => <>{p.partner_name}<div className="text-muted fs-11">{p.partner_type}</div></> }, { key: "method", header: "Method", render: (p) => <>{paidBy(p)}{p.cheque_no && <div className="text-muted fs-11">{p.cheque_no} · {p.cheque_status}</div>}{p.kind === "voucher" && <div className="text-muted fs-11">{p.journal_number}</div>}</> }, { key: "allocations", header: "Allocated to", render: (p) => [...new Set(p.allocations.map((a: any) => a.document_number))].join(", ") || (Number(p.unallocated) > 0 ? <span className="text-warning">advance</span> : "—") }, { key: "collected_by_name", header: "By" }, { key: "amount", header: "Amount", num: true, sortKey: "amount", render: (p) => <span className="fw-semibold">{money(p.amount)}</span> }, { key: "status", header: "Status", render: (p) => <StatusBadge status={p.status} /> }];
   return <ListPage title="Receipts & Payments" crumbs={[{ label: "Transactions" }, { label: "Receipts & Payments" }]} endpoint="/api/v1/accounting/payments" columns={cols} rowLink={(p) => `/app/accounting/payments/${p.id}`} defaultOrdering="-date" searchPlaceholder="Search number, partner, reference, cheque…"
     actions={<>{pageRights("payments").extras.receive && <Link to="/app/accounting/payments/new?direction=in" className="btn btn-success"><i className="ti ti-cash me-1" />Receive</Link>}{pageRights("payments").extras.pay && <Link to="/app/accounting/payments/new?direction=out" className="btn btn-primary"><i className="ti ti-cash-off me-1" />Pay</Link>}</>}
-    filters={[{ name: "period", label: "Date", type: "period" }, { name: "direction", label: "Kind", type: "select", options: [{ value: "in", label: "Receipts" }, { value: "out", label: "Payments" }] }, { name: "method", label: "Method", type: "select", options: ["cash", "bank_transfer", "cheque", "online", "adjustment"].map((m) => ({ value: m, label: titleCase(m) })) }, { name: "partner_type", label: "Partner type", type: "select", options: ["customer", "supplier", "rep", "other"].map((m) => ({ value: m, label: titleCase(m) })) }]} />;
+    filters={[{ name: "period", label: "Date", type: "period" }, { name: "direction", label: "Kind", type: "select", options: [{ value: "in", label: "Receipts" }, { value: "out", label: "Payments" }] }, { name: "method", label: "Method", type: "select", options: ["cash", "bank_transfer", "cheque", "online", "adjustment"].map((m) => ({ value: m, label: m === "adjustment" ? "Voucher, Claims & Returns" : titleCase(m) })) }, { name: "partner_type", label: "Partner type", type: "select", options: ["customer", "supplier", "rep", "other"].map((m) => ({ value: m, label: titleCase(m) })) }]} />;
 }
 
 /**
@@ -326,6 +355,13 @@ export function PaymentFormPage() {
   // an invoice left a few rupees short: keep it due, or close it with a settlement discount (owner, 27 Nov 2026)
   const [settle, setSettle] = useState<Record<string, boolean>>({});
   const [deduct, setDeduct] = useState<Record<string, string>>({});
+  // money to a supplier that is on no bill: the figure somebody said is paid ahead — another figure is asked again (owner, 17 Dec 2026)
+  const [ahead, setAhead] = useState<number | null>(null);
+  const [saving, setSaving] = useState(false);
+  const check = usePaymentCheck("Pay Anyway");
+  const paysBills = form.direction === "out" && form.partner_type === "supplier";
+  const settlesDocs = paysBills || form.partner_type === "customer";   // money a supplier gives back is on no bill
+  const clearDocs = () => { setAlloc({}); setDeduct({}); setSettle({}); setAutoAlloc(true); setAhead(null); };
   useEffect(() => {
     const p = editing.data;
     if (!p || filled) return;
@@ -336,7 +372,8 @@ export function PaymentFormPage() {
     setSettle(Object.fromEntries(p.allocations.filter((a: any) => Number(a.settlement) > 0).map((a: any) => [a.document_id, true])));
     setFilled(true);
   }, [editing.data, filled]);
-  const openDocs = useQuery({ queryKey: ["open-docs", form.partner_type, form.partner_id, editId], queryFn: () => api.get("/api/v1/accounting/payments/open-documents", { partner_type: form.partner_type, partner_id: form.partner_id, payment: editId || undefined }), enabled: Boolean(form.partner_id) && ["customer", "supplier"].includes(form.partner_type) && (!editId || filled) });
+  // always read again: a list kept from a minute ago still shows the bill somebody has just paid
+  const openDocs = useQuery({ queryKey: ["open-docs", form.direction, form.partner_type, form.partner_id, editId], queryFn: () => api.get("/api/v1/accounting/payments/open-documents", { direction: form.direction, partner_type: form.partner_type, partner_id: form.partner_id, payment: editId || undefined }), enabled: Boolean(form.partner_id) && settlesDocs && (!editId || filled), staleTime: 0, gcTime: 0 });
   // paying a manufacturer can deduct their open discount-share claims (not on cheques — the bounce path can't restore them)
   const claimsQ = useQuery({ queryKey: ["open-claims", form.partner_id], queryFn: () => api.get("/api/v1/company-claims", { supplier: form.partner_id, page_size: 200 }), enabled: Boolean(form.partner_id) && form.direction === "out" && form.partner_type === "supplier" });
   const openClaims = ((claimsQ.data?.results || claimsQ.data || []) as any[]).filter((c: any) => ["posted", "partially_paid"].includes(c.status));
@@ -360,14 +397,60 @@ export function PaymentFormPage() {
   const settling = (openDocs.data || []).filter((d: any) => canSettle && settle[d.document_id] && mayLetGo(leftOn(d)));
   const settledTotal = settling.reduce((t: number, d: any) => t + leftOn(d), 0);
   const endpoint = form.partner_type === "customer" ? "/api/v1/customers" : form.partner_type === "supplier" ? "/api/v1/suppliers" : "/api/v1/supplier-reps";
+  // a supplier's payment is its bills, or is said to be paid ahead: what is left over never goes through by itself
+  const toOpening = paysBills && openDocs.data ? Math.min(Math.max(budget - allocated, 0), Number(legs.data?.opening_left || 0)) : 0;
+  const onNoBill = paysBills && openDocs.data ? Math.max(budget - allocated - toOpening, 0) : 0;
+  const tooMuchOnBills = paysBills && openDocs.data && allocated - budget > 0.01;
+  const paidAhead = onNoBill > 1 && ahead !== null && Math.abs(ahead - onNoBill) < 0.005;
+  const billsAmount = Math.max(allocated + toOpening - deductTotal, 0);
+  /** Somebody else paid in the meantime: the bills as they are now, with what was typed on them as far as it still fits. */
+  const readAgain = async () => {
+    const docs: any[] = (await openDocs.refetch()).data || [];
+    if (!autoAlloc) setAlloc((was) => Object.fromEntries(docs.filter((d) => Number(was[d.document_id])).map((d) => [d.document_id, Math.min(Number(was[d.document_id]), Number(d.balance)).toFixed(2)])));
+  };
+  const save = async (confirmed = false) => {
+    if (!form.amount || (form.partner_type !== "other" && !form.partner_id)) return toast.error("Partner and amount are required");
+    if (!form.money) return toast.error(form.direction === "in" ? "Pick where the money went — a cash or bank account" : "Pick where the money came from — a cash or bank account");
+    if (tooMuchOnBills) return toast.error(`The bills take ${money(allocated)}, more than the ${money(budget)} paid.`);
+    if (onNoBill > 1 && !paidAhead) return toast.error(`${money(onNoBill)} is on no bill. ${billsAmount > 0 ? `Set the amount to ${money(billsAmount)}, or keep it as an advance.` : "Keep it as an advance, or change the amount."}`);
+    const documentType = form.partner_type === "customer" ? "sales_invoice" : "purchase_bill";
+    const allocations = Object.entries(alloc).filter(([, v]) => Number(v) > 0).map(([document_id, amount]) => {
+      const d = (openDocs.data || []).find((x: any) => x.document_id === document_id);
+      const left = d ? leftOn(d) : 0;
+      return { document_type: documentType, document_id, amount, ...(canSettle && settle[document_id] && mayLetGo(left) ? { settlement: left.toFixed(2) } : {}) };
+    });
+    const pre = preselect && (!paysBills || !Object.keys(alloc).length) ? openDocs.data?.find((x: any) => x.document_id === preselect) : null;
+    if (!allocations.length && pre) allocations.push({ document_type: documentType, document_id: preselect as string, amount: Math.min(Number(pre.balance), Number(form.amount)).toFixed(2) });
+    const claim_deductions = form.method === "cheque" ? [] : Object.entries(deduct).filter(([, v]) => Number(v) > 0).map(([claim_id, amount]) => ({ claim_id, amount }));
+    setSaving(true);
+    try {
+      if (editId) {
+        const r = await api.post(`/api/v1/accounting/payments/${editId}/edit`, { amount: form.amount, date: form.date, money_account: form.money, method: form.method, reference: form.reference, notes: form.notes, withholding_amount: form.withholding_amount || 0, allocations }, true);
+        toast.success(`${r.number} saved`);
+        nav(`/app/accounting/payments/${r.id}`);
+        return;
+      }
+      const r = await api.post("/api/v1/accounting/payments", {
+        ...form, money: undefined, bank_account: form.bank_account || null, cash_account: form.cash_account || null, cheque_date: form.cheque_date || null, withholding_amount: form.withholding_amount || 0, allocations, claim_deductions,
+        // what the screen shows is what is saved: on these bills, and the rest on none
+        ...(paysBills && openDocs.data ? { auto_allocate: false, advance: paidAhead } : {}), ...(confirmed ? { confirm_checks: true } : {}),
+      }, true);
+      toast.success(`${r.number} recorded`);
+      nav(`/app/accounting/payments/${r.id}`);
+    } catch (e: any) {
+      if (check.caught(e, () => save(true))) return;
+      toast.error(e.message);
+      if (paysBills && ["over_balance", "over_bills", "over_allocated", "not_posted"].includes(e?.problem?.type)) readAgain();
+    } finally { setSaving(false); }
+  };
   return (
     <>
       <PageHeader title={editId ? `Edit ${editing.data?.number || "receipt"}` : form.direction === "in" ? "Receive payment" : "Make payment"} crumbs={[{ label: "Receipts & Payments", to: "/app/accounting/payments" }, ...(editId ? [{ label: editing.data?.number || "…", to: `/app/accounting/payments/${editId}` }, { label: "Edit" }] : [{ label: "New" }])]} />
       <div className="card mb-3"><div className="card-body"><div className="row">
-        <Field label="Kind" col="col-md-2"><select className="form-select" disabled={Boolean(editId)} value={form.direction} onChange={(e) => setForm({ ...form, direction: e.target.value, partner_type: e.target.value === "in" ? "customer" : "supplier", partner_id: null })}><option value="in">Receipt (money in)</option><option value="out">Payment (money out)</option></select></Field>
-        <Field label="Partner type" col="col-md-2"><select className="form-select" disabled={Boolean(editId)} value={form.partner_type} onChange={(e) => { setForm({ ...form, partner_type: e.target.value, partner_id: null }); setAlloc({}); setDeduct({}); }}><option value="customer">Customer</option><option value="supplier">Supplier</option><option value="other">Other</option></select></Field>
+        <Field label="Kind" col="col-md-2"><select className="form-select" disabled={Boolean(editId)} value={form.direction} onChange={(e) => { setForm({ ...form, direction: e.target.value, partner_type: e.target.value === "in" ? "customer" : "supplier", partner_id: null }); clearDocs(); }}><option value="in">Receipt (money in)</option><option value="out">Payment (money out)</option></select></Field>
+        <Field label="Partner type" col="col-md-2"><select className="form-select" disabled={Boolean(editId)} value={form.partner_type} onChange={(e) => { setForm({ ...form, partner_type: e.target.value, partner_id: null }); clearDocs(); }}><option value="customer">Customer</option><option value="supplier">Supplier</option><option value="other">Other</option></select></Field>
         {form.partner_type === "other" && <Field label="Account head *" col="col-md-4" hint={form.direction === "in" ? "what the money is — rent income, a loan received, owner capital …" : "what the money pays for"}><EntitySelect endpoint="/api/v1/accounting/accounts" query={{ is_group: false, is_active: true }} value={form.other_account} onChange={(v) => setForm({ ...form, other_account: v })} mapOption={acctOption} placeholder="defaults to Misc income" /></Field>}
-        {form.partner_type !== "other" && <Field label="Partner *" col="col-md-4"><EntitySelect endpoint={endpoint} disabled={Boolean(editId)} value={form.partner_id} onChange={(v) => { setForm({ ...form, partner_id: v }); setAlloc({}); setDeduct({}); }} mapOption={(p) => ({ id: p.id, label: p.name, sub: `${p.code || ""} outstanding ${money(p.outstanding)}` })} /></Field>}
+        {form.partner_type !== "other" && <Field label="Partner *" col="col-md-4"><EntitySelect endpoint={endpoint} disabled={Boolean(editId)} value={form.partner_id} onChange={(v) => { setForm({ ...form, partner_id: v }); clearDocs(); }} mapOption={(p) => ({ id: p.id, label: p.name, sub: `${p.code || ""} outstanding ${money(p.outstanding)}` })} /></Field>}
         <Field label="Amount *" col="col-md-2"><input type="number" step="0.01" className="form-control" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} /></Field><Field label="Date" col="col-md-2"><DateInput className="form-control" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} /></Field>
         {form.money.startsWith("bank:") && <Field label={form.direction === "in" ? "Received as" : "Paid as"} col="col-md-2" hint={form.method === "cheque" ? (form.direction === "in" ? "waits in PDC until cleared into this bank" : "writes a leaf from this bank's cheque book") : undefined}>
           <select className="form-select" value={form.method === "cash" ? "bank_transfer" : form.method} onChange={(e) => setForm({ ...form, method: e.target.value })}>
@@ -385,14 +468,23 @@ export function PaymentFormPage() {
           <table className="table table-sm fs-12"><thead className="table-light"><tr><th>Claim</th><th>Invoice</th><th>Date</th><th className="num">Outstanding</th><th style={{ width: 150 }}>Deduct</th></tr></thead>
             <tbody>{openClaims.map((c: any) => <tr key={c.id}><td>{c.number}</td><td>{c.invoice_number}<div className="text-muted fs-11">{c.customer_name}</div></td><td>{date(c.date)}</td><td className="num">{money(c.balance)}</td><td><input type="number" step="0.01" min="0" className="form-control form-control-sm text-end" value={deduct[c.id] ?? ""} onChange={(e) => setDeduct({ ...deduct, [c.id]: e.target.value })} /></td></tr>)}</tbody></table>
         </>}
-        {openDocs.data && <><h6 className="fs-13 d-flex justify-content-between">Pending {form.partner_type === "customer" ? "invoices" : "bills"}: {money(pending)} <span className="fw-normal text-muted">allocated {money(allocated)} of {money(budget)}{budget - allocated > 0.005 && <> · <span className="text-warning">unallocated {money(budget - allocated)} will be an advance</span></>}{settledTotal > 0 && <> · <span className="text-info">settlement discount {money(settledTotal)}</span></>} · <a className="cursor-pointer" onClick={() => { setAutoAlloc(true); setAlloc(fifo()); setSettle({}); }}>auto (FIFO)</a></span></h6>
+        {openDocs.data && <><h6 className="fs-13 d-flex justify-content-between">Pending {form.partner_type === "customer" ? "invoices" : "bills"}: {money(pending)} <span className="fw-normal text-muted">allocated {money(allocated)} of {money(budget)}{!paysBills && budget - allocated > 0.005 && <> · <span className="text-warning">unallocated {money(budget - allocated)} will be an advance</span></>}{settledTotal > 0 && <> · <span className="text-info">settlement discount {money(settledTotal)}</span></>} · <a className="cursor-pointer" onClick={() => { setAutoAlloc(true); setAlloc(fifo()); setSettle({}); }}>auto (FIFO)</a></span></h6>
           <table className="table table-sm fs-12"><thead className="table-light"><tr><th>Document</th><th>Date</th><th>Due</th><th className="num">Total</th><th className="num">Balance</th><th style={{ width: 150 }}>Allocate</th>{canSettle && <th>Remaining</th>}</tr></thead><tbody>{openDocs.data.map((d: any) => { const left = leftOn(d); return <tr key={d.document_id} className={preselect === d.document_id && !alloc[d.document_id] && Object.keys(alloc).length === 0 ? "table-info" : ""}><td>{d.number}</td><td>{date(d.date)}</td><td>{d.due_date && d.due_date !== d.date ? date(d.due_date) : "—"}</td><td className="num">{money(d.total)}</td><td className="num">{money(d.balance)}</td><td><input type="number" step="0.01" className="form-control form-control-sm text-end" value={alloc[d.document_id] ?? (preselect === d.document_id && Object.keys(alloc).length === 0 ? Math.min(Number(d.balance), Number(form.amount || d.balance)).toFixed(2) : "")} onChange={(e) => { setAutoAlloc(false); setAlloc({ ...alloc, [d.document_id]: e.target.value }); }} /></td>
             {canSettle && <td>{left > 0.004 ? (mayLetGo(left) ? <div className="btn-group btn-group-sm" role="group">
               <button type="button" className={`btn ${settle[d.document_id] ? "btn-outline-secondary" : "btn-secondary"}`} onClick={() => setSettle({ ...settle, [d.document_id]: false })}>Keep {money(left)} Due</button>
               <button type="button" className={`btn ${settle[d.document_id] ? "btn-info" : "btn-outline-info"}`} onClick={() => setSettle({ ...settle, [d.document_id]: true })}>Close Invoice — {money(left)} Settlement Discount</button>
-            </div> : <span className="text-muted">{money(left)} stays due</span>) : null}</td>}</tr>; })}{!openDocs.data.length && <tr><td colSpan={canSettle ? 7 : 6} className="text-muted text-center py-2">No open documents — the amount will be recorded as an advance.</td></tr>}</tbody></table></>}
+            </div> : <span className="text-muted">{money(left)} stays due</span>) : null}</td>}</tr>; })}{!openDocs.data.length && <tr><td colSpan={canSettle ? 7 : 6} className="text-muted text-center py-2">{paysBills ? "No unpaid bills" : "No open documents — the amount will be recorded as an advance."}</td></tr>}</tbody>
+            {paysBills && (toOpening > 0.005 || onNoBill > 0.005 || tooMuchOnBills) && <tfoot>
+              {toOpening > 0.005 && <tr><td colSpan={5} className="text-end">On Opening Balance</td><td className="num">{money(toOpening)}</td></tr>}
+              {onNoBill > 0.005 && <tr className={`fw-semibold ${onNoBill > 1 && !paidAhead ? "text-danger" : ""}`}><td colSpan={5} className="text-end">On No Bill</td><td className="num">{money(onNoBill)}</td></tr>}
+              {(onNoBill > 1 || tooMuchOnBills) && <tr><td colSpan={6} className="text-end"><div className="btn-group btn-group-sm" role="group">
+                {billsAmount > 0 && <button type="button" className="btn btn-outline-primary" onClick={() => { setAhead(null); setForm({ ...form, amount: billsAmount.toFixed(2) }); }}>Set Amount To {money(billsAmount)}</button>}
+                {onNoBill > 1 && <button type="button" className={`btn ${paidAhead ? "btn-info" : "btn-outline-info"}`} onClick={() => setAhead(paidAhead ? null : onNoBill)}>Keep {money(onNoBill)} As Advance</button>}
+              </div></td></tr>}
+            </tfoot>}</table></>}
       </div></div>
-      <div className="d-flex align-items-center gap-2 justify-content-end"><span className="text-muted fs-12 me-auto">Need a fully custom entry (any Dr / any Cr)? Use <Link to="/app/accounting/journals/new">New journal entry</Link> — a CRV/BRV voucher.</span><button className="btn btn-light" onClick={() => nav(-1)}>Cancel</button><button className="btn btn-primary" onClick={async () => { if (!form.amount || (form.partner_type !== "other" && !form.partner_id)) return toast.error("Partner and amount are required"); if (!form.money) return toast.error(form.direction === "in" ? "Pick where the money went — a cash or bank account" : "Pick where the money came from — a cash or bank account"); const allocations = Object.entries(alloc).filter(([, v]) => Number(v) > 0).map(([document_id, amount]) => { const d = (openDocs.data || []).find((x: any) => x.document_id === document_id); const left = d ? leftOn(d) : 0; return { document_type: form.partner_type === "customer" ? "sales_invoice" : "purchase_bill", document_id, amount, ...(canSettle && settle[document_id] && mayLetGo(left) ? { settlement: left.toFixed(2) } : {}) }; }); if (!allocations.length && preselect && openDocs.data?.some((d: any) => d.document_id === preselect)) { const d = openDocs.data.find((x: any) => x.document_id === preselect); allocations.push({ document_type: form.partner_type === "customer" ? "sales_invoice" : "purchase_bill", document_id: preselect, amount: Math.min(Number(d.balance), Number(form.amount)).toFixed(2) }); } const claim_deductions = form.method === "cheque" ? [] : Object.entries(deduct).filter(([, v]) => Number(v) > 0).map(([claim_id, amount]) => ({ claim_id, amount })); try { if (editId) { const r = await api.post(`/api/v1/accounting/payments/${editId}/edit`, { amount: form.amount, date: form.date, money_account: form.money, method: form.method, reference: form.reference, notes: form.notes, withholding_amount: form.withholding_amount || 0, allocations }, true); toast.success(`${r.number} saved`); nav(`/app/accounting/payments/${r.id}`); return; } const r = await api.post("/api/v1/accounting/payments", { ...form, money: undefined, bank_account: form.bank_account || null, cash_account: form.cash_account || null, cheque_date: form.cheque_date || null, withholding_amount: form.withholding_amount || 0, allocations, claim_deductions }, true); toast.success(`${r.number} recorded`); nav(`/app/accounting/payments/${r.id}`); } catch (e: any) { toast.error(e.message); } }}>{editId ? "Save changes" : `Record ${form.direction === "in" ? "receipt" : "payment"}`}</button></div>
+      <div className="d-flex align-items-center gap-2 justify-content-end"><span className="text-muted fs-12 me-auto">Need a fully custom entry (any Dr / any Cr)? Use <Link to="/app/accounting/journals/new">New journal entry</Link> — a CRV/BRV voucher.</span><button className="btn btn-light" onClick={() => nav(-1)}>Cancel</button><button className="btn btn-primary" disabled={saving || (paysBills && openDocs.isLoading)} onClick={() => save()}>{saving ? "Saving…" : editId ? "Save changes" : `Record ${form.direction === "in" ? "receipt" : "payment"}`}</button></div>
+      {check.dialog}
     </>
   );
 }
@@ -412,12 +504,12 @@ export function PaymentDetailPage() {
   return (
     <>
       <PageHeader title={p.number} badge={<StatusBadge status={p.status} />} crumbs={[{ label: "Receipts & Payments", to: "/app/accounting/payments" }, { label: p.number }]}
-        actions={<>{p.method === "cheque" && p.status === "posted" && pageRights("payments").edit && <>{p.cheque_status === "pending" && p.direction === "in" && <div className="input-group" style={{ width: 320 }}><select className="form-select" value={bank} onChange={(e) => setBank(e.target.value)}><option value="">Deposit to bank…</option>{banks.data?.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select><button className="btn btn-outline-primary" disabled={!bank || !!busy} onClick={() => run("cheque/deposited", { bank_account: bank })}>Deposited</button></div>}{["pending", "deposited"].includes(p.cheque_status) && <button className="btn btn-success" disabled={!!busy} onClick={() => run("cheque/cleared", { bank_account: bank || p.bank_account })}>Cleared</button>}{["pending", "deposited"].includes(p.cheque_status) && <button className="btn btn-outline-danger" disabled={!!busy} onClick={() => run("cheque/bounced", {})}>Bounced</button>}</>}{p.status === "posted" && p.direction === "in" && p.method !== "cheque" && pageRights("payments").extras?.edit_receipt && <Link className="btn btn-outline-primary" to={`/app/accounting/payments/${p.id}/edit`}><i className="ti ti-pencil me-1" />Edit</Link>}{p.status === "posted" && pageRights("payments").edit && <button className="btn btn-outline-danger" onClick={() => setCancel(true)}>Cancel</button>}<button className="btn btn-outline-secondary" onClick={() => api.download(`/api/v1/accounting/payments/${p.id}/print`)}><i className="ti ti-printer me-1" />Voucher</button></>} />
-      <div className="row g-3 mb-3"><div className="col-6 col-md-3"><StatCard label={p.direction === "in" ? "Received" : "Paid"} value={money(p.amount)} icon="ti-cash" color={p.direction === "in" ? "success" : "danger"} sub={`${titleCase(p.method)} · ${date(p.date)}`} /></div><div className="col-6 col-md-3"><StatCard label="Partner" value={p.partner_name} icon="ti-user" color="primary" sub={p.partner_type} /></div><div className="col-6 col-md-3"><StatCard label="Unallocated" value={money(p.unallocated)} icon="ti-arrows-split" color={Number(p.unallocated) > 0 ? "warning" : "secondary"} /></div><div className="col-6 col-md-3"><StatCard label="Account" value={p.bank_account_name || p.cash_account_name || "—"} icon="ti-building-bank" color="info" sub={p.cheque_no ? `Cheque ${p.cheque_no} · ${p.cheque_status}` : p.reference} /></div></div>
+        actions={<>{p.method === "cheque" && p.status === "posted" && pageRights("payments").edit && <>{p.cheque_status === "pending" && p.direction === "in" && <div className="input-group" style={{ width: 320 }}><select className="form-select" value={bank} onChange={(e) => setBank(e.target.value)}><option value="">Deposit to bank…</option>{banks.data?.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select><button className="btn btn-outline-primary" disabled={!bank || !!busy} onClick={() => run("cheque/deposited", { bank_account: bank })}>Deposited</button></div>}{["pending", "deposited"].includes(p.cheque_status) && <button className="btn btn-success" disabled={!!busy} onClick={() => run("cheque/cleared", { bank_account: bank || p.bank_account })}>Cleared</button>}{["pending", "deposited"].includes(p.cheque_status) && <button className="btn btn-outline-danger" disabled={!!busy} onClick={() => run("cheque/bounced", {})}>Bounced</button>}</>}{p.status === "posted" && p.direction === "in" && p.method !== "cheque" && pageRights("payments").extras?.edit_receipt && <Link className="btn btn-outline-primary" to={`/app/accounting/payments/${p.id}/edit`}><i className="ti ti-pencil me-1" />Edit</Link>}{p.status === "posted" && p.kind !== "set_off" && pageRights("payments").edit && <button className="btn btn-outline-danger" onClick={() => setCancel(true)}>Cancel</button>}<button className="btn btn-outline-secondary" onClick={() => api.download(`/api/v1/accounting/payments/${p.id}/print`)}><i className="ti ti-printer me-1" />Voucher</button></>} />
+      <div className="row g-3 mb-3"><div className="col-6 col-md-3"><StatCard label={p.direction === "in" ? "Received" : "Paid"} value={money(p.amount)} icon="ti-cash" color={p.direction === "in" ? "success" : "danger"} sub={`${paidBy(p)} · ${date(p.date)}`} /></div><div className="col-6 col-md-3"><StatCard label="Partner" value={p.partner_name} icon="ti-user" color="primary" sub={p.partner_type} /></div><div className="col-6 col-md-3"><StatCard label="Unallocated" value={money(p.unallocated)} icon="ti-arrows-split" color={Number(p.unallocated) > 0 ? "warning" : "secondary"} /></div><div className="col-6 col-md-3"><StatCard label={p.kind === "voucher" ? "Voucher" : "Account"} value={p.kind === "voucher" ? p.journal_number : p.kind === "set_off" ? paidBy(p) : p.bank_account_name || p.cash_account_name || "—"} to={p.kind === "voucher" ? `/app/accounting/journals/${p.journal}` : undefined} icon="ti-building-bank" color="info" sub={p.cheque_no ? `Cheque ${p.cheque_no} · ${p.cheque_status}` : p.reference} /></div></div>
       <div className="card mb-3"><div className="card-body"><div className="row g-3 mb-3"><InfoItem label="Collected / paid by">{p.collected_by_name}</InfoItem>{p.other_account_name && <InfoItem label="Account head">{p.other_account_name}</InfoItem>}<InfoItem label="Reference">{p.reference || "—"}</InfoItem><InfoItem label="Withholding">{Number(p.withholding_amount) ? money(p.withholding_amount) : "—"}</InfoItem><InfoItem label="Journal">{p.journal_number ? <Link to={`/app/accounting/journals/${p.journal}`}>{p.journal_number}</Link> : "—"}</InfoItem></div>
         <h6 className="fs-13">Allocations</h6>{p.allocations.length ? <table className="table table-sm fs-12 mb-0"><thead className="table-light"><tr><th>Document</th><th className="num">Amount</th>{p.allocations.some((a: any) => Number(a.settlement) > 0) && <th className="num">Settlement Discount</th>}</tr></thead><tbody>{p.allocations.map((a: any) => <tr key={a.id}><td><Link to={docLink(a)}>{a.document_number}</Link></td><td className="num">{money(a.amount)}</td>{p.allocations.some((x: any) => Number(x.settlement) > 0) && <td className="num">{Number(a.settlement) > 0 ? money(a.settlement) : "—"}</td>}</tr>)}</tbody></table> : <p className="text-muted fs-13">Unallocated (advance).</p>}{p.notes && <p className="fs-13 text-muted mt-2 mb-0">{p.notes}</p>}</div></div>
       <DocTabs model="Payment" id={p.id} />
-      <ConfirmDialog open={cancel} title="Cancel payment" message="Allocations are undone and the journal reversed." withReason danger onClose={() => setCancel(false)} onConfirm={async (r) => { await run("cancel", { reason: r }); setCancel(false); }} />
+      <ConfirmDialog open={cancel} title="Cancel payment" message={p.kind === "voucher" ? `Voucher ${p.journal_number} is reversed and its bills are open again.` : "Allocations are undone and the journal reversed."} withReason danger onClose={() => setCancel(false)} onConfirm={async (r) => { await run("cancel", { reason: r }); setCancel(false); }} />
     </>
   );
 }

@@ -16,6 +16,7 @@ import { DocTabs } from "@/components/documents/DocTabs";
 import { ImportButton } from "@/components/documents/ImportPanel";
 import { EditLine, LinesEditor } from "@/components/documents/LinesEditor";
 import { WorkflowStepper } from "@/components/documents/WorkflowStepper";
+import { paidBy } from "../accounting/AccountingPages";
 import { useAuth } from "@/lib/auth";
 
 /** A purchase date's default due date: the company's "purchase due days" (45 unless changed) after it (owner, 1 Nov 2026). */
@@ -1092,15 +1093,19 @@ export function BillDetailPage() {
   const { can } = usePerms();
   const q = useDoc("/api/v1/purchase-bills", id);
   const pays = useQuery({ queryKey: ["bill-payments", id], queryFn: () => api.get(`/api/v1/purchase-bills/${id}/payments`), enabled: Boolean(id) });
-  const { run, busy } = useAction("/api/v1/purchase-bills", id);
+  const { run, busy } = useAction("/api/v1/purchase-bills", id, [["bill-payments", id]]);
   const [cancel, setCancel] = useState(false);
   if (q.isLoading) return <Spinner />;
   const b = q.data;
   if (!b) return null;
+  // what a payment put on this bill; a voucher's money, a claim and an advance were put there by the system and move on
+  // by themselves when the bill is cancelled (owner, 17 Dec 2026) — a payment made on the bill is cancelled first
+  const onBill = (p: any): any[] => p.allocations.filter((a: any) => a.document_id === b.id);
+  const movesOn = Number(b.paid_amount) === 0 || Boolean(pays.data?.length && pays.data.every((p: any) => p.kind || onBill(p).every((a: any) => a.auto)));
   return (
     <>
       <PageHeader title={b.number} badge={<StatusBadge status={b.status} />} crumbs={[{ label: "Bills", to: "/app/purchasing/bills" }, { label: b.number }]}
-        actions={<>{b.status === "draft" && pageRights("bills").extras.post && <button className="btn btn-success" disabled={!!busy} onClick={() => run("post", {}, { success: "Bill posted to payables" })}><i className="ti ti-check me-1" />Post</button>}{["posted", "partially_paid"].includes(b.status) && pageRights("bills").extras.pay && <Link to={`/app/accounting/payments/new?direction=out&partner_type=supplier&partner_id=${b.supplier}&bill=${b.id}&amount=${b.balance}`} className="btn btn-primary"><i className="ti ti-cash me-1" />Pay</Link>}{b.status !== "cancelled" && Number(b.paid_amount) === 0 && pageRights("bills").extras.post && <button className="btn btn-outline-danger" onClick={() => setCancel(true)}>Cancel</button>}</>} />
+        actions={<>{b.status === "draft" && pageRights("bills").extras.post && <button className="btn btn-success" disabled={!!busy} onClick={() => run("post", {}, { success: "Bill posted to payables" })}><i className="ti ti-check me-1" />Post</button>}{["posted", "partially_paid"].includes(b.status) && pageRights("bills").extras.pay && <Link to={`/app/accounting/payments/new?direction=out&partner_type=supplier&partner_id=${b.supplier}&bill=${b.id}&amount=${b.balance}`} className="btn btn-primary"><i className="ti ti-cash me-1" />Pay</Link>}{b.status !== "cancelled" && movesOn && pageRights("bills").extras.post && <button className="btn btn-outline-danger" onClick={() => setCancel(true)}>Cancel</button>}</>} />
       <div className="row g-3 mb-3"><div className="col-6 col-md-3"><StatCard label="Total" value={money(b.total)} icon="ti-coins" color="primary" /></div><div className="col-6 col-md-3"><StatCard label="Paid" value={money(b.paid_amount)} icon="ti-cash" color="success" /></div><div className="col-6 col-md-3"><StatCard label="Balance" value={money(b.balance)} icon="ti-receipt" color="danger" sub={`due ${date(b.due_date)}`} /></div><div className="col-6 col-md-3"><StatCard label="Supplier" value={b.supplier_name} icon="ti-building-factory-2" color="info" sub={b.supplier_invoice_no} /></div></div>
       <div className="card mb-3"><div className="card-body"><div className="row g-3 mb-3"><InfoItem label="GRNs">{b.grn_numbers?.join(", ") || "manual"}</InfoItem><InfoItem label="Bill date">{date(b.bill_date)}</InfoItem><InfoItem label="Journal">{b.journal_number ? <Link to={`/app/accounting/journals/${b.journal}`}>{b.journal_number}</Link> : "—"}</InfoItem><InfoItem label="Notes">{b.notes || "—"}</InfoItem></div>
         <div className={(b.lines || []).length > LINES_SCROLL_FROM ? "table-scroll" : "table-responsive"}>
@@ -1123,8 +1128,8 @@ export function BillDetailPage() {
             <tr className="fw-bold"><td colSpan={8} className="text-end">Total</td><td className="num">{money(b.total)}</td></tr>
           </tfoot></table>
         </div></div></div>
-      <DocTabs model="PurchaseBill" id={b.id} extra={[{ key: "payments", label: "Payments", render: () => (pays.data?.length ? <table className="table table-sm fs-12"><thead className="table-light"><tr><th>Payment</th><th>Date</th><th>Method</th><th className="num">Amount</th></tr></thead><tbody>{pays.data.map((p: any) => <tr key={p.id}><td><Link to={`/app/accounting/payments/${p.id}`}>{p.number}</Link></td><td>{date(p.date)}</td><td>{p.method}</td><td className="num">{money(p.allocations.find((a: any) => a.document_id === b.id)?.amount || p.amount)}</td></tr>)}</tbody></table> : <p className="text-muted fs-13">No payments yet</p>) }]} />
-      <ConfirmDialog open={cancel} title="Cancel bill" withReason danger onClose={() => setCancel(false)} onConfirm={async (r) => { await run("cancel", { reason: r }); setCancel(false); }} />
+      <DocTabs model="PurchaseBill" id={b.id} extra={[{ key: "payments", label: "Payments", render: () => (pays.data?.length ? <table className="table table-sm fs-12"><thead className="table-light"><tr><th>Payment</th><th>Date</th><th>Method</th><th className="num">Amount</th></tr></thead><tbody>{pays.data.map((p: any) => <tr key={p.id}><td><Link to={`/app/accounting/payments/${p.id}`}>{p.number}</Link></td><td>{date(p.date)}</td><td>{paidBy(p)}{p.kind === "voucher" && <div className="text-muted fs-11"><Link to={`/app/accounting/journals/${p.journal}`}>{p.journal_number}</Link></div>}</td><td className="num">{money(sumBy(onBill(p), (a: any) => a.amount))}</td></tr>)}</tbody></table> : <p className="text-muted fs-13">No payments yet</p>) }]} />
+      <ConfirmDialog open={cancel} title="Cancel bill" message={Number(b.paid_amount) > 0 ? `The ${money(b.paid_amount)} paid on it is kept for this supplier's other bills.` : undefined} withReason danger onClose={() => setCancel(false)} onConfirm={async (r) => { await run("cancel", { reason: r }); setCancel(false); }} />
     </>
   );
 }

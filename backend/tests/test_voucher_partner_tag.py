@@ -26,6 +26,6 @@ def test_a_voucher_on_a_suppliers_own_account_lands_on_its_ledger(api, tenant):
     assert line["partner_type"] == "supplier" and str(line["partner_id"]) == str(keune.id)
     cash_line = next(l for l in r.data["lines"] if str(l["account"]) == cash)
     assert not cash_line["partner_type"], "a shared account is nobody's"
-    assert api.post(f"/api/v1/accounting/journals/{r.data['id']}/post", {}, format="json").status_code == 200
+    assert api.post(f"/api/v1/accounting/journals/{r.data['id']}/post", {"confirm_checks": True}, format="json").status_code == 200
     ledger = api.get(f"/api/v1/suppliers/{keune.id}/ledger").data
     assert ledger["closing_balance"] in ("5000.0000", "5000.00", "5000")

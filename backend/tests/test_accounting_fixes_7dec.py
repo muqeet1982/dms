@@ -108,7 +108,8 @@ def test_an_outgoing_cheque_with_withholding_can_bounce(api, tenant, bank):
 
     _wh, sup, _v, _c = seed_basic(tenant)
     r = api.post("/api/v1/accounting/payments", {"direction": "out", "partner_type": "supplier", "partner_id": str(sup.id), "amount": "1000", "withholding_amount": "100",
-                                                 "method": "cheque", "bank_account": str(bank.pk), "cheque_no": "8001", "cheque_date": timezone.localdate().isoformat()}, format="json")
+                                                 "method": "cheque", "bank_account": str(bank.pk), "cheque_no": "8001", "cheque_date": timezone.localdate().isoformat(),
+                                                 "advance": True, "confirm_checks": True}, format="json")
     assert r.status_code == 201, r.content
     with tenant_context(tenant):
         wht = account_for("withholding_payable", "payment")

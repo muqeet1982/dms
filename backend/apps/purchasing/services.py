@@ -617,16 +617,27 @@ class PurchaseBillService:
         if bill.status != "draft":
             raise DomainError("Bill already posted.")
         from apps.accounting.services import PostingService
+        from apps.accounting.supplier_bills import SupplierBills
 
+        SupplierBills.lock(bill.supplier_id)
         bill.journal = PostingService.post_purchase_bill(bill)
         bill.status = "posted"
         bill.save(update_fields=["journal", "status", "updated_at"])
         AuditService.log("status.posted", bill, after={"total": str(bill.total), "journal": bill.journal.number if bill.journal else None})
+        # money already paid ahead, by voucher or as an advance, is on it from the start (owner, 17 Dec 2026)
+        SupplierBills.bill_posted(bill)
         return bill
 
     @staticmethod
     @transaction.atomic
     def cancel(bill, reason=""):
+        from apps.accounting.supplier_bills import SupplierBills
+
+        supplier = SupplierBills.lock(bill.supplier_id)
+        bill.refresh_from_db(fields=["status", "paid_amount", "total"])
+        if bill.status == "cancelled":
+            raise DomainError("Bill already cancelled.")
+        SupplierBills.release(bill)
         if bill.paid_amount > 0:
             raise DomainError("Bill has payments; cancel them first.")
         if bill.status == "posted" and bill.journal_id:
@@ -640,6 +651,7 @@ class PurchaseBillService:
         bill.notes = (bill.notes + f"\nCancelled: {reason}").strip()
         bill.save(update_fields=["status", "notes", "updated_at"])
         AuditService.log("status.cancelled", bill, after={"reason": reason})
+        SupplierBills.settle(supplier)
         return bill
 
 

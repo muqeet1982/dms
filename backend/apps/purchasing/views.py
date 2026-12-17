@@ -373,11 +373,12 @@ class PurchaseBillViewSet(DocumentViewSet):
 
     @action(detail=True, methods=["get"])
     def payments(self, request, pk=None):
-        from apps.accounting.models import PaymentAllocation
+        from apps.accounting.models import Payment
         from apps.accounting.serializers import PaymentSerializer
 
-        pays = [a.payment for a in PaymentAllocation.objects.filter(document_type="purchase_bill", document_id=str(pk)).select_related("payment")]
-        return Response(PaymentSerializer(pays, many=True).data)
+        # what the bill's Paid is made of: a cancelled payment stayed in this list and read as one more (17 Dec 2026)
+        pays = Payment.objects.filter(status="posted", allocations__document_type="purchase_bill", allocations__document_id=str(pk)).distinct().order_by("date", "created_at")
+        return Response(PaymentSerializer(pays.prefetch_related("allocations"), many=True).data)
 
 
 class PurchaseReturnViewSet(DocumentViewSet):

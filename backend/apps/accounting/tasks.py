@@ -20,7 +20,9 @@ def nightly_reconciliation():
             from apps.accounting.models import GL_LIVE, JournalLine
             from apps.accounting.reports import inventory_reconciliation
             from apps.accounting.services import ReportQueries, account_for
+            from apps.accounting.supplier_bills import SupplierBills
             from apps.inventory.services import StockService
+            from apps.partners.models import Supplier
             from apps.sales.models import RepCollection
 
             issues = []
@@ -36,6 +38,10 @@ def nightly_reconciliation():
                 held = RepCollection.objects.filter(status="held_by_rep").aggregate(s=Sum("amount"))["s"] or 0
                 if abs(rep_clearing - held) > Decimal("0.01"):
                     issues.append(f"Rep clearing {rep_clearing} ≠ open collections {held}")
+                for s in Supplier.objects.all():
+                    SupplierBills.sync(s.pk)   # a claim or return whose set-off was missed
+                    if abs(SupplierBills.difference(s)) > Decimal("1"):
+                        issues.append(f"{s.name}: its bills say {SupplierBills.owed(s):,.2f} is owed, its ledger {SupplierBills.ledger(s):,.2f}")
                 inv = inventory_reconciliation()
                 if abs(Decimal(inv["totals"]["difference"])) > Decimal("1"):
                     issues.append(f"Inventory value ≠ GL by {inv['totals']['difference']}")

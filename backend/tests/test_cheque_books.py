@@ -10,6 +10,9 @@ from decimal import Decimal
 
 pytestmark = pytest.mark.django_db
 
+# the supplier here has no bills and the bank no money, which Make Payment asks about (17 Dec 2026): go ahead with both
+GO = {"advance": True, "confirm_checks": True}
+
 
 @pytest.fixture
 def bank(api, tenant):
@@ -63,7 +66,7 @@ def test_paying_by_cheque_takes_the_next_leaf(api, tenant, bank, book, parties):
     """The owner's ask: the first unused number, already filled in, and changeable."""
     pay = api.post("/api/v1/accounting/payments", {
         "direction": "out", "partner_type": "supplier", "partner_id": parties["supplier"],
-        "amount": "5000", "method": "cheque", "bank_account": str(bank.id), "date": "2026-10-12",
+        "amount": "5000", "method": "cheque", "bank_account": str(bank.id), "date": "2026-10-12", **GO,
     }, format="json")
     assert pay.status_code == 201, pay.content
     assert pay.data["cheque_no"] == "A101", "the next cheque in the book was used without anyone typing it"
@@ -80,7 +83,7 @@ def test_paying_by_cheque_takes_the_next_leaf(api, tenant, bank, book, parties):
 def test_a_particular_cheque_can_be_chosen(api, bank, book, parties):
     pay = api.post("/api/v1/accounting/payments", {
         "direction": "out", "partner_type": "supplier", "partner_id": parties["supplier"], "amount": "100",
-        "method": "cheque", "bank_account": str(bank.id), "cheque_no": "A110",
+        "method": "cheque", "bank_account": str(bank.id), "cheque_no": "A110", **GO,
     }, format="json")
     assert pay.status_code == 201 and pay.data["cheque_no"] == "A110"
 
@@ -90,7 +93,7 @@ def test_a_particular_cheque_can_be_chosen(api, bank, book, parties):
     # and the same leaf cannot be written twice
     again = api.post("/api/v1/accounting/payments", {
         "direction": "out", "partner_type": "supplier", "partner_id": parties["supplier"], "amount": "100",
-        "method": "cheque", "bank_account": str(bank.id), "cheque_no": "A110",
+        "method": "cheque", "bank_account": str(bank.id), "cheque_no": "A110", **GO,
     }, format="json")
     assert again.status_code in (400, 422) and "already written" in str(again.data)
 
@@ -117,7 +120,7 @@ def test_a_spoiled_leaf_is_voided_and_skipped(api, bank, book, parties):
 
     pay = api.post("/api/v1/accounting/payments", {
         "direction": "out", "partner_type": "supplier", "partner_id": parties["supplier"], "amount": "10",
-        "method": "cheque", "bank_account": str(bank.id),
+        "method": "cheque", "bank_account": str(bank.id), **GO,
     }, format="json")
     assert pay.data["cheque_no"] == "A102"
 
@@ -132,7 +135,7 @@ def test_a_book_that_is_used_up_stops_offering_itself(api, bank, parties):
     for _ in range(2):
         assert api.post("/api/v1/accounting/payments", {
             "direction": "out", "partner_type": "supplier", "partner_id": parties["supplier"], "amount": "10",
-            "method": "cheque", "bank_account": str(bank.id),
+            "method": "cheque", "bank_account": str(bank.id), **GO,
         }, format="json").status_code == 201
     after = api.get(f"/api/v1/accounting/cheque-books/{small['id']}").data
     assert after["status"] == "exhausted" and after["leaves_available"] == 0 and after["next_number"] == ""
@@ -147,14 +150,14 @@ def test_the_register_lists_every_cheque_and_what_is_free(api, bank, book):
 
 def test_a_book_with_cheques_written_cannot_be_deleted(api, bank, book, parties):
     api.post("/api/v1/accounting/payments", {"direction": "out", "partner_type": "supplier", "partner_id": parties["supplier"],
-                                             "amount": "10", "method": "cheque", "bank_account": str(bank.id)}, format="json")
+                                             "amount": "10", "method": "cheque", "bank_account": str(bank.id), **GO}, format="json")
     refused = api.delete(f"/api/v1/accounting/cheque-books/{book['id']}")
     assert refused.status_code in (400, 422) and "part of the record" in str(refused.data)
 
 
 def test_the_register_exports(api, bank, book, parties):
     api.post("/api/v1/accounting/payments", {"direction": "out", "partner_type": "supplier", "partner_id": parties["supplier"],
-                                             "amount": "10", "method": "cheque", "bank_account": str(bank.id)}, format="json")
+                                             "amount": "10", "method": "cheque", "bank_account": str(bank.id), **GO}, format="json")
     csv = api.get("/api/v1/accounting/cheques-register/export", {"format": "csv"})
     assert csv.status_code == 200 and csv["Content-Type"].startswith("text/csv")
     text = csv.content.decode("utf-8-sig")

@@ -25,7 +25,7 @@ export function useOptions(endpoint: string, query?: Record<string, any>, enable
 export function useAction(endpoint: string, id?: string | null, extraKeys: any[][] = []) {
   const qc = useQueryClient();
   const [busy, setBusy] = useState<string | null>(null);
-  const run = async (action: string, body: any = {}, opts: { success?: string; silent?: boolean } = {}) => {
+  const run = async (action: string, body: any = {}, opts: { success?: string; silent?: boolean; asked?: (e: any) => boolean } = {}) => {
     setBusy(action);
     try {
       const r = await api.post(`${endpoint}/${id}/${action}`, body);
@@ -38,6 +38,7 @@ export function useAction(endpoint: string, id?: string | null, extraKeys: any[]
       for (const k of extraKeys) qc.invalidateQueries({ queryKey: k });
       return r;
     } catch (e: any) {
+      if (opts.asked?.(e)) return undefined;   // the page puts this one to the person itself
       toast.error(e.message);
       throw e;
     } finally { setBusy(null); }

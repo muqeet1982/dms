@@ -1824,12 +1824,18 @@ def credit_utilisation(**_):
 
 
 def payment_register(date_from=None, date_to=None, direction=None, **_):
-    from apps.accounting.models import Payment
+    from django.db.models import Exists, OuterRef
 
-    qs = _window(Payment.objects.exclude(status="cancelled"), "date", date_from, date_to).select_related("collected_by")
+    from apps.accounting.models import BankAccount, CashAccount, JournalLine, Payment
+
+    # money only (17 Dec 2026): a supplier's claims and returns set off its bills were paid by nobody, and a voucher counts
+    # when it took the money from a bank or cash account
+    places = set(BankAccount.objects.values_list("account_id", flat=True)) | set(CashAccount.objects.values_list("account_id", flat=True))
+    took = JournalLine.objects.filter(entry_id=OuterRef("journal_id"), account_id__in=places, credit__gt=0)
+    qs = _window(Payment.objects.filter(status="posted").exclude(Q(method="adjustment") & ~Exists(took)), "date", date_from, date_to).select_related("collected_by")
     if direction:
         qs = qs.filter(direction=direction)
-    rows = [{"number": p.number, "date": p.date, "direction": p.direction, "partner": p.partner_name, "method": p.method, "reference": p.reference, "amount": str(p.amount), "by": p.collected_by.full_name if p.collected_by else ""} for p in qs]
+    rows = [{"number": p.number, "date": p.date, "direction": p.direction, "partner": p.partner_name, "method": "voucher" if p.method == "adjustment" else p.method, "reference": p.reference, "amount": str(p.amount), "by": p.collected_by.full_name if p.collected_by else ""} for p in qs]
     return {"columns": ["number", "date", "direction", "partner", "method", "reference", "amount", "by"], "rows": rows, "totals": {"in": str(sum((Decimal(r["amount"]) for r in rows if r["direction"] == "in"), Z)), "out": str(sum((Decimal(r["amount"]) for r in rows if r["direction"] == "out"), Z))}}
 
 
