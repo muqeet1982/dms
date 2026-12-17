@@ -206,3 +206,13 @@ def test_every_sales_report_splits_delivered_from_awaiting(api, world):
     cards = {c["label"]: D(c["value"]) for c in daily["summary"]}
     assert (cards["Total sale"], cards["Delivered"], cards["Undelivered"]) == (D("420"), D("150"), D("270"))
     assert {r["invoice"]: D(r["awaiting_delivery"]) for r in daily["rows"]} == {a["number"]: D("270"), b["number"]: D("0")}
+
+
+def test_sales_by_customer_takes_several_customers(api, world):
+    _a, _b, naveed, salon = world
+    spec = {r["key"]: r for r in api.get("/api/v1/reports").data}["sales_by_customer"]
+    assert [p["name"] for p in spec["params"]] == ["date_from", "date_to", "customer", "customer_type", "sale_person"]
+    rows = {r["label"]: r["key"] for r in api.get("/api/v1/reports/sales_by_customer").data["rows"]}
+    get = lambda **q: [r["label"] for r in api.get("/api/v1/reports/sales_by_customer", q).data["rows"]]
+    assert get(customer=str(salon.id)) == ["Shine Salon"] and sorted(get(customer=",".join(rows.values()))) == sorted(rows)
+    assert "Shine Salon" not in get(sale_person=str(naveed.id)) and get(customer=str(salon.id), sale_person=str(naveed.id)) == []

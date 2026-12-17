@@ -382,7 +382,7 @@ def test_the_main_report_shows_how_much_on_cash_and_how_much_on_credit(api, tena
     assert (D(anza["total_sale"]), D(anza["cash_sale"]), D(anza["credit_sale"])) == (D("300"), D("0"), D("300"))
     t = data["totals"]
     assert (D(t["total_sale"]), D(t["cash_sale"]), D(t["credit_sale"]), D(t["returns"]), D(t["net_sale"])) == (D("1000"), D("500"), D("500"), D("0"), D("1000"))
-    assert list(t) == ["label", "qty", "cash_sale", "credit_sale", "total_sale", "awaiting_delivery", "delivered_sale", "returns", "net_sale", "received", "pending", "company_share", "cogs", "margin_pct", "invoices"][1:]
+    assert list(t) == ["label", "qty", "cash_sale", "credit_sale", "total_sale", "awaiting_delivery", "delivered_sale", "returns", "net_sale", "received", "pending", "company_share", "cogs", "margin_pct", "invoices", "total_pending"][1:]
 
 
 def test_a_tax_invoice_counts_its_whole_bill(api, tenant, world):
@@ -499,12 +499,12 @@ def test_a_return_counts_on_the_day_the_goods_came_back(api, tenant, world):
     got = {k: D(r[k]) for k in ("cash_sale", "credit_sale", "total_sale", "returns", "net_sale", "received", "pending")}
     assert got == {"cash_sale": 400, "credit_sale": 200, "total_sale": 600, "returns": 0, "net_sale": 600, "received": 150, "pending": 450}, got
     # with the reason, a line each (owner, 16 Dec 2026: "why still owe is in nagitive?")
-    assert r["pending_note"] == "bills still owe 350.00\nreturned after these dates 100.00" and data["notes"]["pending"] == "pending_note"
+    assert r["pending_note"] == "total pending 350.00\nbills still owe 350.00\nreturned after these dates 100.00" and data["notes"]["pending"] == "pending_note"
     assert D(r["qty"]) == 6 and r["invoices"] == 2
     assert data["column_lines"]
     later = next(x for x in _summary(api, timezone.localdate() + timedelta(days=40))["rows"] if x["label"] == "Talha")
     assert (D(later["total_sale"]), D(later["returns"]), D(later["net_sale"]), D(later["qty"]), later["invoices"]) == (0, 100, -100, -1, 0), later
-    assert D(later["pending"]) == -100 and later["pending_note"] == "bills still owe 0.00\nreturns on older bills 100.00", later
+    assert D(later["pending"]) == -100 and later["pending_note"] == "total pending 350.00\nbills still owe 0.00\nreturns on older bills 100.00", later
     assert (D(later["received"]), D(later["pending"])) == (0, -100), "the return takes 100 off what is left to collect"
     for row in (r, later):
         assert D(row["net_sale"]) == D(row["received"]) + D(row["settled"]) + D(row["pending"]), row
@@ -528,7 +528,7 @@ def test_a_return_on_a_paid_bill_is_named_under_pending(api, tenant, world):
         CreditNoteService.post(CreditNoteService.create(customer=inv.customer, invoice=SalesInvoice.objects.get(pk=inv.pk), reason="back", lines=[
             {"variant": line.variant, "qty": D("1"), "unit_price": str(line.unit_price), "unit_cost": str(line.unit_cost), "condition": "damaged", "restock": False}]))
     r = next(x for x in _summary(api)["rows"] if x["label"] == "Talha")
-    assert D(r["pending"]) == -100 and r["pending_note"] == "bills still owe 0.00\nreturns kept as the shop's credit 100.00", r
+    assert D(r["pending"]) == -100 and r["pending_note"] == "total pending 0.00\nbills still owe 0.00\nreturns kept as the shop's credit 100.00", r
 
 
 def test_a_sale_counts_once_its_goods_are_delivered(api, tenant, world):
@@ -570,7 +570,7 @@ def test_a_sale_person_with_nothing_delivered_keeps_a_row(api, tenant, world):
     _billed(api, tenant, w, w["rep"], "2", "cash")
     on = timezone.localdate().isoformat()
     r = next(x for x in api.get("/api/v1/reports/sales_by_rep", {"date_from": on, "date_to": on}).data["rows"] if x["label"] == "Talha")
-    assert (D(r["total_sale"]), D(r["awaiting_delivery"]), D(r["net_sale"]), D(r["pending"]), r["invoices"], r["pending_note"]) == (200, 200, 0, 0, 0, "")
+    assert (D(r["total_sale"]), D(r["awaiting_delivery"]), D(r["net_sale"]), D(r["pending"]), r["invoices"], r["pending_note"]) == (200, 200, 0, 0, 0, "total pending 200.00")
 
 
 def test_a_delivered_sale_counts_on_its_delivery_day(api, tenant, world):
@@ -598,3 +598,20 @@ def test_a_delivered_sale_counts_on_its_delivery_day(api, tenant, world):
     assert month("2026-11-01", "2026-11-30", delivery="Awaiting Delivery") == (200, 200, 0, 200)
     assert month("2026-11-01", "2026-11-30", delivery="All Sales") == (600, 200, 400, 600)
     assert month("2026-12-01", "2026-12-31", delivery="All Sales") == (0, 0, 0, 0)
+
+
+def test_the_total_pending_stays_whatever_the_dates(api, tenant, world):
+    """Owner, 17 Dec 2026: Pending goes by the dates; everything they still have to collect is under it, as Pending Payments counts it."""
+    from datetime import timedelta
+
+    from apps.sales.models import SalesInvoice
+
+    w = world
+    old, _new = _billed(api, tenant, w, w["rep"], "3", "credit"), _billed(api, tenant, w, w["rep"], "2", "cash")
+    with tenant_context(tenant):
+        SalesInvoice.objects.filter(order_id=old.pk).update(date=timezone.localdate() - timedelta(days=60))
+    data = _summary(api)
+    r = next(x for x in data["rows"] if x["label"] == "Talha")
+    assert (D(r["pending"]), D(r["total_pending"])) == (200, 500) and r["pending_note"].splitlines()[0] == "total pending 500.00"
+    cards = {c["label"]: D(c["value"]) for c in api.get("/api/v1/reports/pending_payments", {"due_within": "All pending"}).data["summary"]}
+    assert D(data["totals"]["total_pending"]) == cards["Total pending"] == 500

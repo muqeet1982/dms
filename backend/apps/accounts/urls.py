@@ -21,6 +21,7 @@ urlpatterns = [
     path("auth/password/reset", views.PasswordResetView.as_view(), name="auth-password-reset"),
     path("auth/password/change", views.ChangePasswordView.as_view(), name="auth-password-change"),
     path("me", views.MeView.as_view(), name="me"),
+    path("me/columns", views.MyColumnsView.as_view()),
     path("me/permissions", views.MePermissionsView.as_view(), name="me-permissions"),
     path("permissions-catalog", views.PermissionsCatalogView.as_view(), name="permissions-catalog"),
     path("permission-pages", views.PermissionPagesView.as_view(), name="permission-pages"),

@@ -1,9 +1,10 @@
 from django.conf import settings
+from django.db import transaction
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -19,7 +20,7 @@ from apps.core.permissions import IsTenantUser, has_tenant_perm, require_perm
 from apps.core.plan_limits import effective_features, effective_limits
 from apps.core.viewsets import ExportableMixin
 
-from .models import GroupProfile, OneTimeCode, QrLoginToken, TenantMembership, UserSession
+from .models import GroupProfile, OneTimeCode, QrLoginToken, TenantMembership, User, UserSession
 from .page_permissions import extra_perm, extra_perm_or, page_perms
 from .permissions_catalog import catalog_as_json
 from .serializers import (
@@ -326,6 +327,25 @@ class PasswordResetView(APIView):
         return Response({"detail": "Password updated. You can now sign in."})
 
 
+class MyColumnsView(APIView):
+    """POST /me/columns {key, hide: [...]} — the columns this login leaves out of one list or report, on every computer."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        key, hide = request.data.get("key"), request.data.get("hide")
+        if not isinstance(key, str) or not 0 < len(key) <= 200 or not isinstance(hide, list) or len(hide) > 300 \
+                or any(not isinstance(c, str) or len(c) > 120 for c in hide):
+            raise ValidationError({"hide": ["Send a key and the list of columns left out."]})
+        with transaction.atomic():
+            user = User.objects.select_for_update().get(pk=request.user.pk)
+            kept = {**(user.hidden_columns or {}), key: list(dict.fromkeys(hide))}
+            if len(kept) > 500:
+                raise ValidationError({"key": ["Too many saved lists."]})
+            User.objects.filter(pk=user.pk).update(hidden_columns=kept)
+        return Response({"key": key, "hide": kept[key]})
+
+
 class MeView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -348,6 +368,7 @@ class MeView(APIView):
             "impersonating_as": (getattr(getattr(request, "impersonation", None), "target", None).full_name
                                  if getattr(request, "impersonating", False) and membership is not None and not membership.is_owner else None),
             "platform_permissions": sorted(user.platform_perms()),
+            "hidden_columns": user.hidden_columns or {},
             "warehouses": [],
             "supplier_rep": None,
             "pages": {},

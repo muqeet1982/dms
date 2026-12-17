@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/api/client";
+import { moveOldColumns } from "@/components/ui/ColumnSwitch";
 import { useAuth } from "@/lib/auth";
 import type { Me } from "@/api/types";
 import { Spinner } from "@/components/ui/Bits";
@@ -73,6 +74,7 @@ export function RequireAuth({ mode }: { mode: "tenant" | "platform" | "rep" | "a
   // it is handed back only when the previous answer was for this same tenant.
   const q = useQuery<Me>({ queryKey: ["me", tenantId, access?.slice(-12)], queryFn: () => api.get("/api/v1/me"), enabled: Boolean(access), staleTime: 60_000, placeholderData: (prev, prevQuery) => (prevQuery?.queryKey?.[1] === tenantId ? prev : undefined), retry: (count, err: any) => count < 2 && (err?.status ?? 0) >= 500 });
   useEffect(() => { if (q.data) setMe(q.data); }, [q.data, setMe]);
+  useEffect(() => { if (q.data?.hidden_columns && !q.data.impersonating) moveOldColumns(q.data.hidden_columns); }, [q.data]);
   // A platform admin only "enters" a tenant through an impersonation session; when it has ended, drop the tenant and go back to the admin panel.
   const admin = Boolean(user?.is_platform_admin);
   const staleImpersonation = admin && Boolean(tenantId) && Boolean(q.data) && !q.data!.impersonating;

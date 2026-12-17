@@ -6,7 +6,7 @@ import { api } from "@/api/client";
 import { usePage } from "@/lib/perms";
 import { DATE_PRESETS, labelCase, presetRange } from "@/lib/format";
 import { PageHeader } from "./Bits";
-import { ColumnSwitch, loadHidden, saveHidden } from "./ColumnSwitch";
+import { ColumnSwitch, useHiddenColumns } from "./ColumnSwitch";
 import { Column, DataTable, Pagination } from "./DataTable";
 import { EntitySelect, Select } from "./EntitySelect";
 
@@ -162,11 +162,7 @@ function useListColumns<T>(endpoint: string, title: string, columns: Column<T>[]
   const onScreen = columns.filter((c) => !c.hidden);
   const owner = fileOwners(onScreen, fileKeys);
   const fileOnly = fileCols.filter((c) => !owner[c.key]);
-  const store = `list.hide.${endpoint}.${title}`;
-  const [picked, setPicked] = useState<string[] | null>(null);
-  const valid = new Set([...onScreen.map((c) => c.key), ...fileOnly.map((c) => c.key)]);
-  const hidden = (picked ?? loadHidden(store)).filter((k) => valid.has(k));
-  const setHidden = (hide: string[]) => { setPicked(hide); saveHidden(store, hide); };
+  const [hidden, setHidden] = useHiddenColumns(`list.hide.${endpoint}.${title}`, [...onScreen.map((c) => c.key), ...fileOnly.map((c) => c.key)]);
   const choices = [
     ...onScreen.map((c) => ({ key: c.key, label: typeof c.header === "string" && c.header.trim() ? labelCase(c.header) : labelCase(c.key) })),
     ...fileOnly.map((c) => ({ key: c.key, label: c.label, fileOnly: true })),

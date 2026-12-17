@@ -1,13 +1,44 @@
 import { useEffect, useRef, useState } from "react";
+import { api } from "@/api/client";
+import { useAuth } from "@/lib/auth";
+import { toast } from "@/lib/toast";
 
-/** The columns left out of a table — on the page and in every file printed or downloaded from it (owner, 26 Nov 2026 for
- *  Sales by Sale Person, 27 Nov for every report and list: "column selection for all reports and for all table and pdf or
- *  print or csv excel"). Kept per browser, per table. */
-export function loadHidden(key: string): string[] {
-  try { const v = JSON.parse(localStorage.getItem(key) || "[]"); return Array.isArray(v) ? v.map(String) : []; } catch { return []; }
+/* The columns left out of a table — on the page and in every file printed or downloaded from it (owner, 26 Nov 2026 for
+   Sales by Sale Person, 27 Nov for every report and list: "column selection for all reports and for all table and pdf or
+   print or csv excel"). Kept on the login, per table, so the choice is there next time on any computer (17 Dec 2026). */
+
+// what was switched in this tab: newer than the profile read when the page opened
+const mine: Record<string, string[]> = {};
+let sending: Promise<unknown> = Promise.resolve();
+const who = () => useAuth.getState().user?.id || "";
+
+/** Choices made before 17 Dec 2026 were kept in the browser alone. */
+function inBrowser(store: string): string[] | undefined {
+  try { const v = JSON.parse(localStorage.getItem(store) || "null"); return Array.isArray(v) ? v.map(String) : undefined; } catch { return undefined; }
 }
-export function saveHidden(key: string, hide: string[]) {
-  try { localStorage.setItem(key, JSON.stringify(hide)); } catch { /* private window: not remembered */ }
+function dropFromBrowser(store: string) { try { localStorage.removeItem(store); } catch { /* private window */ } }
+
+function saveHidden(store: string, hide: string[]) {
+  mine[`${who()}|${store}`] = hide;
+  // one after the other, so the last click is the one that stays
+  sending = sending.then(() => api.post("/api/v1/me/columns", { key: store, hide })).then(() => dropFromBrowser(store)).catch(() => toast.error("The columns could not be saved."));
+}
+
+/** Put the browser's old choices on the login, once. Not while acting as somebody else. */
+export function moveOldColumns(saved: Record<string, string[]>) {
+  let keys: string[] = [];
+  try { keys = Object.keys(localStorage).filter((k) => /^(report|list)\.hide\./.test(k)); } catch { return; }
+  for (const k of keys) { const hide = inBrowser(k); if (saved[k] || !hide?.length) dropFromBrowser(k); else saveHidden(k, hide); }
+}
+
+/** The columns left out of one table, and how to change them. `available` are the ones it has now: a choice about a column it
+ *  lacks today (another filter, another setting) is kept for when it is back. */
+export function useHiddenColumns(store: string, available: string[]): [string[], (hide: string[]) => void] {
+  const [, redraw] = useState(0);
+  const saved = useAuth((s) => s.me?.hidden_columns?.[store]);
+  const all = mine[`${who()}|${store}`] ?? saved ?? inBrowser(store) ?? [];
+  const has = new Set(available);
+  return [all.filter((k) => has.has(k)), (hide) => { saveHidden(store, [...all.filter((k) => !has.has(k)), ...hide]); redraw((n) => n + 1); }];
 }
 
 /** The switch above a table, on the right. One column always stays. */

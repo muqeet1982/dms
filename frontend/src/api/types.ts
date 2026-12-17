@@ -22,7 +22,9 @@ export type Me = {
   /** per-page switches: { users: { view, add, edit, delete, extras } } — see apps/accounts/page_permissions.py */
   pages?: Record<string, { view: boolean; add: boolean; edit: boolean; delete: boolean; extras: Record<string, boolean> }>;
   /** the reports this login may open, one by one (a role limited to chosen reports — the Management role, 13 Dec 2026) */
-  reports?: string[]; warehouses: UUID[]; supplier_rep: { id: UUID; supplier_id: UUID; supplier_name: string; code: string; territory: string } | null;
+  reports?: string[];
+  /** the columns this login switched off, by list or report (components/ui/ColumnSwitch) */
+  hidden_columns?: Record<string, string[]>; warehouses: UUID[]; supplier_rep: { id: UUID; supplier_id: UUID; supplier_name: string; code: string; territory: string } | null;
 };
 export type Paginated<T> = { count: number; page: number; pages: number; page_size: number; next: string | null; previous: string | null; results: T[] };
 export type Problem = { type: string; title: string; status: number; detail: string; errors: Record<string, string[] | any> };

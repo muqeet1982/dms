@@ -1,0 +1,23 @@
+/* the filters over a report (owner, 17 Dec 2026: "design of filter should look good as well"): one grid, every box the same
+   height under its own name, Run and Reset at the end */
+.report-filters { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; align-items: end; }
+.report-filters .rf-label { display: block; font-size: 12px; font-weight: 500; color: #4b5563; margin: 0 0 5px; line-height: 1.2; }
+.report-filters .form-control, .report-filters .form-select { height: 38px; min-height: 38px; font-size: 13px; border-radius: 6px; padding-top: 0; padding-bottom: 0; }
+.report-filters .input-group, .report-filters .input-group > * { height: 38px; }
+.report-filters .input-group > .btn { display: inline-flex; align-items: center; }
+.report-filters .form-select { display: flex; align-items: center; }
+.report-filters select.form-select { display: block; line-height: 36px; }
+.report-filters .form-switch { height: 38px; display: flex; align-items: center; }
+.report-filters .rf-on { border-color: #F26522; background-color: #fff8f5; }
+.report-filters .rf-actions { display: flex; gap: 8px; }
+.report-filters .rf-actions .btn { height: 38px; display: inline-flex; align-items: center; }
+.rf-menu { position: absolute; z-index: 1060; top: calc(100% + 4px); left: 0; min-width: 100%; max-width: calc(100vw - 48px); background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; box-shadow: 0 10px 28px rgba(16, 24, 40, 0.14); overflow: hidden; }
+.rf-menu .rf-search { position: relative; padding: 8px; border-bottom: 1px solid #f1f1f1; }
+.rf-menu .rf-search i { position: absolute; left: 18px; top: 50%; transform: translateY(-50%); color: #9ca3af; }
+.rf-menu .rf-search .form-control { padding-left: 32px; height: 34px; min-height: 34px; }
+.rf-menu .rf-list { max-height: 270px; overflow-y: auto; padding: 4px; }
+.rf-menu .rf-item { display: flex; align-items: center; gap: 10px; padding: 7px 8px; margin: 0; border-radius: 6px; font-size: 13px; cursor: pointer; color: #1f2937; }
+.rf-menu .rf-item:hover { background: rgba(242, 101, 34, 0.08); }
+.rf-menu .rf-item .form-check-input { flex: none; margin: 0; }
+.rf-menu .rf-item small { display: block; color: #9ca3af; font-size: 11px; }
+.rf-menu .rf-foot { display: flex; justify-content: space-between; align-items: center; padding: 6px 10px; border-top: 1px solid #f1f1f1; font-size: 12px; color: #6b7280; }

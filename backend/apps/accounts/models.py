@@ -27,6 +27,8 @@ class User(AbstractUser):
     failed_login_attempts = models.PositiveSmallIntegerField(default=0)
     locked_until = models.DateTimeField(null=True, blank=True)
     accepted_terms_version = models.CharField(max_length=20, blank=True)
+    # the table columns this login switched off, by list or report (owner, 17 Dec 2026: "safe for next time as well, in all cases")
+    hidden_columns = models.JSONField(default=dict, blank=True)
 
     # username kept for AbstractUser compatibility; we log in with email or phone
     REQUIRED_FIELDS = ["email"]

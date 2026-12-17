@@ -305,13 +305,15 @@ def _customer_names(keys):
     return {str(pk): (f"{n} ({c})" if n.strip().lower() in shared and c else n) for pk, n, c in Customer.objects.filter(pk__in=list(keys)).values_list("pk", "name", "code")}
 
 
-def sales_by_customer(date_from=None, date_to=None, customer_type=None, **_):
+def sales_by_customer(date_from=None, date_to=None, customer=None, **_):
     """Headed Customer Name, with who sold to them under the name (owner, 8 Nov 2026): the sale persons on its invoices in
     the period, else the reps the customer is assigned to. A spreadsheet takes them as a column of their own. Customer
-    Type narrows it to salons, retailers ... (owner, 24 Nov 2026)."""
-    lines = _inv_lines(date_from, date_to).select_related("invoice__customer", *SALE_PERSON_RELATED)
+    Type narrows it to salons, retailers ... (owner, 24 Nov 2026), and `customer`, one or several (a comma list), to those
+    (17 Dec 2026)."""
+    only = scope.many(customer)
+    lines = _inv_lines(date_from, date_to, **({"invoice__customer_id__in": only} if only else {})).select_related("invoice__customer", *SALE_PERSON_RELATED)
     out = _group(lines, lambda l: l.invoice.customer_id, lambda l: l.invoice.customer.name)
-    _net_of_returns(out, date_from, date_to, by_type={})
+    _net_of_returns(out, date_from, date_to, by_type={"credit_note__customer_id__in": only} if only else {})
     out["columns"] = list(SALES_COLUMNS)
     out["totals"] = _sales_totals(out, SALES_TOTALS)
     out["column_labels"] = dict(MARGIN_LABELS)
@@ -463,6 +465,7 @@ def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
         if (date_to and on > _as_day(date_to)) or (date_from and on < _as_day(date_from)):
             later[counted[inv_id]] += total
     paisa = Decimal("0.01")
+    owing = _owed_to_date()
     for r in out["rows"]:
         k = r["key"]
         # to the paisa first, so the columns add up as they read (the books keep 4 decimals: 1,542,614.31 read one short)
@@ -477,7 +480,9 @@ def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
         r.update({"cash_sale": str(c), "credit_sale": str(cr), "total_sale": str(c + cr), "awaiting_delivery": str(wait), "delivered_sale": str(c + cr - wait),
                   "awaiting_note": f"{waiting_bills[k]} {'invoice' if waiting_bills[k] == 1 else 'invoices'}" if waiting_bills[k] else "",
                   "returns": str(back), "net_sale": str(shown - back),
-                  "received": str(got), "pending": str(left), "settled": str(short), "pending_note": "\n".join(why) if left != owed else "",
+                  "received": str(got), "pending": str(left), "settled": str(short), "total_pending": str(owing[k].quantize(paisa)),
+                  # everything they have to collect, whatever the dates (owner, 17 Dec 2026: "show total pending figurs as well … under pending amount")
+                  "pending_note": "\n".join([f"total pending {owing[k]:,.2f}", *(why if left != owed else [])]),
                   "company_share": str(Decimal(r["company_share"]).quantize(paisa)), "cogs": str(Decimal(r["cogs"]).quantize(paisa)),
                   "settled_note": f"settlement discount {short:,.2f}" if short else ""})
     out["rows"].sort(key=lambda r: -Decimal(r["net_sale"]))
@@ -491,7 +496,24 @@ def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
     # the whole team's margin on the whole team's sales, not the rows' percentages added up
     out["totals"]["margin_pct"] = _margin_pct(exact.get("gross_margin", Z), exact.get("net_sales", Z))
     out["totals"] = {c: out["totals"][c] for c in out["columns"][1:]}
+    # everyone's, those with no sale in these dates too: what the Pending payments report calls Total pending
+    out["totals"]["total_pending"] = str(sum(owing.values(), Z).quantize(paisa))
+    out["column_labels"]["total_pending"] = "Total Pending"
     return out
+
+
+def _owed_to_date():
+    """Sale person → what is still unpaid on all their bills, of any date, as the Pending payments report counts it."""
+    from apps.sales.models import SalesInvoice, SalesInvoiceLine
+
+    bills = list(SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).filter(scope.invoice_q()).select_related(
+        "rep", "order__rep", "order__trip__rep", "delivery_note__trip__rep"))
+    part = _supplier_part(SalesInvoiceLine, "invoice_id", [i.pk for i in bills])
+    owing = defaultdict(lambda: Z)
+    for inv in bills:
+        if inv.balance > Decimal("0.005"):
+            owing[str(_sale_person(inv)[0])] += inv.balance * part.get(inv.pk, Decimal(1))
+    return owing
 
 
 def product_by_rep(date_from=None, date_to=None, rep=None, **_):

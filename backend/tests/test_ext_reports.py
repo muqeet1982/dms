@@ -309,3 +309,16 @@ def test_everyones_reports_are_of_the_logins_own_company_only(api, world, tenant
     for k in ("shops_everyone", "products_everyone"):
         assert abs(D(before[k]["net_sales"]) - D(after[k]["net_sales"]) - lost) < D("0.02"), k
     assert D(api.get("/ext/v1/reports/my_sales", {"date_from": on, "date_to": on}).data["totals"]["total_sale"]) == D("450"), "the office still reads every company"
+
+
+def test_switched_off_columns_stay_on_the_login(world):
+    """Owner, 17 Dec 2026: a company's login switches its report columns, and finds them so next time, on any computer."""
+    talha, anza = world["talha"], world["anza"]
+    assert talha.get("/api/v1/me").data["hidden_columns"] == {}
+    r = talha.post("/api/v1/me/columns", {"key": "portal.hide.my_sales", "hide": ["returns", "pending", "returns"]}, format="json")
+    assert r.status_code == 200 and r.data["hide"] == ["returns", "pending"]
+    talha.post("/api/v1/me/columns", {"key": "portal.hide.overdue", "hide": ["phone"]}, format="json")
+    talha.post("/api/v1/me/columns", {"key": "portal.hide.my_sales", "hide": []}, format="json")   # all back on is a choice too
+    assert talha.get("/api/v1/me").data["hidden_columns"] == {"portal.hide.my_sales": [], "portal.hide.overdue": ["phone"]}
+    assert anza.get("/api/v1/me").data["hidden_columns"] == {}
+    assert talha.post("/api/v1/me/columns", {"key": "x", "hide": "returns"}, format="json").status_code in (400, 422)

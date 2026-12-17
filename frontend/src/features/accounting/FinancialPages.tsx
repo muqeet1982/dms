@@ -6,7 +6,7 @@ import { date as fmtDate, labelCase, money, startOfMonth, today } from "@/lib/fo
 import { EntitySelect } from "@/components/ui/EntitySelect";
 import { DateInput } from "@/components/ui/DateInput";
 import { Alert, Field, PageHeader, Spinner, StatCard } from "@/components/ui/Bits";
-import { ColumnSwitch, loadHidden, saveHidden } from "@/components/ui/ColumnSwitch";
+import { ColumnSwitch, useHiddenColumns } from "@/components/ui/ColumnSwitch";
 
 /**
  * The four statements an accountant asks for, each on its own page rather than buried in the report runner.
@@ -50,10 +50,7 @@ function Exports({ k, params, hide = [] }: { k: string; params: Record<string, a
  * excel"). Kept under the same name as the Reports page's, so the statement reads the same from either place.
  */
 function useColumns(k: string, columns: { key: string; label: string; fileOnly?: boolean }[]) {
-  const store = `report.hide.${k}`;
-  const [picked, setPicked] = useState<string[] | null>(null);
-  const hidden = (picked ?? loadHidden(store)).filter((c) => columns.some((x) => x.key === c));
-  const setHidden = (h: string[]) => { setPicked(h); saveHidden(store, h); };
+  const [hidden, setHidden] = useHiddenColumns(`report.hide.${k}`, columns.map((c) => c.key));
   const on = (c: string) => !hidden.includes(c);
   const bar = <div className="d-flex justify-content-end mb-2"><ColumnSwitch columns={columns} hidden={hidden} onChange={setHidden} /></div>;
   return { hidden, on, bar };
