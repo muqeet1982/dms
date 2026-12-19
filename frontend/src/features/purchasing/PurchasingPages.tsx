@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/api/client";
 import { boxes, date, datetime, money, qty } from "@/lib/format";
-import { useAction, useDoc, useOptions, useWarehouses } from "@/lib/hooks";
+import { forgetDoc, useAction, useDoc, useOptions, useWarehouses } from "@/lib/hooks";
 import { pageRights, usePerms } from "@/lib/perms";
 import { toast } from "@/lib/toast";
 import { Alert, Field, InfoItem, LINES_SCROLL_FROM, PageHeader, SaveError, ShortText, Spinner, StatCard, StatusBadge } from "@/components/ui/Bits";
@@ -94,7 +94,7 @@ export function PurchaseOrderFormPage() {
   const { id } = useParams();
   const nav = useNavigate();
   const [sp] = useSearchParams();
-  const existing = useDoc("/api/v1/purchase-orders", id);
+  const existing = useDoc("/api/v1/purchase-orders", id, { fresh: true });
   const warehouses = useWarehouses();
   // A new order opens on the first supplier the picker would list — same endpoint, filter and ordering, so it is
   // the row the dropdown shows first. Not asked for when the order already has one (editing, or started from a
@@ -104,7 +104,7 @@ export function PurchaseOrderFormPage() {
   const [lines, setLines] = useState<EditLine[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [priceCheck, setPriceCheck] = useState<string | null>(null);
-  if ((id && existing.isLoading) || firstSupplier.isLoading) return <Spinner />;
+  if ((id && (existing.isLoading || (!form && existing.isFetching))) || firstSupplier.isLoading) return <Spinner />;
   if (!form) {
     const o = existing.data;
     // freight and supplier_ref are no longer typed here, but an edit keeps whatever the document already has
@@ -124,6 +124,7 @@ export function PurchaseOrderFormPage() {
     try {
       const body = { ...form, warehouse, ...(confirmPrices ? { confirm_prices: true } : {}), lines: valid.map((l) => ({ variant: l.variant, packaging: l.packaging || null, qty: l.qty, unit_price: l.unit_price || 0, discount_pct: l.discount_pct || 0, price_per_packaging: Boolean(l.packaging) })) };
       const r = id ? await api.patch(`/api/v1/purchase-orders/${id}`, body) : await api.post("/api/v1/purchase-orders", body, true);
+      forgetDoc("/api/v1/purchase-orders", r.id);
       toast.success("Saved");
       nav(`/app/purchasing/orders/${r.id}`);
     } catch (e: any) {

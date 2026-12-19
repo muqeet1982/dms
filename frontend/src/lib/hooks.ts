@@ -2,10 +2,20 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/api/client";
 import { toast } from "./toast";
+import { queryClient } from "./queryClient";
 
-/** Load one document. */
-export function useDoc<T = any>(endpoint: string, id?: string | null, opts: { enabled?: boolean } = {}) {
-  return useQuery<T>({ queryKey: ["doc", endpoint, id], queryFn: () => api.get(`${endpoint}/${id}`), enabled: Boolean(id) && opts.enabled !== false });
+/**
+ * Load one document. `fresh` is for an edit form: it always reads the server's copy, because a form that starts
+ * from an old copy sends an old version and the save is refused as "modified by someone else" (TDN-PO-00020).
+ */
+export function useDoc<T = any>(endpoint: string, id?: string | null, opts: { enabled?: boolean; fresh?: boolean } = {}) {
+  return useQuery<T>({ queryKey: ["doc", endpoint, id], queryFn: () => api.get(`${endpoint}/${id}`), enabled: Boolean(id) && opts.enabled !== false, ...(opts.fresh ? { staleTime: 0, refetchOnMount: "always" as const } : {}) });
+}
+
+/** After a document is saved, drop its old copy so its page and the next edit read the new one. */
+export function forgetDoc(endpoint: string, id?: string | null) {
+  queryClient.invalidateQueries({ queryKey: ["doc", endpoint, id] });
+  queryClient.invalidateQueries({ queryKey: ["list", endpoint] });
 }
 
 /** Load a small option list (unpaginated or first page). */

@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/api/client";
 import { date, datetime, fbrRateLabel, gstPct, labelCase, money, otherTaxLabel, qty } from "@/lib/format";
-import { useAction, useDoc, useOptions, useWarehouses } from "@/lib/hooks";
+import { forgetDoc, useAction, useDoc, useOptions, useWarehouses } from "@/lib/hooks";
 import { usePage, usePerms } from "@/lib/perms";
 import { useAuth } from "@/lib/auth";
 import { toast } from "@/lib/toast";
@@ -285,7 +285,7 @@ export function OrderFormPage() {
   const [sp] = useSearchParams();
   const { can } = usePerms();
   const page = usePage("sales_orders");
-  const existing = useDoc("/api/v1/sales-orders", id);
+  const existing = useDoc("/api/v1/sales-orders", id, { fresh: true });
   const warehouses = useWarehouses();
   const [form, setForm] = useState<any>(null);
   const [lines, setLines] = useState<EditLine[]>([]);
@@ -298,7 +298,7 @@ export function OrderFormPage() {
   // fetches the flag so GST previews on each line as items are picked; an existing order keeps its own flag
   const cust = useDoc("/api/v1/customers", form?.customer || undefined);
   const chargeTax = Boolean(id ? existing.data?.charge_tax : cust.data?.charge_tax);
-  if (id && existing.isLoading) return <Spinner />;
+  if (id && (existing.isLoading || (!form && existing.isFetching))) return <Spinner />;
   if (!form) {
     const o = existing.data;
     setForm(o ? { customer: o.customer, payment_mode: o.payment_mode || "", warehouse: o.warehouse, rep: o.rep, order_date: o.order_date, requested_delivery_date: o.requested_delivery_date || "", notes: o.notes || "", version: o.version, apply_customer_discount: true, discount_pct: o.discount_pct != null ? String(Number(o.discount_pct)) : (o.apply_customer_discount ? "" : "0") } : { customer: sp.get("customer") || null, payment_mode: "", warehouse: "", rep: null, order_date: new Date().toISOString().slice(0, 10), requested_delivery_date: "", notes: "", apply_customer_discount: true, discount_pct: "" });
@@ -317,6 +317,7 @@ export function OrderFormPage() {
       // only a typed price is sent: the server prices every other line from the customer's list (a salon's R.P, owner 14 Nov 2026)
       const body = { ...form, warehouse: form.warehouse || null, confirm, discount_pct: form.discount_pct === "" ? null : form.discount_pct, lines: valid.map((l) => ({ variant: l.variant, packaging: l.packaging || null, qty: l.qty, ...(l.extra?.typed_price && l.unit_price ? { unit_price: l.unit_price } : {}), discount_pct: l.discount_pct || 0, product_discount_pct: l.product_discount_pct === undefined || l.product_discount_pct === "" ? undefined : l.product_discount_pct, price_per_packaging: Boolean(l.packaging) })) };
       const r = id ? await api.patch(`/api/v1/sales-orders/${id}`, body) : await api.post("/api/v1/sales-orders", body, true);
+      forgetDoc("/api/v1/sales-orders", r.id);
       toast.success(id ? "Order updated" : "Order created");
       nav(`/app/sales/orders/${r.id}`);
     } catch (e: any) { setErr(e.message); toast.error(e.message); } finally { setSaving(false); }
