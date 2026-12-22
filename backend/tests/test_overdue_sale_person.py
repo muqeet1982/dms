@@ -25,12 +25,21 @@ def test_each_overdue_invoice_names_its_sale_person(api, tenant):
     with tenant_context(tenant, tenant.owner):
         SalesInvoice.objects.filter(pk=inv["id"]).update(rep=None, due_date=timezone.localdate() - timezone.timedelta(days=3))   # the rep on the order only
     data = api.get("/api/v1/reports/overdue_list").data
-    assert data["columns"] == ["invoice", "date", "due_date", "days_overdue", "customer", "sale_person", "phone", "balance"]
+    assert data["columns"] == ["invoice", "date", "due_date", "days_overdue", "customer", "sale_person", "phone", "pay_type", "total", "paid", "balance"]
     assert data["column_labels"]["sale_person"] == "Sale Person"
     row = data["rows"][0]
     assert (row["invoice"], row["sale_person"], row["days_overdue"], D(row["balance"])) == (inv["number"], "Jamshaid Butt", 3, D(inv["total"]))
     for fmt in ("csv", "xlsx", "pdf"):
         assert api.get("/api/v1/reports/overdue_list", {"format": fmt}).status_code == 200
+    # Payment overdue's filters (owner, 22 Dec 2026)
+    got = lambda **f: [r["invoice"] for r in api.get("/api/v1/reports/overdue_list", f).data["rows"]]
+    assert got(overdue="1-7 days") == [inv["number"]] and got(overdue="8-15 days") == []
+    other = "Cash" if row["pay_type"] == "Credit" else "Credit"
+    assert got(pay_type=row["pay_type"]) == [inv["number"]] and got(pay_type=other) == []
+    assert got(customer=str(cust.id)) == [inv["number"]] and got(customer=str(rep.id)) == []
+    assert got(sale_person=str(rep.id)) == [inv["number"]]
+    assert got(date_from=str(timezone.localdate() + timezone.timedelta(days=1))) == [], "the bill's own date"
+    assert data["summary"][0]["count"] == 1 and D(data["summary"][0]["value"]) == D(inv["total"])
 
 
 def test_the_phone_reads_as_a_phone(api, tenant):

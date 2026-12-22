@@ -163,7 +163,12 @@ REPORTS = {
                                     {"name": "rep", "type": "rep", "label": "Sale Person"}, {"name": "customer", "type": "customer"}],
                          "preset_sets": {"due_within": "All pending"}, "query": ops.pending_payments, "perm": OPS},
     "settlement_discounts": {"title": "Settlement discounts", "area": "receivables", "params": DATE_RANGE + [{"name": "customer", "type": "customer"}], "query": ops.settlement_discounts, "perm": OPS},
-    "overdue_list": {"title": "Overdue invoices", "area": "receivables", "params": [], "query": ops.overdue_list, "perm": OPS},
+    # owner, 22 Dec 2026: "Payment Overdue", with the bill's dates (all unless picked), how long overdue, cash or credit, and customer
+    "overdue_list": {"title": "Payment overdue", "area": "receivables", "params": [
+        {"name": "date_from", "type": "date", "default": ""}, {"name": "date_to", "type": "date", "default": ""},
+        {"name": "overdue", "type": "select", "label": "Overdue", "options": [""] + list(ops.OVERDUE_BANDS)},
+        {"name": "pay_type", "type": "select", "label": "Cash / Credit", "options": ["", "Cash", "Credit"]},
+        {"name": "customer", "type": "customer", "label": "Customer", "multi": True}], "query": ops.overdue_list, "perm": OPS},
     "cheque_register": {"title": "Cheque register", "area": "receivables", "params": [{"name": "cheque_status", "type": "select", "options": ["", "pending", "deposited", "cleared", "bounced"]}], "query": ops.cheque_register, "perm": OPS},
     "credit_utilisation": {"title": "Credit limit utilisation", "area": "receivables", "params": [], "query": ops.credit_utilisation, "perm": OPS},
     "ap_ageing": {"title": "Payables ageing", "area": "payables", "params": AS_OF + [{"name": "supplier", "type": "supplier"}], "query": fin.ap_ageing, "perm": OPS},

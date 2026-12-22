@@ -219,7 +219,7 @@ def test_an_external_role_opens_only_the_reports_ticked_for_it(api, world, tenan
 
     role = GroupProfile.objects.get(tenant=tenant, name="Field Sales")
     card = next(m for m in api.get("/api/v1/permissions-catalog", {"role_type": "external"}).data if m.get("only_chosen"))
-    assert {p["label"] for p in card["permissions"]} >= {"My Sales Only", "Sales by Sale Person (Everyone)", "Overdue Invoices", "My Trips"}
+    assert {p["label"] for p in card["permissions"]} >= {"My Sales Only", "Sales by Sale Person (Everyone)", "Payment Overdue (Own Only)", "Payment Overdue (Everyone)", "My Trips"}
     ticked = REP_PERMS + ["external.only_chosen_reports", "external.report_my_sales", "external.report_overdue"]
     r = api.patch(f"/api/v1/roles/{role.id}", {"permissions": ticked}, format="json")
     assert r.status_code == 200 and set(r.data["permissions"]) == set(ticked), r.content

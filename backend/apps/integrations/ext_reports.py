@@ -53,8 +53,10 @@ MY_REPORTS = {
                          "Each product sold, less returns."),
     "daily_sheet": ("Daily Sheet", "Sales", "rep_daily_sheet", "rep", SALES, ["name"],
                     "The daily sheet: shops visited, productive and new, units by product family, total today and till date."),
-    "overdue": ("Overdue Invoices", "Money owed", "overdue_list", "rep", OWED, ["sale_person"],
+    "overdue": ("Payment Overdue", "Money owed", "overdue_list", "rep", OWED, ["sale_person"],
                 "Invoices past their due date, oldest first, with the shop's phone."),
+    "overdue_everyone": ("Payment Overdue (Everyone)", "Money owed", "overdue_list", "rep", OWED, [],
+                         "Every shop's invoices past their due date, whoever sold them, oldest first."),
     "pending_payments": ("Pending Payments", "Money owed", "pending_payments", "rep", OWED, ["sale_person", "view"],
                          "Unpaid invoices, cash and credit, and when each falls due."),
     "shop_balances": ("Shop Balances by Age", "Money owed", "ar_ageing", "rep", OWED, [],
@@ -75,8 +77,8 @@ MY_REPORTS = {
 
 # everyone's figures, not only the login's own: opened by the owner's tick alone (owner, 17 Dec 2026: "also add sale by person
 # and my sale only in reports"), never because a role may see prices. Of the login's own company's products only
-EVERYONE = {"sales_by_person", "shops_everyone", "products_everyone"}
-ROLE_LABELS = {"my_sales": "My Sales Only", "sales_by_person": "Sales by Sale Person (Everyone)",
+EVERYONE = {"sales_by_person", "shops_everyone", "products_everyone", "overdue_everyone"}
+ROLE_LABELS = {"my_sales": "My Sales Only", "sales_by_person": "Sales by Sale Person (Everyone)", "overdue": "Payment Overdue (Own Only)",
                "sales_by_shop": "Sales by Shop (Own Only)", "sales_by_product": "Sales by Product (Own Only)"}   # as the role editor names them
 
 # whole numbers and units, not money; percentages; dates

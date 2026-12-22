@@ -1909,20 +1909,57 @@ def collection_report(date_from=None, date_to=None, **_):
     return {"columns": ["collector", "kind", "receipts", "amount"], "rows": rows, "totals": {"amount": str(sum((Decimal(r["amount"]) for r in rows), Z))}}
 
 
-def overdue_list(**_):
-    """Every invoice past its due date with money still owed, the oldest first — with who sold it (owner, 26 Nov 2026).
-    Goods not delivered yet are not overdue (owner, 6 Dec 2026)."""
-    from apps.sales.models import SalesInvoice, past_due_q
+OVERDUE_BANDS = {"1-7 days": (1, 7), "8-15 days": (8, 15), "16-30 days": (16, 30), "31-60 days": (31, 60), "61-90 days": (61, 90), "Over 90 days": (91, None)}
+
+
+def overdue_list(date_from=None, date_to=None, overdue=None, pay_type=None, customer=None, **_):
+    """
+    Payment overdue: every invoice past its due date with money still owed, the oldest first, with who sold it (owner,
+    26 Nov 2026). Goods not delivered yet are not overdue (owner, 6 Dec 2026). Owner, 22 Dec 2026: filters by the bill's
+    date, how long overdue, cash or credit, customer (one or several) and sale person, and an everyone version for the
+    company's reporting login, which sees only bills carrying its own company's products.
+    """
+    from django.db.models import Exists, OuterRef
+
+    from apps.sales.models import SalesInvoice, SalesInvoiceLine, past_due_q
 
     today = timezone.localdate()
     names = _rep_names()
+    qs = SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).filter(past_due_q(today)).filter(scope.invoice_q())
+    supplier = scope.current()["supplier"]
+    if supplier:
+        qs = qs.filter(Exists(SalesInvoiceLine.objects.filter(invoice=OuterRef("pk"), variant__product__supplier_id=supplier)))
+    ids = scope.many(customer)
+    if ids:
+        qs = qs.filter(customer_id__in=ids)
+    if date_from:
+        qs = qs.filter(date__gte=date_from)
+    if date_to:
+        qs = qs.filter(date__lte=date_to)
+    band = OVERDUE_BANDS.get(overdue or "")
     rows = []
-    for i in SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).filter(past_due_q(today)).filter(scope.invoice_q()).select_related("customer", *[f[len("invoice__"):] for f in SALE_PERSON_RELATED]).order_by("due_date"):
+    for i in qs.select_related("customer", *[f[len("invoice__"):] for f in SALE_PERSON_RELATED]).order_by("due_date", "number"):
+        days = (today - i.due_date).days if i.due_date else 0
+        if band and not (days >= band[0] and (band[1] is None or days <= band[1])):
+            continue
+        if i.balance <= Decimal("0.005"):
+            continue
+        kind = "Credit" if _sold_on_credit(i) else "Cash"
+        if pay_type in ("Cash", "Credit") and kind != pay_type:
+            continue
         rep_id, person = _sale_person(i)
-        rows.append({"invoice": i.number, "invoice_id": str(i.pk), "date": i.date, "due_date": i.due_date, "days_overdue": (today - i.due_date).days if i.due_date else 0, "customer": i.customer.name,
-                     "sale_person": names.get(str(rep_id), person) if rep_id else person, "phone": phone_shape(i.customer.phone), "balance": str(i.total - i.paid_amount)})
-    return {"columns": ["invoice", "date", "due_date", "days_overdue", "customer", "sale_person", "phone", "balance"], "rows": rows,
-            "totals": {"balance": str(sum((Decimal(r["balance"]) for r in rows), Z))}, "column_labels": {"sale_person": "Sale Person"}}
+        rows.append({"invoice": i.number, "invoice_id": str(i.pk), "date": i.date, "due_date": i.due_date, "days_overdue": days, "customer": i.customer.name,
+                     "customer_id": str(i.customer_id), "sale_person": names.get(str(rep_id), person) if rep_id else person, "phone": phone_shape(i.customer.phone),
+                     "pay_type": kind, "total": str(i.total), "paid": str(i.paid_amount), "balance": str(i.balance)})
+    money = lambda k: str(sum((Decimal(r[k]) for r in rows), Z))
+    return {"columns": ["invoice", "date", "due_date", "days_overdue", "customer", "sale_person", "phone", "pay_type", "total", "paid", "balance"], "rows": rows,
+            "totals": {"total": money("total"), "paid": money("paid"), "balance": money("balance")},
+            "summary": [{"label": "Overdue", "value": money("balance"), "count": len(rows), "tone": "danger"}] + [
+                {"label": label, "value": str(sum((Decimal(r["balance"]) for r in rows if lo <= r["days_overdue"] <= hi), Z)),
+                 "count": sum(1 for r in rows if lo <= r["days_overdue"] <= hi), "tone": "warning" if hi <= 30 else "danger"}
+                for label, lo, hi in (("1-30 days", 1, 30), ("31-60 days", 31, 60), ("61-90 days", 61, 90), ("Over 90 days", 91, 10 ** 6))],
+            "column_labels": {"sale_person": "Sale Person", "pay_type": "Cash / Credit", "balance": "Overdue Amount"},
+            "links": {"invoice": {"to": "/app/sales/invoices/", "id": "invoice_id"}, "customer": {"to": "/app/customers/", "id": "customer_id"}}}
 
 
 def cheque_register(cheque_status=None, **_):
