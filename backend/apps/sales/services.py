@@ -383,6 +383,10 @@ class OrderService:
                 return existing
         if customer.is_blocked:
             raise DomainError(f"Customer {customer.name} is blocked.")
+        # 2 refusals block new orders until the owner unblocks (owner, 22 Dec 2026); orders already made carry on
+        from .refusals import check_new_order
+
+        check_new_order(customer)
         from apps.inventory.models import Warehouse
 
         warehouse = warehouse or Warehouse.objects.filter(type="main", is_active=True).first() or Warehouse.objects.filter(is_active=True).first()
@@ -745,7 +749,12 @@ class OrderService:
 
     @staticmethod
     @transaction.atomic
-    def cancel(order, reason, by_rep=False, final_status="cancelled"):
+    def cancel(order, reason, by_rep=False, final_status="cancelled", by_customer=False):
+        if by_customer and final_status == "cancelled":
+            # cancelled at the customer's request: counted in the customer's refusals warning and report, never a block
+            from .refusals import cancel_reason
+
+            reason = cancel_reason(reason)
         if by_rep and not OrderService.rep_can_cancel(order):
             raise DomainError("This order can no longer be cancelled from the app — ask the office.", code="cancel_window_closed", status_code=403)
         if order.status in ("partially_delivered", "delivered", "invoiced", "returned"):
@@ -776,7 +785,9 @@ class OrderService:
         OrderService.unissue(order, reason=f"cancelled: {reason}" if reason else "cancelled")
         OrderService.release_reservations(order)
         order.rejection_reason = reason
-        order.save(update_fields=["rejection_reason"])
+        if final_status == "rejected":
+            order.refused_at = timezone.now()
+        order.save(update_fields=["rejection_reason", "refused_at"])
         if final_status == "rejected":
             OrderService._set(order, "rejected", "customer_rejected", {"reason": reason})
             emit("order.rejected", order=order)
@@ -857,7 +868,8 @@ class OrderService:
                 pl.save(update_fields=["status", "updated_at"])
         why = reason or dn.failure_reason
         order.rejection_reason = (f"Customer refused {dn.number}" + (f": {why}" if why and why != f"Customer refused {dn.number}" else ""))[:300]
-        order.save(update_fields=["rejection_reason"])
+        order.refused_at = timezone.now()
+        order.save(update_fields=["rejection_reason", "refused_at"])
         OrderService._set(order, "rejected", "customer_rejected", {"reason": order.rejection_reason, "delivery_note": dn.number})
         emit("order.rejected", order=order)
         return order

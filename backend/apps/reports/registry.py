@@ -101,7 +101,8 @@ REPORTS = {
     # owner, 17 Dec 2026: who rejects their orders, and how often; opens on every order
     "customer_rejections": {"title": "Customer rejections", "area": "sales", "params": [
         {"name": "date_from", "type": "date", "default": ""}, {"name": "date_to", "type": "date", "default": ""},
-        {"name": "at_least", "type": "select", "label": "Rejected At Least", "options": ["1", "2", "3", "5", "10"], "default": "1"}], "query": ops.customer_rejections, "perm": OPS},
+        {"name": "at_least", "type": "select", "label": "Refused At Least", "options": ["1", "2", "3", "5", "10"], "default": "1"},
+        {"name": "blocked", "type": "select", "label": "Customers", "options": ["", "Blocked Only"], "default": ""}], "query": ops.customer_rejections, "perm": OPS},
     "scheme_cost": {"title": "Scheme cost", "area": "sales", "params": DATE_RANGE, "query": ops.scheme_cost, "perm": OPS},
     # ---- purchasing
     # owner, 16 Dec 2026: ordered by PO against what came, with PO, supplier and product to search; opens on every order

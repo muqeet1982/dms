@@ -923,41 +923,68 @@ def rejected_orders(date_from=None, date_to=None, **_):
     return {"columns": ["number", "date", "customer", "rep", "status", "reason", "total"], "rows": rows, "totals": {"count": len(rows), "total": str(sum((Decimal(r["total"]) for r in rows), Z))}}
 
 
-def customer_rejections(date_from=None, date_to=None, at_least=None, **_):
+def customer_rejections(date_from=None, date_to=None, at_least=None, blocked=None, **_):
     """
-    The customers who reject their orders, most first (owner, 17 Dec 2026: "poor customer report or better wording"): how many
-    of the orders they gave in these dates they refused before or at delivery, what those were worth, the last one and
-    its reason. An order the office turned down or cancelled is not the customer's, and is in neither count.
+    The customers who refuse their orders, most first (owner, 17 Dec 2026: "poor customer report or better wording";
+    22 Dec 2026: part refusals and cancels at the customer's request too, and who is blocked). For the orders they gave in
+    these dates: how many they refused whole, how many they took only part of, how many they cancelled, what the whole
+    refusals were worth, the last one and its reason. An order the office itself turned down or cancelled is in none of
+    them. Blocked is today's standing (apps/sales/refusals.py).
     """
+    from apps.partners.models import Customer
+    from apps.sales import refusals
     from apps.sales.models import SalesOrder
-    from apps.sales.services import OrderService
 
+    hist = refusals.history()
+    every = {e["order_id"] for h in hist.values() for k in ("full", "part", "cancelled") for e in h[k]}
     window = lambda qs: _window(qs.filter(scope.order_q()), "order_date", date_from, date_to)
-    refused = defaultdict(list)
-    for o in window(OrderService.customer_rejections()).select_related("customer", "rep").order_by("-order_date", "-created_at"):
-        refused[o.customer_id].append(o)
+    seen = {o.pk: o for o in window(SalesOrder.objects.filter(pk__in=every)).select_related("rep")}
     least = int(at_least or 1)
-    refused = {c: os for c, os in refused.items() if len(os) >= least}
+    customers = Customer.objects.in_bulk([c for c, h in hist.items() if any(e["order_id"] in seen for k in ("full", "part", "cancelled") for e in h[k])])
+    picked = {}
+    for c, h in hist.items():
+        if c not in customers:
+            continue
+        mine = {k: [seen[e["order_id"]] for e in h[k] if e["order_id"] in seen] for k in ("full", "part", "cancelled")}
+        if len(mine["full"]) + len(mine["part"]) < least and not (least == 1 and mine["cancelled"]):
+            continue
+        standing = refusals.standing(customers[c], h)
+        if blocked and not standing["blocked"]:
+            continue
+        picked[c] = (mine, standing)
     given, kept = defaultdict(int), defaultdict(int)
-    for c, status in window(SalesOrder.objects.filter(customer_id__in=list(refused))).exclude(status__in=["draft", "cancelled", "rejected"]).values_list("customer_id", "status"):
+    # orders the customer gave: an order the office itself cancelled is not one of them, a cancel they asked for is
+    for c, status in window(SalesOrder.objects.filter(customer_id__in=list(picked))).exclude(status__in=["draft", "cancelled"]).values_list("customer_id", "status"):
         given[c] += 1
         kept[c] += status in ("delivered", "partially_delivered", "invoiced", "returned")
+    for c, (mine, _s) in picked.items():
+        given[c] += len(mine["cancelled"])
     rows = []
-    for c, os in refused.items():
-        last, n = os[0], len(os)
-        why = last.rejection_reason.partition(": ")[2] or last.rejection_reason
-        rows.append({"customer": last.customer.name, "customer_id": str(c), "phone": last.customer.phone, "sale_person": last.rep.name if last.rep_id else "",
-                     "orders": given[c] + n, "delivered_orders": kept[c], "rejected": n, "rejected_pct": f"{Decimal(n) * 100 / (given[c] + n):.1f}",
-                     "rejected_value": str(sum((o.total for o in os), Z).quantize(Decimal("0.01"))), "last_rejected": last.order_date, "last_order": last.number, "last_order_id": str(last.pk),
-                     "last_reason": why, "rejected_orders": ", ".join(o.number for o in os)})
-    rows.sort(key=lambda r: (-r["rejected"], -Decimal(r["rejected_value"])))
+    for c, (mine, standing) in picked.items():
+        cust = customers[c]
+        refused = sorted(mine["full"] + mine["part"], key=lambda o: (o.order_date, o.created_at), reverse=True)
+        last = refused[0] if refused else max(mine["cancelled"], key=lambda o: (o.order_date, o.created_at))
+        why = last.rejection_reason.partition(": ")[2] or last.rejection_reason if last in mine["full"] or last in mine["cancelled"] else "Took part of the order"
+        n = len(refused)
+        rows.append({"customer": cust.name, "customer_id": str(c), "phone": cust.phone, "sale_person": last.rep.name if last.rep_id else "",
+                     "orders": given[c], "delivered_orders": kept[c], "rejected": len(mine["full"]), "part_refused": len(mine["part"]),
+                     "cancelled": len(mine["cancelled"]), "rejected_pct": f"{Decimal(n) * 100 / given[c]:.1f}" if given[c] else "0.0",
+                     "rejected_value": str(sum((o.total for o in mine["full"]), Z).quantize(Decimal("0.01"))), "last_rejected": last.order_date,
+                     "last_order": last.number, "last_order_id": str(last.pk), "last_reason": why, "blocked": "Blocked" if standing["blocked"] else "",
+                     "rejected_orders": ", ".join(o.number for o in refused + mine["cancelled"])})
+    rows.sort(key=lambda r: (r["blocked"] != "Blocked", -(r["rejected"] + r["part_refused"]), -Decimal(r["rejected_value"])))
     total = lambda k: sum((Decimal(str(r[k])) for r in rows), Z)
-    orders, n = int(total("orders")), int(total("rejected"))
-    return {"columns": ["customer", "phone", "sale_person", "orders", "delivered_orders", "rejected", "rejected_pct", "rejected_value", "last_rejected", "last_order", "last_reason", "rejected_orders"],
-            "column_labels": {"delivered_orders": "Delivered", "rejected_pct": "Rejected %", "last_rejected": "Last Rejected (Order Date)"},
+    orders, n = int(total("orders")), int(total("rejected") + total("part_refused"))
+    return {"columns": ["customer", "phone", "sale_person", "orders", "delivered_orders", "rejected", "part_refused", "cancelled", "rejected_pct", "rejected_value",
+                        "last_rejected", "last_order", "last_reason", "blocked", "rejected_orders"],
+            "column_labels": {"delivered_orders": "Delivered", "rejected": "Full Refusals", "part_refused": "Part Refusals", "cancelled": "Customer Cancelled",
+                              "rejected_pct": "Refused %", "rejected_value": "Full Refusals Value", "last_rejected": "Last (Order Date)", "blocked": "New Orders",
+                              "rejected_orders": "Orders"},
             "links": {"customer": {"to": "/app/customers/", "id": "customer_id"}, "last_order": {"to": "/app/sales/orders/", "id": "last_order_id"}},
-            "rows": rows, "totals": {"orders": orders, "delivered_orders": int(total("delivered_orders")), "rejected": n, "rejected_pct": f"{Decimal(n) * 100 / orders:.1f}" if orders else "0.0",
-                                     "rejected_value": str(total("rejected_value"))}}
+            "rows": rows, "totals": {"orders": orders, "delivered_orders": int(total("delivered_orders")), "rejected": int(total("rejected")),
+                                     "part_refused": int(total("part_refused")), "cancelled": int(total("cancelled")),
+                                     "rejected_pct": f"{Decimal(n) * 100 / orders:.1f}" if orders else "0.0", "rejected_value": str(total("rejected_value")),
+                                     "blocked": sum(1 for r in rows if r["blocked"])}}
 
 
 def scheme_cost(date_from=None, date_to=None, **_):

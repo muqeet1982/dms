@@ -227,7 +227,8 @@ class SalesOrderViewSet(DocumentViewSet):
         if not by_rep and order.status in ("confirmed", "on_hold_credit", "on_hold_stock", "issued", "dispatched") \
                 and not (m.is_owner or m.has_perm("sales.cancel_confirmed_order")):
             raise DomainError("Only the owner can cancel an order after it is confirmed.", status_code=403)
-        return Response(SalesOrderSerializer(OrderService.cancel(order, request.data.get("reason", ""), by_rep=by_rep)).data)
+        by_customer = request.data.get("by_customer") in (True, "true", "1", 1)
+        return Response(SalesOrderSerializer(OrderService.cancel(order, request.data.get("reason", ""), by_rep=by_rep, by_customer=by_customer)).data)
 
     @action(detail=True, methods=["post"], url_path="close-balance")
     def close_balance(self, request, pk=None):

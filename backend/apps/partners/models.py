@@ -168,6 +168,10 @@ class Customer(TenantModel):
     status = models.CharField(max_length=10, choices=STATUS, default="active")
     is_blocked = models.BooleanField(default=False)
     blocked_reason = models.CharField(max_length=200, blank=True)
+    # refusals (owner, 22 Dec 2026): 2 refused orders block new orders until the owner unblocks; from then on only
+    # refusals after this moment count (apps/sales/refusals.py)
+    refusals_cleared_at = models.DateTimeField(null=True, blank=True)
+    refusals_cleared_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     default_discount_pct = models.DecimalField(max_digits=7, decimal_places=3, default=Decimal("0"), help_text="Standing discount on every line of this customer's orders and invoices (can be dropped per document)")
     opening_balance = models.DecimalField(**MONEY, help_text="What they owed when the company started using DMS — positive = they owe us")
     opening_balance_date = models.DateField(null=True, blank=True)

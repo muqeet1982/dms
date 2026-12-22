@@ -464,7 +464,7 @@ class ExtOrderCancelView(ExtBase):
         o = qs.filter(Q(pk=pk) | Q(number=pk)).first()
         if o is None:
             raise DomainError("Order not found.", status_code=404)
-        OrderService.cancel(o, request.data.get("reason", "Cancelled by rep"), by_rep=True)
+        OrderService.cancel(o, request.data.get("reason", "Cancelled by rep"), by_rep=True, by_customer=request.data.get("by_customer") in (True, "true", "1", 1))
         return Response(SalesOrderSerializer(o).data)
 
 
@@ -481,7 +481,12 @@ class ExtCustomersView(ExtBase):
             qs = qs.filter(updated_at__gte=p["since"])
         show_outstanding = has_tenant_perm(request, "external.view_customer_outstanding") or has_tenant_perm(request, "customers.view_customer_ledger")
         rows = []
-        for c in qs[:2000]:
+        shops = list(qs[:2000])
+        # refusals (owner, 22 Dec 2026): the phone shows the line when an order is started, and a blocked shop takes no order
+        from apps.sales import refusals
+
+        refused = refusals.history([c.pk for c in shops])
+        for c in shops:
             # FLATTENED (the app team's design, 21 Oct 2026): one row per SHOP. The account's own pin is its
             # first shop and KEEPS the customer's id, so every reference already on a phone still resolves;
             # extra branches ride as their own rows with the location's id. Money is the account's, on every row.
@@ -496,6 +501,8 @@ class ExtCustomersView(ExtBase):
             # the shop's standing total discount, for the rep to see (the server applies it to every order). Who
             # funds it is the office's business, shown only where the splits are set (owner, 29 Oct 2026)
             base["discount_pct"] = format((c.default_discount_pct or Decimal("0")).normalize(), "f")
+            standing = refusals.standing(c, refused.get(c.pk) or refusals._empty())
+            base["order_blocked"], base["refusal_note"] = standing["blocked"], standing["message"]
             if show_outstanding:
                 base["outstanding"] = str(CustomerService.outstanding(c))
                 base["overdue"] = str(CustomerService.overdue(c))
@@ -613,6 +620,28 @@ class ExtCustomersView(ExtBase):
             IdempotencyKey.objects.create(tenant_id=get_current_tenant_id(), user=None, key=idem,
                                           path=request.path, response_status=201, response_body=body)
         return Response(body, status=201)
+
+
+class ExtCustomerRefusalsView(ExtBase):
+    """
+    `GET /ext/v1/customers/{id}/refusals` — what to show when an order is started for this shop (owner, 22 Dec 2026):
+    `blocked` (no new order until the owner unblocks), the counts, and `message`, empty when there is nothing to say.
+    A branch's id answers for its account.
+    """
+
+    def get(self, request, pk):
+        self.perm(request, "external.view_assigned_customers")
+        from apps.partners.models import CustomerLocation
+        from apps.sales import refusals
+
+        qs = self.customers_qs(request)
+        c = qs.filter(pk=pk).first() if _is_uuid(pk) else qs.filter(code=pk).first()
+        if c is None and _is_uuid(pk):
+            loc = CustomerLocation.objects.filter(pk=pk).first()
+            c = qs.filter(pk=loc.customer_id).first() if loc else None
+        if c is None:
+            raise DomainError("Customer not found.", status_code=404)
+        return Response({"customer": str(c.pk), **refusals.standing(c)})
 
 
 class ExtCustomerPinView(ExtBase):

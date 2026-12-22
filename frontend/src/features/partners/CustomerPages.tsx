@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/api/client";
-import { date, money, titleCase } from "@/lib/format";
+import { date, labelCase, money, titleCase } from "@/lib/format";
 import { useDoc, useOptions } from "@/lib/hooks";
 import { pageRights, usePage, usePerms } from "@/lib/perms";
 import { toast } from "@/lib/toast";
@@ -219,11 +219,13 @@ export function CustomerDetailPage() {
   const { id } = useParams();
   const nav = useNavigate();
   const qc = useQueryClient();
-  const { can } = usePerms();
+  const { can, isOwner } = usePerms();
   const page = usePage("customers");
   const q = useDoc("/api/v1/customers", id);
+  // refused or cancelled orders; 2 refusals block new orders and only the owner unblocks (owner, 22 Dec 2026)
+  const refusals = useQuery<any>({ queryKey: ["customer-refusals", id], queryFn: () => api.get(`/api/v1/customers/${id}/refusals`) });
   const [tab, setTab] = useState(page.can("ledger") ? "ledger" : "orders");
-  const [dlg, setDlg] = useState<null | "block" | "unblock" | "delete">(null);
+  const [dlg, setDlg] = useState<null | "block" | "unblock" | "delete" | "refusals">(null);
   const ledger = useQuery({ queryKey: ["customer-ledger", id], queryFn: () => api.get(`/api/v1/customers/${id}/ledger`), enabled: tab === "ledger" && page.can("ledger") });
   const statement = useQuery({ queryKey: ["customer-statement", id], queryFn: () => api.get(`/api/v1/customers/${id}/statement`), enabled: tab === "statement" });
   const orders = useQuery({ queryKey: ["customer-orders", id], queryFn: () => api.get(`/api/v1/customers/${id}/orders`), enabled: tab === "orders" });
@@ -240,11 +242,13 @@ export function CustomerDetailPage() {
           {pageRights("payments").extras.receive && Number(c.outstanding) > 0 && <Link to={`/app/accounting/payments/new?direction=in&partner_type=customer&partner_id=${c.id}`} className="btn btn-success"><i className="ti ti-cash me-1" />Receive payment</Link>}
           {c.status === "pending" && page.edit && <button className="btn btn-outline-success" onClick={() => act("approve")}>Approve</button>}
           {page.edit && <Link to={`/app/customers/${c.id}/edit`} className="btn btn-outline-primary"><i className="ti ti-edit me-1" />Edit</Link>}
+          {isOwner && refusals.data?.blocked && <button className="btn btn-outline-success" onClick={() => setDlg("refusals")}><i className="ti ti-lock-open me-1" />{labelCase("unblock for orders")}</button>}
           {page.can("block") && (c.is_blocked ? <button className="btn btn-outline-secondary" onClick={() => setDlg("unblock")}>Unblock</button> : <button className="btn btn-outline-danger" onClick={() => setDlg("block")}>Block</button>)}
           {page.delete && c.status !== "inactive" && <button className="btn btn-outline-danger" onClick={() => setDlg("delete")}><i className="ti ti-trash me-1" />Delete</button>}
           {page.can("ledger") && <button className="btn btn-outline-secondary" onClick={() => api.download(`/api/v1/customers/${c.id}/statement?format=pdf`)}><i className="ti ti-printer me-1" />Statement PDF</button>}
         </>} />
       {c.is_blocked && <Alert kind="danger">Blocked: {c.blocked_reason || "no reason given"}</Alert>}
+      {refusals.data?.message && <Alert kind={refusals.data.blocked ? "danger" : "warning"}>{refusals.data.message}</Alert>}
       <div className="row g-3 mb-3">
         <div className="col-6 col-md-4"><StatCard label="Outstanding" value={money(c.outstanding, 0)} icon="ti-receipt" color={Number(c.outstanding) > 0 ? "warning" : "success"} sub={Number(c.available_credit) > 0 ? `includes credit of ${money(c.available_credit)} from returns` : undefined} /></div>
         <div className="col-6 col-md-4"><StatCard label="Credit limit" value={money(c.credit_limit, 0)} icon="ti-credit-card" color="primary" sub={`${c.credit_days} credit days`} /></div>
@@ -269,6 +273,7 @@ export function CustomerDetailPage() {
       </div></div>
       <ConfirmDialog open={dlg === "block"} title="Block customer" withReason danger confirmText="Block" onClose={() => setDlg(null)} onConfirm={(r) => act("block", { reason: r })} />
       <ConfirmDialog open={dlg === "unblock"} title="Unblock customer" confirmText="Unblock" onClose={() => setDlg(null)} onConfirm={() => act("unblock")} />
+      <ConfirmDialog open={dlg === "refusals"} title="Unblock for orders" message={refusals.data?.message} confirmText="Unblock" onClose={() => setDlg(null)} onConfirm={async () => { await act("refusals-unblock"); qc.invalidateQueries({ queryKey: ["customer-refusals", id] }); }} />
       <ConfirmDialog open={dlg === "delete"} title="Delete customer" message={<>Make <strong>{c.name}</strong> inactive? Their orders, invoices and ledger stay exactly as they are.</>} danger confirmText="Delete" onClose={() => setDlg(null)} onConfirm={async () => { try { await api.delete(`/api/v1/customers/${c.id}`); toast.success("Customer deleted"); qc.invalidateQueries({ queryKey: ["list", "/api/v1/customers"] }); nav("/app/customers"); } catch (e: any) { toast.error(e.message); } setDlg(null); }} />
     </>
   );

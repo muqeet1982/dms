@@ -355,6 +355,22 @@ class CustomerViewSet(TenantModelViewSet):
         AuditService.log("customer.blocked", c, after={"reason": c.blocked_reason}, request=request)
         return Response(CustomerSerializer(c).data)
 
+    @action(detail=True, methods=["get"])
+    def refusals(self, request, pk=None):
+        """Refused and cancelled orders, and whether new orders are blocked (owner, 22 Dec 2026)."""
+        from apps.sales.refusals import standing
+
+        return Response(standing(self.get_object()))
+
+    @action(detail=True, methods=["post"], url_path="refusals-unblock")
+    def refusals_unblock(self, request, pk=None):
+        """Only the owner lets a customer blocked for refusals order again (owner, 22 Dec 2026)."""
+        from apps.sales.refusals import unblock
+
+        if not request.membership.is_owner:
+            raise DomainError("Only the owner can unblock a customer blocked for refusals.", status_code=403)
+        return Response(unblock(self.get_object(), request.user))
+
     @action(detail=True, methods=["post"])
     @require_perm("customers.block_customer")
     def unblock(self, request, pk=None):

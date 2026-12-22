@@ -19,6 +19,7 @@ NOTIFICATION_TYPES = [
     ("order.confirmed", "Order confirmed"),
     ("order.rejected", "Order rejected"),
     ("order.customer_rejected", "Customer rejected an order"),
+    ("customer.order_blocked", "Customer blocked for refusals"),
     ("order.cancelled", "Order cancelled"),
     ("order.dispatched", "Order dispatched"),
     ("order.edited", "Order changed by the office"),

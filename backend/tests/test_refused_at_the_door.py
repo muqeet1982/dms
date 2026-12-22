@@ -148,15 +148,15 @@ def test_the_office_hears_how_often_this_customer_rejected_and_the_report_lists_
     from apps.core.models import Notification
 
     heard = lambda: list(Notification.all_objects.filter(type="order.customer_rejected").order_by("created_at").values_list("body", flat=True))
+    # one kept, and one the office turned down: neither is a rejection (first, as two refusals now block new orders, 22 Dec)
+    _o, _inv, _t, dn = out(api, w)
+    assert stop(api, dn, back="0").status_code == 200
     first, _inv, _t, dn = out(api, w)
     assert _refused_button(api, dn).status_code == 200
     assert len(heard()) == 1 and heard()[0].startswith("First order this customer rejected.")
     second, _inv, _t, dn = out(api, w)
     assert _refused_button(api, dn).status_code == 200
     assert heard()[-1].startswith(f"This customer rejected 1 order before, last {first['number']} of "), heard()
-    # one kept, and one the office turned down: neither is a rejection
-    _o, _inv, _t, dn = out(api, w)
-    assert stop(api, dn, back="0").status_code == 200
     rep = api.get("/api/v1/reports/customer_rejections").data
     row, = rep["rows"]
     assert (row["orders"], row["delivered_orders"], row["rejected"], row["rejected_pct"]) == (3, 1, 2, "66.7"), row

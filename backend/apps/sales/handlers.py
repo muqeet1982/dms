@@ -44,6 +44,12 @@ def _order_rejected(order, **_):
     said = _rejected_before(order)
     data = {"order_id": str(order.id), "screen": "order"}
     if said:
+        # part refusals count too, and the second refusal blocks new orders (owner, 22 Dec 2026)
+        from .refusals import after_refusal
+
+        standing = after_refusal(order.customer)
+        if standing["blocked"]:
+            said = f"{said} {standing['message']}"
         # the office hears it too, with how often this customer did it (owner, 17 Dec 2026: "when customer reject order
         # send notification and tell how many time this customer rejected order in the past")
         notify_permission("sales.confirm_sales_order", "order.customer_rejected", f"{order.customer.name} rejected order {order.number}",
@@ -112,8 +118,32 @@ def _delivery_failed(delivery_note, reason="", **_):
 @on("delivery.completed")
 def _delivery_completed(delivery_note, invoice=None, **_):
     _webhook("delivery.completed", delivery_note)
+    _part_refused(delivery_note)
     if invoice is not None:
         _webhook("invoice.created", invoice)
+
+
+def _part_refused(dn):
+    """
+    The shop took only part of a delivery and refused the rest (owner, 22 Dec 2026: partial refusals count like full
+    ones): the office hears it with the customer's record, and the refusal that blocks tells the owner.
+    """
+    if dn.status != "partially_delivered":
+        return
+    refused = [l for l in dn.lines.select_related("variant") if l.qty_returned > 0 and l.return_reason == "rejected"]
+    if not refused:
+        return
+    from .refusals import after_refusal
+
+    order = dn.order
+    standing = after_refusal(dn.customer)
+    items = ", ".join(f"{l.variant.name} {l.qty_returned.normalize():f}" for l in refused[:5]) + (" …" if len(refused) > 5 else "")
+    data = {"order_id": str(order.id), "screen": "order"}
+    notify_permission("sales.confirm_sales_order", "order.customer_rejected", f"{dn.customer.name} refused part of {order.number}",
+                      f"Refused at {dn.number}: {items}. {standing['message']}".strip(), data)
+    u = _rep_user(order)
+    if u:
+        notify(u, "order.rejected", f"Part of {order.number} refused", f"{dn.customer.name} refused {items}.", data)
 
 
 @on("payment.received")

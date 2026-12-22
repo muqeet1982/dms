@@ -20,6 +20,7 @@ urlpatterns = [
     path("customers/<str:pk>/orders", v.ExtShopOrdersView.as_view()),
     path("customers/<str:pk>/invoices", v.ExtShopInvoicesView.as_view()),
     path("customers/<str:pk>/location", v.ExtCustomerPinView.as_view()),
+    path("customers/<str:pk>/refusals", v.ExtCustomerRefusalsView.as_view()),
     path("customers/similar", v.ExtCustomerMatchView.as_view()),
     path("products", v.ExtProductsView.as_view()),
     path("stock", v.ExtStockView.as_view()),

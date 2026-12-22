@@ -104,6 +104,7 @@ export function OrderDetailPage() {
   const q = useDoc("/api/v1/sales-orders", id);
   const { run, busy } = useAction("/api/v1/sales-orders", id, [["orders-stats"], ["orders-stats-badge"], ["dashboard"]]);
   const [dlg, setDlg] = useState<null | "cancel" | "hold" | "deliver" | "confirm" | "rejected" | "again" | "close">(null);
+  const [byCustomer, setByCustomer] = useState(false);   // cancelled at the customer's request: counted with their refusals (owner, 22 Dec 2026)
   const overlap = useOverlapGuard();
   const [deliver, setDeliver] = useState({ receiver_name: "", cash_collected: "", money_account: "" });
   const avail = useQuery({ queryKey: ["availability", id], queryFn: () => api.get(`/api/v1/sales-orders/${id}/availability`), enabled: Boolean(q.data && ["submitted", "under_review", "on_hold", "on_hold_stock", "on_hold_credit", "confirmed"].includes(q.data.status)) });
@@ -254,7 +255,7 @@ export function OrderDetailPage() {
       <ConfirmDialog open={dlg === "rejected"} title="Customer rejected the goods" withReason danger confirmText="Reverse the sale"
         message="The goods come back to stock once, the order's unpaid invoice is reversed (its entries come off the books) and the order closes as Rejected. No return and no payment are recorded."
         onClose={() => setDlg(null)} onConfirm={async (r) => { await run("customer-rejected", { reason: r }); setDlg(null); }} />
-      <ConfirmDialog open={dlg === "cancel"} title="Cancel order" message={["issued", "dispatched"].includes(o.status) ? "The goods the warehouse issued come back into stock, and the load form and delivery note are cancelled with the order." : undefined} withReason danger confirmText="Cancel order" onClose={() => setDlg(null)} onConfirm={async (r) => { await run("cancel", { reason: r }); setDlg(null); }} />
+      <ConfirmDialog open={dlg === "cancel"} title="Cancel order" message={<>{["issued", "dispatched"].includes(o.status) && <div className="mb-2">The goods the warehouse issued come back into stock, and the load form and delivery note are cancelled with the order.</div>}<div className="form-check"><input className="form-check-input" type="checkbox" id="by-customer" checked={byCustomer} onChange={(e) => setByCustomer(e.target.checked)} /><label className="form-check-label" htmlFor="by-customer">{labelCase("customer cancelled")}</label></div></>} withReason danger confirmText="Cancel order" onClose={() => { setDlg(null); setByCustomer(false); }} onConfirm={async (r) => { await run("cancel", { reason: r, by_customer: byCustomer }); setDlg(null); setByCustomer(false); }} />
       <ConfirmDialog open={dlg === "hold"} title="Put on hold" withReason confirmText="Hold" onClose={() => setDlg(null)} onConfirm={async (r) => { await run("hold", { reason: r }); setDlg(null); }} />
       <ConfirmDialog open={dlg === "confirm"} title="Override credit hold?" message={<>{o.hold_reason}<br />Confirming will override the credit check.</>} confirmText="Override & confirm" onClose={() => setDlg(null)} onConfirm={async () => { await run("confirm", { override_credit: true }); setDlg(null); }} />
       <Modal open={dlg === "deliver"} title={`Mark ${o.number} delivered`} onClose={() => setDlg(null)} size="sm" footer={<><button className="btn btn-light" onClick={() => setDlg(null)}>Cancel</button><button className="btn btn-primary" disabled={!!busy} onClick={async () => { if (Number(deliver.cash_collected || 0) > 0 && !deliver.money_account) return toast.error("Pick where the money went — a cash or bank account"); await run("mark-delivered", { receiver_name: deliver.receiver_name, cash_collected: deliver.cash_collected || 0, money_account: Number(deliver.cash_collected || 0) > 0 ? deliver.money_account : "" }, { success: "Delivered — review the draft invoice, then post it" }); setDlg(null); }}>Mark delivered</button></>}>
@@ -297,6 +298,9 @@ export function OrderFormPage() {
   // the tax-invoice choice lives on the CUSTOMER (owner, 26 Oct 2026) and the order inherits it — the form
   // fetches the flag so GST previews on each line as items are picked; an existing order keeps its own flag
   const cust = useDoc("/api/v1/customers", form?.customer || undefined);
+  // refused or cancelled orders, said as soon as the customer is picked; 2 refusals block a new order (owner, 22 Dec 2026)
+  const refusals = useQuery<any>({ queryKey: ["customer-refusals", form?.customer], queryFn: () => api.get(`/api/v1/customers/${form.customer}/refusals`), enabled: !id && Boolean(form?.customer) });
+  const blockedForRefusals = !id && Boolean(refusals.data?.blocked);
   const chargeTax = Boolean(id ? existing.data?.charge_tax : cust.data?.charge_tax);
   if (id && (existing.isLoading || (!form && existing.isFetching))) return <Spinner />;
   if (!form) {
@@ -336,6 +340,7 @@ export function OrderFormPage() {
           <Field label="Order date" col="col-md-2"><DateInput className="form-control" value={form.order_date} onChange={(e) => setForm({ ...form, order_date: e.target.value })} /></Field>
           <Field label="Requested delivery" col="col-md-2"><DateInput className="form-control" value={form.requested_delivery_date} onChange={(e) => setForm({ ...form, requested_delivery_date: e.target.value })} /></Field>
         </div>
+        {!id && refusals.data?.message && <Alert kind={refusals.data.blocked ? "danger" : "warning"}>{refusals.data.message}</Alert>}
         {chargeTax && <div className="mb-2"><span className="badge bg-success-light text-success"><i className="ti ti-percentage me-1" />Tax invoice — FBR rates</span><span className="text-muted fs-12 ms-2">this customer is charged sales tax — GST shows on each line as you add items</span></div>}
         <LinesEditor lines={lines} onChange={setLines} customerId={form.customer} advanceRate={cust.data?.advance_income_tax_rate} taxInsideTp={(useAuth.getState().me as any)?.tenant?.settings?.tp_includes_tax !== false} showDiscount={page.can("override_discount") && (showDiscount || lines.some((l) => Number(l.discount_pct || 0) || Number((l as any).discount_amount || 0)))} onToggleDiscount={page.can("override_discount") ? () => setShowDiscount((v) => !v) : undefined} discountShown={showDiscount} variantQuery={{ with_stock: 1 }} blockOutOfStock chargeTax={chargeTax} defaultDiscountPct={form.discount_pct !== "" && form.discount_pct != null ? form.discount_pct : cust.data?.default_discount_pct || 0} />
         {/* the tax-invoice choice lives on the CUSTOMER (owner, 26 Oct 2026) — the order inherits it */}
@@ -347,8 +352,8 @@ export function OrderFormPage() {
       </div></div>
       <div className="d-flex gap-2 justify-content-end">
         <button className="btn btn-light" onClick={() => nav(-1)}>Cancel</button>
-        <button className="btn btn-outline-primary" disabled={saving} onClick={() => submit(false)}>{id ? "Save changes" : "Save & submit"}</button>
-        {!id && page.can("confirm") && <button className="btn btn-primary" disabled={saving} onClick={() => overlap.guard({ customer: form.customer, variants: lines.filter((l) => l.variant).map((l) => l.variant).join(",") }, () => submit(true))}>Save & confirm</button>}
+        <button className="btn btn-outline-primary" disabled={saving || blockedForRefusals} onClick={() => submit(false)}>{id ? "Save changes" : "Save & submit"}</button>
+        {!id && page.can("confirm") && <button className="btn btn-primary" disabled={saving || blockedForRefusals} onClick={() => overlap.guard({ customer: form.customer, variants: lines.filter((l) => l.variant).map((l) => l.variant).join(",") }, () => submit(true))}>Save & confirm</button>}
         {overlap.dialog}
       </div>
     </>

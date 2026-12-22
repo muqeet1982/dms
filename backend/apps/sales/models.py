@@ -81,6 +81,7 @@ class SalesOrder(OtherTaxTotalsMixin, DocumentModel):
     gps_lng = models.DecimalField(max_digits=10, decimal_places=7, null=True, blank=True)
     gps_accuracy_m = models.FloatField(null=True, blank=True)
     rejection_reason = models.CharField(max_length=300, blank=True)
+    refused_at = models.DateTimeField(null=True, blank=True)   # when the customer refused it (apps/sales/refusals.py)
     hold_reason = models.CharField(max_length=300, blank=True)
     # where a manual Hold took the order from, so Resume puts it back (owner, 12 Nov 2026)
     held_from = models.CharField(max_length=20, blank=True)
