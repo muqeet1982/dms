@@ -109,3 +109,12 @@ def test_never_for_a_cheque_and_never_above_the_limit(api, rep_shop):
     over = _collect(s, owed - 60, settle_short=True)
     assert over.status_code == 422 and over.json()["type"] == "settlement_not_allowed" and "Keep it due" in over.json()["detail"]
     assert D(_invoice(api, s["inv2"])["balance"]) == D(s["inv2"]["total"]), "a refused collection changed nothing"
+
+
+def test_no_discount_while_money_of_the_collection_is_on_no_invoice(api, rep_shop):
+    """Owner, 25 Dec 2026: a discount lets go money not received — with some of the money on no invoice, it was received."""
+    s = rep_shop
+    left = D(s["inv2"]["total"]) - 4
+    r = _collect(s, left + 10, settle_short=True, allocations=[{"invoice": s["inv2"]["id"], "amount": str(left)}])
+    assert r.status_code == 422 and r.json()["type"] == "settlement_not_allowed" and "on no invoice" in r.json()["detail"], r.json()
+    assert D(_invoice(api, s["inv2"])["balance"]) == D(s["inv2"]["total"]), "a refused collection changed nothing"

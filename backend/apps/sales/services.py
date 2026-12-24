@@ -2931,6 +2931,10 @@ class RepCollectionService:
                 if short > limit:
                     raise DomainError(f"{last.number} would be left Rs {short:,.2f} short — more than the Rs {limit:,.0f} a settlement discount may close. Keep it due.",
                                       code="settlement_not_allowed", status_code=422)
+                if remaining > Decimal("0.01"):
+                    # a discount lets go money not received: with Rs X of this collection on no invoice, it was received
+                    raise DomainError(f"{remaining:,.2f} of this collection is on no invoice. Put it on {last.number} instead of a settlement discount.",
+                                      code="settlement_not_allowed", status_code=422)
         col = RepCollection.objects.create(number=next_number("rep_collection"), rep=rep, customer=customer, date=date or timezone.localdate(), amount=amount, method=method, reference=reference, notes=notes, recorded_by=get_current_user() if getattr(get_current_user(), "is_authenticated", False) else None, gps_lat=(gps or {}).get("lat"), gps_lng=(gps or {}).get("lng"), gps_accuracy_m=_accuracy(gps))
         col.allocations = [{"invoice": str(inv.pk), "number": inv.number, "amount": str(amt)} for inv, amt in allocs]
         for inv, amt in allocs:

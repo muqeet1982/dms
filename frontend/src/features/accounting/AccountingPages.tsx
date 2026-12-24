@@ -412,6 +412,8 @@ export function PaymentFormPage() {
     if (!form.amount || (form.partner_type !== "other" && !form.partner_id)) return toast.error("Partner and amount are required");
     if (!form.money) return toast.error(form.direction === "in" ? "Pick where the money went — a cash or bank account" : "Pick where the money came from — a cash or bank account");
     if (tooMuchOnBills) return toast.error(`The bills take ${money(allocated)}, more than the ${money(budget)} paid.`);
+    // a settlement discount lets go money NOT received: with money still on no invoice one of the two is wrong (TDN-RCPT-00700)
+    if (settledTotal > 0.004 && budget - allocated > 0.005) return toast.error(`${money(budget - allocated)} of this receipt is on no invoice. Lower the amount received, or put it on the invoice instead of a settlement discount.`);
     if (onNoBill > 1 && !paidAhead) return toast.error(`${money(onNoBill)} is on no bill. ${billsAmount > 0 ? `Set the amount to ${money(billsAmount)}, or keep it as an advance.` : "Keep it as an advance, or change the amount."}`);
     const documentType = form.partner_type === "customer" ? "sales_invoice" : "purchase_bill";
     const allocations = Object.entries(alloc).filter(([, v]) => Number(v) > 0).map(([document_id, amount]) => {

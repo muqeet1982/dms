@@ -153,3 +153,29 @@ def test_the_sales_reports_take_it_off_net_sales_as_the_income_statement_does(ap
         assert D(row["sales"]) - D(row["returns"]) - D(row["settlement"]) == D(row["net_sales"]), key
         assert D(t["gross_margin"]) == gp, (key, t["gross_margin"], gp)
     assert data["column_labels"]["settlement"] == "Settlement Discount"
+
+
+def test_no_discount_while_money_of_the_receipt_is_on_no_invoice(api, tenant, billed):
+    """TDN-RCPT-00700 (3 Dec 2026): 4,582.80 booked, 4,560 on the bill, 22.80 let go — the shop paid 4,560. Owner, 25 Dec: "add
+    check so do not happen again"."""
+    cust, inv = billed
+    a = {"document_type": "sales_invoice", "document_id": inv["id"], "amount": "146", "settlement": "4"}
+    r = api.post("/api/v1/accounting/payments", {"cash_account": cash_id(api), "direction": "in", "partner_type": "customer", "partner_id": str(cust.id), "amount": "150",
+                                                 "method": "cash", "allocations": [a]}, format="json")
+    assert r.status_code == 400 and r.data["type"] == "settlement_money_left" and "4.00 of this receipt is on no invoice" in r.data["detail"], r.data
+    assert D(api.get(f"/api/v1/invoices/{inv['id']}").data["balance"]) == 150, "a refused receipt changed nothing"
+    # the same on an edit, and when closing the bill later with money still on the receipt
+    pay = _receive(api, cust, inv, "146").data
+    r = api.post(f"/api/v1/accounting/payments/{pay['id']}/edit", {"amount": "150", "money_account": f"cash:{cash_id(api)}", "allocations": [a]}, format="json")
+    assert r.status_code == 400 and r.data["type"] == "settlement_money_left", r.data
+    assert api.post(f"/api/v1/accounting/payments/{pay['id']}/edit", {"amount": "146", "money_account": f"cash:{cash_id(api)}", "allocations": [a]}, format="json").status_code == 200
+    assert _books(tenant, "settlement_discount") == D("4")
+
+
+def test_closing_later_refused_while_the_receipt_has_money_on_no_invoice(api, billed):
+    cust, inv = billed
+    a = {"document_type": "sales_invoice", "document_id": inv["id"], "amount": "146"}
+    api.post("/api/v1/accounting/payments", {"cash_account": cash_id(api), "direction": "in", "partner_type": "customer", "partner_id": str(cust.id), "amount": "156",
+                                             "method": "cash", "allocations": [a]}, format="json")       # 10 on no invoice, 4 still due
+    r = api.post(f"/api/v1/invoices/{inv['id']}/settle-remaining", {}, format="json")
+    assert r.status_code == 400 and r.data["type"] == "settlement_money_left", r.data

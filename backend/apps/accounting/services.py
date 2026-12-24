@@ -961,7 +961,19 @@ class PaymentService:
                 doc.settled_amount = (doc.settled_amount or 0) + settle
                 doc.save(update_fields=["settled_amount"])
             remaining -= amt
+        PaymentService._no_discount_with_money_left(allocations, remaining)
         return remaining
+
+    @staticmethod
+    def _no_discount_with_money_left(allocations, remaining):
+        """
+        A settlement discount lets go money NOT received. With money of the receipt still on no invoice one of the two is
+        wrong (TDN-RCPT-00700, 3 Dec 2026: 4,582.80 booked, 4,560 on the bill, 22.80 let go — the shop paid 4,560; owner
+        25 Dec: "add check so do not happen again").
+        """
+        if remaining > Decimal("0.01") and any(q4(a.get("settlement") or 0) > 0 for a in allocations):
+            raise DomainError(f"{remaining:,.2f} of this receipt is on no invoice. Lower the amount received, or put it on the invoice instead of a settlement discount.",
+                              code="settlement_money_left", status_code=400)
 
     @staticmethod
     @transaction.atomic
@@ -1113,6 +1125,9 @@ class PaymentService:
         pay = alloc.payment
         if pay.method == "cheque" and pay.cheque_status != "cleared":
             raise DomainError(f"{pay.number} is a cheque not cleared yet — settle once it clears.", code="settlement_cheque", status_code=400)
+        if (pay.unallocated or 0) > Decimal("0.01"):
+            raise DomainError(f"{pay.number} still has {pay.unallocated:,.2f} on no invoice. Put it on {inv.number} instead of a settlement discount.",
+                              code="settlement_money_left", status_code=400)
         limit = Decimal(str(get_current_tenant().setting("settlement_discount_limit") or 0))
         if left > limit and not over_limit_allowed:
             raise DomainError(f"A settlement discount above Rs {limit:,.0f} needs the owner or the right to allow it.", code="settlement_over_limit", status_code=403)
