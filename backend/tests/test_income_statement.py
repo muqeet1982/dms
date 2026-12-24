@@ -192,3 +192,48 @@ def test_other_reports_still_print_their_totals_underneath(api, excel_on):
     # by the name the screen gives them, not "total_debit" (16 Dec 2026)
     under = [line.split(",")[0] for line in text.split("\r\n\r\n")[-1].splitlines()]
     assert len(under) == len(totals) and not any("_" in name for name in under)
+
+
+def _sale_doc(tenant, kind, *lines):
+    """A journal posted by a sales invoice or credit note: lines (account code, debit, credit), cash takes the rest."""
+    import uuid
+
+    from apps.accounting.models import Account
+    from apps.accounting.services import Line, PostingService, account_for
+
+    doc = type(kind, (), {"pk": uuid.uuid4(), "number": f"{kind}-T"})()
+    with tenant_context(tenant, tenant.owner):
+        out = []
+        for code, debit, credit in lines:
+            out += [Line(Account.objects.get(code=code), debit=D(debit), credit=D(credit)), Line(account_for("cash"), debit=D(credit), credit=D(debit))]
+        return PostingService.post(out, memo="test", source=doc)
+
+
+def test_sales_tax_stays_in_revenue_and_gross_profit_and_comes_off_before_net_profit(api, tenant):
+    """Owner, 24 Dec 2026: "do not remove tax in income statement". A tax invoice books its sale without the tax and
+    its cost with it, so every tax invoice read as a loss. The tax now stays in sales and gross profit; one line takes
+    it off above the net profit, which is still what the books say. A payment to FBR is not a sale."""
+    from apps.accounting.services import PostingService
+
+    _sale_doc(tenant, "SalesInvoice", ("4-01-001-0001", "0", "800"), ("2-01-002-0001", "0", "200"), ("5-01-001-0001", "900", "0"))
+    _sale_doc(tenant, "CreditNote", ("4-01-001-0002", "80", "0"), ("2-01-002-0001", "20", "0"))
+    gone = _sale_doc(tenant, "SalesInvoice", ("4-01-001-0001", "0", "40"), ("2-01-002-0001", "0", "10"))
+    with tenant_context(tenant, tenant.owner):
+        PostingService.reverse(gone)
+    _post(tenant, ("2-01-002-0001", "150", "0"))  # paid to FBR by hand
+
+    data = _statement(api)
+    revenue = [r["name"] for r in data["rows"][: [r["name"] for r in data["rows"]].index("Total Revenue")] if r["kind"] == "account"]
+    assert revenue == ["Sales – Products", "Sales Returns", "Sales Tax"]
+    amount = {r["name"]: D(r["amount"]) for r in data["rows"] if r["kind"] != "heading"}
+    assert amount["Sales Tax"] == D("180"), "200 charged, 20 taken back, the reversed 10 cancels itself, the payment is no sale"
+    assert amount["Total Revenue"] == D("900") and amount["Gross Profit"] == D("0"), "800 - 80 + 180 - 900 cost"
+    assert amount["Less: Sales Tax"] == D("180")
+    assert amount["Net Loss"] == D("180"), "the books: 800 - 80 - 900"
+    names = [r["name"] for r in data["rows"] if r["kind"] != "account"]
+    assert names[-2:] == ["Less: Sales Tax", "Net Profit"] or names[-2:] == ["Less: Sales Tax", "Net Loss"]
+    t = data["totals"]
+    assert D(t["sales_tax"]) == D("180") and D(t["net_profit"]) == D("-180")
+    assert D(t["net_profit"]) == D(t["income"]) - D(t["expenses"])
+    sheet = api.get("/api/v1/reports/balance_sheet").data
+    assert D(sheet["totals"]["assets"]) == D(sheet["totals"]["liabilities_and_equity"])

@@ -2,7 +2,7 @@
 from collections import defaultdict
 from decimal import Decimal
 
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.utils import timezone
 
 from .models import GL_LIVE, Account, JournalEntry, JournalLine
@@ -146,6 +146,39 @@ _EXPENSE_SECTIONS = {
 }
 
 
+# the taxes that sit INSIDE the T.P: GST and the FBR taxes beside it. Not the 236G/236H advance income tax, which is
+# charged on top of the grand total, and not the sales tax a customer withholds (the output tax already holds all of it)
+_SALES_TAX_ROLES = ("tax1_out", "tax2_out", "fed_out", "extra_tax_out", "further_tax_out")
+
+
+def _sales_tax(date_from, date_to, cost_centre):
+    """The sales tax the period's invoices charged, less what their credit notes took back.
+
+    A tax invoice books the T.P less its tax as the sale and the tax as owed to FBR, while its cost is Keune's full
+    price: so tax came off the sale and not off the cost, and every tax invoice read as a loss. The owner, 24 Dec 2026:
+    "do not remove tax in income statement" — sales and gross profit keep this tax, and one line takes it off just
+    above the net profit, which stays what the books say. Only what invoices and credit notes posted counts, with
+    their reversals; a payment to FBR or a hand-made voucher on the tax account is not a sale."""
+    from apps.catalog.models import TaxType
+
+    from .models import PostingRule
+
+    accounts = set(PostingRule.objects.filter(role__in=_SALES_TAX_ROLES).values_list("account_id", flat=True))
+    accounts |= set(TaxType.objects.exclude(output_account=None).values_list("output_account_id", flat=True))
+    sales = JournalEntry.objects.filter(source_type__in=("SalesInvoice", "CreditNote"))
+    qs = JournalLine.objects.filter(entry__status__in=GL_LIVE, account_id__in=accounts).filter(
+        Q(entry__in=sales) | Q(entry__in=sales.exclude(reversed_by_entry=None).values("reversed_by_entry")))
+    if date_from:
+        qs = qs.filter(entry__date__gte=date_from)
+    if date_to:
+        qs = qs.filter(entry__date__lte=date_to)
+    if cost_centre:
+        # the tax line carries no cost centre; the sale beside it in the same journal does
+        qs = qs.filter(entry__in=JournalLine.objects.filter(cost_centre_id=cost_centre).values("entry_id"))
+    r = qs.aggregate(d=Sum("debit"), c=Sum("credit"))
+    return (r["c"] or Z) - (r["d"] or Z)
+
+
 def _income_statement(date_from, date_to, cost_centre, closing=False):
     """
     One period's income statement as rows in reading order (owner, 5 Nov 2026): revenue less cost of sales is the gross
@@ -155,6 +188,9 @@ def _income_statement(date_from, date_to, cost_centre, closing=False):
     An account belongs to the head it SITS UNDER in the chart, not the one its code looks like: TDN's Packing Material
     reads 5-01-007-0001 but sits under Selling & Distribution. Other income is not revenue, so it stays out of the gross
     profit and comes in just above the net profit, which is unchanged: all income less all expenses.
+
+    Revenue holds the sales tax of the period's tax invoices and "Less: Sales Tax" takes it off before the net profit
+    (owner, 24 Dec 2026; see _sales_tax).
     """
     bal = _balances(date_from, date_to, cost_centre, closing=closing)
     accounts = list(Account.objects.filter(type__in=["income", "expense"]).order_by("code"))
@@ -183,17 +219,19 @@ def _income_statement(date_from, date_to, cost_centre, closing=False):
 
     rows = []
 
-    def section(heading, title, lines):
-        total = sum((v for _a, v in lines), Z)
+    def section(heading, title, lines, extra=()):
+        total = sum((v for _a, v in lines), Z) + sum((v for _n, v in extra), Z)
         rows.append({"code": "", "name": f"{heading}{title}", "amount": "", "level": 1, "is_group": True, "kind": "heading"})
         rows.extend({"account_id": str(a.id), "code": a.code, "name": a.name, "amount": str(v), "level": 2, "is_group": False, "kind": "account", "type": a.type} for a, v in lines)
+        rows.extend({"code": "", "name": n, "amount": str(v), "level": 2, "is_group": False, "kind": "account"} for n, v in extra)
         rows.append({"code": "", "name": f"Total {title}", "amount": str(total), "level": 1, "is_group": True, "kind": "subtotal"})
         return total
 
     def result(kind, profit, loss, value):
         rows.append({"code": "", "name": profit if value >= 0 else loss, "amount": str(abs(value)), "level": 1, "is_group": True, "kind": kind})
 
-    revenue_total = section("", "Revenue", revenue)
+    sales_tax = _sales_tax(date_from, date_to, cost_centre)
+    revenue_total = section("", "Revenue", revenue, [("Sales Tax", sales_tax)] if sales_tax else ())
     cost_total = section("Less: ", "Cost of Sales", cost)
     gross = revenue_total - cost_total
     result("profit", "Gross Profit", "Gross Loss", gross)
@@ -203,14 +241,17 @@ def _income_statement(date_from, date_to, cost_centre, closing=False):
     other_expenses = sum((section("Less: ", title, other_lines[(code, title)]) for code, title in sorted(other_lines)), Z)
     other_income_total = section("Add: ", "Other Income", other_income) if other_income else Z
 
+    if sales_tax:
+        rows.append({"code": "", "name": "Less: Sales Tax", "amount": str(sales_tax), "level": 1, "is_group": True, "kind": "subtotal"})
+
     expense_total = sum(named.values(), Z) + other_expenses
-    net = gross - expense_total + other_income_total
+    net = gross - expense_total + other_income_total - sales_tax
     result("net", "Net Profit", "Net Loss", net)
     totals = {
         "revenue": str(revenue_total), "cost_of_sales": str(cost_total), "gross_profit": str(gross),
         **{key: str(named.get(key, Z)) for key, _title in _EXPENSE_SECTIONS.values()},
-        "other_expenses": str(other_expenses), "other_income": str(other_income_total),
-        "income": str(revenue_total + other_income_total), "expenses": str(cost_total + expense_total), "net_profit": str(net),
+        "other_expenses": str(other_expenses), "other_income": str(other_income_total), "sales_tax": str(sales_tax),
+        "income": str(revenue_total + other_income_total), "expenses": str(cost_total + expense_total + sales_tax), "net_profit": str(net),
     }
     return rows, totals
 
