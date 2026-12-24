@@ -33,7 +33,7 @@ export function DashboardPage() {
         {d.cash && <div className={cc}><StatCard label="Cash in hand" value={money(d.cash.in_hand, 0)} icon="ti-wallet" color="info" sub={`with reps: ${money(d.cash.with_reps, 0)} · collected today ${money(d.cash.collected_today, 0)}`} to="/app/accounting" /></div>}
         {d.cash && <><div className={cc}><StatCard label="Receivables" value={money(d.cash.receivables, 0)} icon="ti-receipt" color="purple" sub={<span className="text-danger">overdue {money(d.cash.receivables_overdue, 0)}</span>} to="/app/sales/invoices?open=1" /></div>
           <div className={cc}><StatCard label="Payables" value={money(d.cash.payables, 0)} icon="ti-building-factory-2" color="secondary" to="/app/purchasing/bills" /></div></>}
-        {d.trips && <div className={cc}><StatCard label="Trips out for delivery" value={d.trips.out} icon="ti-truck-delivery" color="primary" sub={`${d.trips.planned} planned · ${d.trips.to_close} to close`} to="/app/delivery/trips?active=1" /></div>}
+        {d.trips && <div className={cc}><StatCard label="Trips out for delivery" value={d.trips.out} icon="ti-truck-delivery" color="primary" sub={`${d.trips.planned} planned`} to="/app/delivery/trips?active=1" /></div>}
         {d.inventory && <div className={cc}><StatCard label="Stock alerts" value={d.inventory.low_stock + d.inventory.expiring + d.inventory.expired + d.inventory.negative} icon="ti-alert-triangle" color="danger" sub={`${d.inventory.low_stock} low · ${d.inventory.expiring} expiring · ${d.inventory.expired} expired`} to="/app/inventory/alerts" /></div>}
         </div></div>
         {d.stock && <div className="col-xl-4"><StockPanel s={d.stock} /></div>}
