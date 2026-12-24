@@ -81,10 +81,10 @@ def test_the_columns_add_up_as_printed(api, tenant, shop):
     _sup, v, cust = shop
     _invoice(tenant, cust, v, "5")
     data = api.get("/api/v1/reports/sales_by_customer").data
-    assert data["columns"] == ["label", "qty", "sales", "delivered_sale", "awaiting_delivery", "returns", "net_sales", "company_share", "cogs", "gross_margin", "margin_pct", "invoices"]
+    assert data["columns"] == ["label", "qty", "sales", "delivered_sale", "awaiting_delivery", "returns", "settlement", "net_sales", "company_share", "cogs", "gross_margin", "margin_pct", "invoices"]
     assert data["column_labels"]["margin_pct"] == "Margin %"
     r = data["rows"][0]
-    assert D(r["sales"]) - D(r["returns"]) == D(r["net_sales"]) and D(r["net_sales"]) + D(r["company_share"]) - D(r["cogs"]) == D(r["gross_margin"])
+    assert D(r["sales"]) - D(r["returns"]) - D(r["settlement"]) == D(r["net_sales"]) and D(r["net_sales"]) + D(r["company_share"]) - D(r["cogs"]) == D(r["gross_margin"])
 
 
 def test_a_discount_the_company_does_not_fund_is_all_ours(api, tenant, shop):

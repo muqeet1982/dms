@@ -138,3 +138,18 @@ def test_closing_needs_a_receipt_and_keeps_to_the_limit(api, tenant, billed):
             PaymentService.settle_remaining(SalesInvoice.objects.get(pk=inv["id"]))
         assert e.value.detail.code == "settlement_over_limit"
     assert api.post(f"/api/v1/invoices/{inv['id']}/settle-remaining", {}, format="json").status_code == 200, "the owner may"
+
+
+def test_the_sales_reports_take_it_off_net_sales_as_the_income_statement_does(api, tenant, billed):
+    """25 Dec 2026: the income statement takes the settlement discount off revenue; the sales reports did not, and their
+    margin read above its gross profit. Now Net Sales = Total Sale − Returns − Settlement Discount, on the receipt's date."""
+    cust, inv = billed
+    assert _receive(api, cust, inv, "146", "4").status_code == 201
+    gp = D(api.get("/api/v1/reports/profit_and_loss").data["totals"]["gross_profit"])
+    for key in ("sales_by_customer", "sales_by_product", "sales_by_brand", "sales_by_supplier", "product_by_rep"):
+        data = api.get(f"/api/v1/reports/{key}").data
+        row, t = data["rows"][0], data["totals"]
+        assert D(row["settlement"]) == D("4") == D(t["settlement"]), key
+        assert D(row["sales"]) - D(row["returns"]) - D(row["settlement"]) == D(row["net_sales"]), key
+        assert D(t["gross_margin"]) == gp, (key, t["gross_margin"], gp)
+    assert data["column_labels"]["settlement"] == "Settlement Discount"

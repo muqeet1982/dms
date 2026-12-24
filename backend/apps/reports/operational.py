@@ -177,7 +177,7 @@ def _sales_totals(out, keys):
     return {**totals, "margin_pct": pct} if pct else totals
 
 
-MARGIN_LABELS = {"qty": "Net Qty", "sales": "Total Sale", "delivered_sale": "Delivered Sale", "awaiting_delivery": "Awaiting Delivery", "net_sales": "Net Sales", "cogs": "COGS", "margin_pct": "Margin %"}
+MARGIN_LABELS = {"settlement": "Settlement Discount", "qty": "Net Qty", "sales": "Total Sale", "delivered_sale": "Delivered Sale", "awaiting_delivery": "Awaiting Delivery", "net_sales": "Net Sales", "cogs": "COGS", "margin_pct": "Margin %"}
 
 
 def _group(rows, key_fn, label_fn, extra_fn=None):
@@ -204,7 +204,48 @@ def _group(rows, key_fn, label_fn, extra_fn=None):
         r["invoices"].add(l.invoice_id)
     result = [{"key": str(k), "label": r["label"], "qty": str(r["qty"]), "sales": str(r["sales"]), "delivered_sale": str(r["sales"] - r["waiting"]), "awaiting_delivery": str(r["waiting"]),
                "company_share": str(r["share"]), "cogs": str(r["cogs"]), "invoices": len(r["invoices"]), **r.get("extra", {})} for k, r in out.items()]
-    return {"columns": [], "rows": result, "totals": {}}   # columns, margin and totals come once the returns are off (_net_of_returns)
+    # columns, margin and totals come once the returns are off (_net_of_returns), which also keys the settlement discounts
+    # by these same functions and takes them out of the result again
+    return {"columns": [], "rows": result, "totals": {}, "_line_key": (key_fn, label_fn, extra_fn)}
+
+
+def _settled(line_key, date_from, date_to, by_type, keep_sale=None):
+    """
+    The few rupees let go on receipts to close bills (Settlement Discount), by the receipt's date as the books post them,
+    each bill's amount split over its lines by what they sold for: {row key: [amount, label, extra]}. The income statement
+    takes them off revenue (a discount for paying is less sale), so the reports' net sales and margin do too, and the two
+    agree (owner, 25 Dec 2026: "do what is correct way and recommanded way"). A cancelled receipt's is gone with it.
+    `by_type`: the report's own filters, written for return lines; `keep_sale(invoice line)`: the report's own choice.
+    """
+    from apps.accounting.models import PaymentAllocation
+    from apps.sales.models import SalesInvoiceLine
+
+    key_fn, label_fn, extra_fn = line_key
+    allocations = _window(PaymentAllocation.objects.filter(settlement__gt=0, document_type="sales_invoice").exclude(payment__status="cancelled"), "payment__date", date_from, date_to)
+    by_bill = {k: v for k, v in allocations.values_list("document_id").annotate(s=Sum("settlement")).values_list("document_id", "s") if v}
+    if not by_bill:
+        return {}
+    keep = keeps_tax()
+    whole = defaultdict(lambda: Z)
+    for l in SalesInvoiceLine.objects.filter(invoice_id__in=list(by_bill)):
+        whole[str(l.invoice_id)] += _net_sales(l, keep)
+    filters = {k.replace("credit_note__", "invoice__"): v for k, v in by_type.items()}
+    lines = (SalesInvoiceLine.objects.filter(invoice_id__in=list(by_bill), invoice__status__in=SOLD).filter(scope.invoice_q("invoice__")).filter(scope.lines_q()).filter(**filters)
+             .select_related("invoice", "variant", "variant__product", "variant__product__brand", "variant__product__supplier", "invoice__customer", "invoice__customer__territory",
+                             "invoice__customer__route__territory", "invoice__order", *SALE_PERSON_RELATED))
+    out = {}
+    for l in lines:
+        if keep_sale is not None and not keep_sale(l):
+            continue
+        bill = str(l.invoice_id)
+        if not whole[bill]:
+            continue
+        k = str(key_fn(l))
+        got = out.setdefault(k, [Z, label_fn(l), extra_fn(l) if extra_fn is not None else {}])
+        got[0] += by_bill[bill] * _net_sales(l, keep) / whole[bill]
+    for got in out.values():
+        got[0] = _q4(got[0])   # to the books' four places: the split left 28 of them
+    return out
 
 
 def sales_by_product(date_from=None, date_to=None, product=None, **_):
@@ -239,7 +280,7 @@ def sales_by_supplier(date_from=None, date_to=None, **_):
     return _with_returns(out, date_from, date_to, maker)
 
 
-def _net_of_returns(out, date_from, date_to, by_type, key_of=None, blank=None, keep=None, on_invoices=False, each=None):
+def _net_of_returns(out, date_from, date_to, by_type, key_of=None, blank=None, keep=None, on_invoices=False, each=None, keep_sale=None):
     """
     Returns in the same period, by credit-note date (as the ledger's Sales Returns), taken off each row's sales: Returns
     and Net Sales, the returned qty off Qty, the returned goods' cost off COGS and the company's share of their discount off
@@ -251,6 +292,9 @@ def _net_of_returns(out, date_from, date_to, by_type, key_of=None, blank=None, k
     `on_invoices`: the returns on the period's invoices instead, whenever they came back (a return with no invoice still by
     its own date), so every column of a report is about the same invoices — Sales by Sale Person (owner, 3 Dec 2026).
     `each(line, value)` sees every return line with its value before tax.
+
+    The period's settlement discounts come off Net Sales as well, in a column of their own (_settled; `keep_sale` picks
+    the sale lines as `keep` picks the return lines), so Net Sales = Total Sale − Returns − Settlement Discount.
     """
     from apps.sales.models import CreditNoteLine
 
@@ -293,19 +337,28 @@ def _net_of_returns(out, date_from, date_to, by_type, key_of=None, blank=None, k
             b["cost"] += l.qty * l.unit_cost
         b["qty"] += l.qty
         b["name"] = name
+    line_key = out.pop("_line_key", None)
+    settled = _settled(line_key, date_from, date_to, by_type, keep_sale) if line_key is not None else {}
     have = {r["key"] for r in out["rows"]}
+    blank_row = lambda k, name, extra: {"key": k, "label": name, "qty": "0", "sales": "0", "delivered_sale": "0", "awaiting_delivery": "0", "company_share": "0", "cogs": "0", "invoices": 0, **extra, **(blank or {})}  # noqa: E731
     for k, b in back.items():
         if k not in have:
-            out["rows"].append({"key": k, "label": b["name"], "qty": "0", "sales": "0", "delivered_sale": "0", "awaiting_delivery": "0", "company_share": "0", "cogs": "0", "invoices": 0, **b["extra"], **(blank or {})})
-    exact = {"net_sales": Z, "company_share": Z, "cogs": Z, "gross_margin": Z}
+            out["rows"].append(blank_row(k, b["name"], b["extra"]))
+            have.add(k)
+    for k, (_amount, name, extra) in settled.items():
+        if k not in have:
+            out["rows"].append(blank_row(k, name, extra))
+            have.add(k)
+    exact = {"net_sales": Z, "company_share": Z, "cogs": Z, "gross_margin": Z, "settlement": Z}
     for r in out["rows"]:
         b = back.get(r["key"], {"value": Z, "share": Z, "cost": Z, "qty": Z})
-        net, share, cogs = Decimal(r["sales"]) - b["value"], Decimal(r["company_share"]) - b["share"], Decimal(r["cogs"]) - b["cost"]
-        for k, v in (("net_sales", net), ("company_share", share), ("cogs", cogs), ("gross_margin", net + share - cogs)):
+        let_go = settled.get(r["key"], [Z])[0]
+        net, share, cogs = Decimal(r["sales"]) - b["value"] - let_go, Decimal(r["company_share"]) - b["share"], Decimal(r["cogs"]) - b["cost"]
+        for k, v in (("net_sales", net), ("company_share", share), ("cogs", cogs), ("gross_margin", net + share - cogs), ("settlement", let_go)):
             exact[k] += v
         net, share, cogs = _no_crumbs(net), _no_crumbs(share), _no_crumbs(cogs)
         margin = net + share - cogs
-        r.update({"returns": str(b["value"]), "net_sales": str(net), "qty": str(Decimal(r["qty"]) - b["qty"]), "company_share": str(share), "cogs": str(cogs),
+        r.update({"returns": str(b["value"]), "settlement": str(_q4(let_go)), "net_sales": str(net), "qty": str(Decimal(r["qty"]) - b["qty"]), "company_share": str(share), "cogs": str(cogs),
                   "gross_margin": str(margin), "margin_pct": _margin_pct(margin, net)})
     out["rows"].sort(key=lambda r: -Decimal(r["net_sales"]))
     out["exact"] = exact
@@ -313,8 +366,8 @@ def _net_of_returns(out, date_from, date_to, by_type, key_of=None, blank=None, k
 
 # Total Sale = Delivered Sale + Awaiting Delivery, and Total Sale − Returns = Net Sales, on every sales report (owner, 17 Dec 2026:
 # "total sale and sale what actually delivered and what is pending … in these 3 and other reports as well")
-SALES_COLUMNS = ["label", "qty", "sales", "delivered_sale", "awaiting_delivery", "returns", "net_sales", "company_share", "cogs", "gross_margin", "margin_pct", "invoices"]
-SALES_TOTALS = ("sales", "delivered_sale", "awaiting_delivery", "returns", "net_sales", "company_share", "cogs", "gross_margin")
+SALES_COLUMNS = ["label", "qty", "sales", "delivered_sale", "awaiting_delivery", "returns", "settlement", "net_sales", "company_share", "cogs", "gross_margin", "margin_pct", "invoices"]
+SALES_TOTALS = ("sales", "delivered_sale", "awaiting_delivery", "returns", "settlement", "net_sales", "company_share", "cogs", "gross_margin")
 
 
 def _with_returns(out, date_from, date_to, key_of, by_type=None):
@@ -487,7 +540,7 @@ def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
             elif inv.pk not in counted:
                 older[rep] += came
 
-    _net_of_returns(out, date_from, date_to, by_type={}, each=took_back, keep=lambda l: shows(l.credit_note.invoice),
+    _net_of_returns(out, date_from, date_to, by_type={}, each=took_back, keep=lambda l: shows(l.credit_note.invoice), keep_sale=lambda l: shows(l.invoice),
                     key_of=lambda l: (str(_sale_person(l.credit_note.invoice)[0]), person(l.credit_note.invoice)) if l.credit_note.invoice_id else ("None", "No Sale Person"),
                     blank={})
     exact = out.pop("exact", {})
@@ -569,7 +622,8 @@ def product_by_rep(date_from=None, date_to=None, rep=None, **_):
     _net_of_returns(out, date_from, date_to, by_type={},   # by the day the goods came back, as Sales by Sale Person (6 Dec 2026)
                     key_of=lambda l: (f"{person(l.credit_note.invoice)[0]}|{l.variant_id}", l.variant.name,
                                       {"sale_person": called(l.credit_note.invoice), "codes": codes(l.variant), "item_code": l.variant.product.item_code}),
-                    keep=(lambda l: str(person(l.credit_note.invoice)[0]) == str(rep)) if rep else None)
+                    keep=(lambda l: str(person(l.credit_note.invoice)[0]) == str(rep)) if rep else None,
+                    keep_sale=(lambda l: str(person(l.invoice)[0]) == str(rep)) if rep else None)
     # the biggest seller first, each one's best product first (owner, 27 Nov 2026): by name, Aliza Saleem — whose one sale this
     # month all came back — led the report, and its first rows read Returns = Sales
     by_person = defaultdict(lambda: Z)

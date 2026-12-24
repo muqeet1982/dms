@@ -651,6 +651,8 @@ class SalesInvoiceViewSet(ExportableMixin, mixins.UpdateModelMixin, viewsets.Rea
         what is on the books: a draft is not a sale yet. With a date range the sales card is that period's, else this
         month's.
         """
+        from apps.reports.operational import invoice_sale
+
         qs = SalesInvoice.objects.filter(pk__in=self.filter_queryset(self.get_queryset()).order_by().values("pk"))
         today = timezone.localdate()
         open_qs = qs.filter(status__in=["posted", "partially_paid", "overdue"])
@@ -662,7 +664,8 @@ class SalesInvoiceViewSet(ExportableMixin, mixins.UpdateModelMixin, viewsets.Rea
             sales = sales.filter(date__gte=today.replace(day=1))
         return Response({"open_count": open_qs.count(), "outstanding": str((agg["t"] or 0) - (agg["p"] or 0)), "overdue": str((ov["t"] or 0) - (ov["p"] or 0)),
                          "overdue_count": open_qs.filter(past_due_q(today)).count(),
-                         "month_sales": str(sales.aggregate(s=Sum("total"))["s"] or 0), "period": period})
+                         # the sales reports' and the dashboard's figure: no 236G advance income tax, which is FBR's (25 Dec 2026)
+                         "month_sales": str(sales.aggregate(s=Sum(invoice_sale()))["s"] or 0), "period": period})
 
 
 class CreditNoteViewSet(DocumentViewSet):

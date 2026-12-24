@@ -208,7 +208,13 @@ class TenantDashboardView(APIView):
             sale = Sum(invoice_sale())
             this_m = inv.filter(date__gte=month_start).aggregate(s=sale)["s"] or Decimal("0")
             last_m = inv.filter(date__gte=last_month_start, date__lt=month_start).aggregate(s=sale)["s"] or Decimal("0")
-            data["sales"] = {"month": str(this_m), "last_month": str(last_m), "change_pct": str(((this_m - last_m) / last_m * 100).quantize(Decimal("0.1")) if last_m else Decimal("0")), "today": str(inv.filter(date=today).aggregate(s=sale)["s"] or 0)}
+            # which sales: the Total Sale is every bill, the Delivered Sale those whose goods reached the shop, the rest is
+            # still Awaiting Delivery (owner, 25 Dec 2026: "make sure to mention ... same for dashboard as well")
+            from apps.sales.models import AWAITING_DELIVERY
+
+            waiting = inv.filter(date__gte=month_start, delivery_note__status__in=AWAITING_DELIVERY).aggregate(s=sale)["s"] or Decimal("0")
+            data["sales"] = {"month": str(this_m), "delivered": str(this_m - waiting), "awaiting_delivery": str(waiting), "last_month": str(last_m),
+                             "change_pct": str(((this_m - last_m) / last_m * 100).quantize(Decimal("0.1")) if last_m else Decimal("0")), "today": str(inv.filter(date=today).aggregate(s=sale)["s"] or 0)}
             data["sales_trend"] = [{"date": r["date"].isoformat(), "total": str(r["s"] or 0)} for r in inv.filter(date__gte=today - timezone.timedelta(days=29)).values("date").annotate(s=sale).order_by("date")]
         if can("delivery.view_all_trips"):
             data["trips"] = {"out": DeliveryTrip.objects.filter(status="out_for_delivery").count(), "planned": DeliveryTrip.objects.filter(status__in=["planned", "loading"], date__gte=today).count(), "to_close": DeliveryTrip.objects.filter(status="completed").count()}

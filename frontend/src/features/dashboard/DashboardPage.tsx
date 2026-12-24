@@ -27,7 +27,9 @@ export function DashboardPage() {
         <div className={d.stock ? "col-xl-8" : "col-12"}><div className="row g-3">
         {d.orders && <><div className={cc}><StatCard label="Orders inbox" value={d.orders.inbox} icon="ti-inbox" color="warning" sub="awaiting review / on hold" to="/app/sales/inbox" /></div>
           <div className={cc}><StatCard label="Orders today" value={d.orders.today} icon="ti-shopping-cart" color="primary" sub={`${d.orders.confirmed} confirmed · ${d.orders.dispatched} on the road`} to="/app/sales/orders" /></div></>}
-        {d.sales && <div className={cc}><StatCard label={`Sales this month (${cur})`} value={money(d.sales.month, 0)} icon="ti-cash" color="success" sub={<span className={Number(d.sales.change_pct) >= 0 ? "text-success" : "text-danger"}>{Number(d.sales.change_pct) >= 0 ? "▲" : "▼"} {Math.abs(Number(d.sales.change_pct))}% vs last month ({money(d.sales.last_month, 0)})</span>} to="/app/sales/invoices" /></div>}
+        {d.sales && <div className={cc}><StatCard label={`${labelCase("total sale this month")} (${cur})`} value={money(d.sales.month, 0)} icon="ti-cash" color="success" sub={<>
+          <div>{labelCase("delivered sale")} {money(d.sales.delivered, 0)} · {labelCase("awaiting delivery")} {money(d.sales.awaiting_delivery, 0)}</div>
+          <span className={Number(d.sales.change_pct) >= 0 ? "text-success" : "text-danger"}>{Number(d.sales.change_pct) >= 0 ? "▲" : "▼"} {Math.abs(Number(d.sales.change_pct))}% vs last month ({money(d.sales.last_month, 0)})</span></>} to="/app/sales/invoices" /></div>}
         {d.cash && <div className={cc}><StatCard label="Cash in hand" value={money(d.cash.in_hand, 0)} icon="ti-wallet" color="info" sub={`with reps: ${money(d.cash.with_reps, 0)} · collected today ${money(d.cash.collected_today, 0)}`} to="/app/accounting" /></div>}
         {d.cash && <><div className={cc}><StatCard label="Receivables" value={money(d.cash.receivables, 0)} icon="ti-receipt" color="purple" sub={<span className="text-danger">overdue {money(d.cash.receivables_overdue, 0)}</span>} to="/app/sales/invoices?open=1" /></div>
           <div className={cc}><StatCard label="Payables" value={money(d.cash.payables, 0)} icon="ti-building-factory-2" color="secondary" to="/app/purchasing/bills" /></div></>}
@@ -39,7 +41,7 @@ export function DashboardPage() {
       <div className="row g-3 mb-3">
         {d.sales && (
           <div className="col-xl-8">
-            <div className="card h-100"><div className="card-header d-flex align-items-center justify-content-between"><h5 className="card-title mb-0">Sales — last 30 days</h5><span className="text-muted fs-12">invoiced totals</span></div>
+            <div className="card h-100"><div className="card-header d-flex align-items-center justify-content-between"><h5 className="card-title mb-0">{labelCase("total sale")} — last 30 days</h5><span className="text-muted fs-12">{labelCase("delivered and awaiting delivery")}</span></div>
               <div className="card-body">
                 <Chart type="area" height={280} series={[{ name: "Sales", data: trend.map((t: any) => Number(t.total)) }]} options={{ chart: { toolbar: { show: false }, fontFamily: "Roboto" }, colors: ["#F26522"], stroke: { curve: "smooth", width: 2 }, fill: { type: "gradient", gradient: { opacityFrom: 0.35, opacityTo: 0.05 } }, dataLabels: { enabled: false }, xaxis: { categories: trend.map((t: any) => t.date.slice(5)), labels: { style: { fontSize: "11px" } } }, yaxis: { labels: { formatter: (v: number) => money(v, 0) } }, grid: { borderColor: "#f1f1f1" }, tooltip: { y: { formatter: (v: number) => `${cur} ${money(v)}` } } }} />
               </div></div>
@@ -76,7 +78,7 @@ export function DashboardPage() {
         )}
         {d.top_customers?.length > 0 && (
           <div className="col-xl-4">
-            <div className="card h-100"><div className="card-header"><h5 className="card-title mb-0">Top customers this month</h5></div>
+            <div className="card h-100"><div className="card-header"><h5 className="card-title mb-0">Top customers this month ({labelCase("total sale")})</h5></div>
               <div className="card-body p-0"><table className="table table-sm mb-0 fs-13"><tbody>{d.top_customers.map((c: any, i: number) => <tr key={i}><td>{c.name}</td><td className="num fw-medium">{money(c.total, 0)}</td></tr>)}</tbody></table></div></div>
           </div>
         )}
