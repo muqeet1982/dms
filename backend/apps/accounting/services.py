@@ -47,6 +47,27 @@ def account_or(role, fallback_role, document_type="*"):
     return account_for(fallback_role, document_type)
 
 
+SALES_TAX_PAID_NAME = "Sales Tax (Paid To Supplier)"
+
+
+def sales_tax_paid_account():
+    """The income account a tax invoice's sales tax goes to when the company pays that tax inside its supplier's price
+    (see PostingService.tax_paid_to_supplier). Made the first time it is needed, beside Sales, with its posting rule."""
+    rule = PostingRule.objects.filter(role="sales_tax_paid", document_type="*").select_related("account").first()
+    if rule is not None:
+        return rule.account
+    sales = account_for("sales")
+    prefix = f"{sales.parent.code}-" if sales.parent_id else ""
+    taken = set(Account.all_objects.filter(tenant_id=sales.tenant_id, code__startswith=prefix).values_list("code", flat=True))
+    n = 1
+    while f"{prefix}{n:04d}" in taken:
+        n += 1
+    acct = Account.objects.create(code=f"{prefix}{n:04d}", name=SALES_TAX_PAID_NAME, type="income", level=sales.level,
+                                  parent=sales.parent, is_system=True, allow_manual_posting=False)
+    PostingRule.objects.create(role="sales_tax_paid", document_type="*", account=acct)
+    return acct
+
+
 # the FBR taxes beside GST (owner 26 Oct 2026): (document field, role, fallback role, label). FED/Extra/Further
 # are owed to FBR like GST; WHT is the part of it the BUYER withholds and deposits — the seller's claim against
 # that deposit, so it is debited where the customer would otherwise have been.
@@ -270,6 +291,23 @@ class PostingService:
 
     # -------------------------------------------------------------------- sales
     @staticmethod
+    def tax_paid_to_supplier(taxes, number):
+        """Owner, 24 Dec 2026: "we do not pay tax to fbr because same tax we paying to keune". With the company's
+        `sales_tax_paid_to_supplier` on, the sales tax of a tax invoice (GST and the FBR taxes beside it, all inside
+        the T.P) is not owed to FBR: each tax line gets one that empties it, and the tax stays as income on Sales Tax
+        (Paid To Supplier), because the cost already holds the tax paid to the supplier. A credit note mirrors it. The
+        236G advance income tax (on top of the price) and the tax a customer withholds are not touched."""
+        tenant = get_current_tenant()
+        if not taxes or tenant is None or not tenant.setting("sales_tax_paid_to_supplier"):
+            return []
+        paid = sales_tax_paid_account()
+        out = []
+        for t in taxes:
+            out.append(Line(t.account, debit=t.credit, credit=t.debit, description=f"Sales tax paid to supplier {number}", tax_type=t.tax_type))
+            out.append(Line(paid, debit=t.debit, credit=t.credit, description=f"Sales tax paid to supplier {number}"))
+        return out
+
+    @staticmethod
     def post_sales_invoice(inv):
         ar = inv.customer.account or account_for("ar", "sales_invoice")
         lines = [Line(ar, debit=inv.total, description=f"Invoice {inv.number}", partner_type="customer", partner_id=inv.customer_id)]
@@ -290,6 +328,7 @@ class PostingService:
                 lines.append(Line(account_for("discount", "sales_invoice"), debit=own, description=f"Discount {inv.number} — own share"))
             if funded > 0:
                 lines.append(Line(account_for("manufacturer_incentive", "company_claim"), debit=funded, description=f"Discount {inv.number} — manufacturer share"))
+        taxes_from = len(lines)
         for idx, (amt, tt) in enumerate([(inv.tax1_total, inv.tax1_type), (inv.tax2_total, inv.tax2_type)]):
             if amt:
                 acct = (tt.output_account if tt and tt.output_account_id else None) or account_for(f"tax{idx + 1}_out", "sales_invoice")
@@ -298,6 +337,7 @@ class PostingService:
             amt = getattr(inv, field, 0) or 0
             if amt:
                 lines.append(Line(account_or(role, fallback, "sales_invoice"), credit=amt, description=f"{label} {inv.number}"))
+        lines += PostingService.tax_paid_to_supplier(lines[taxes_from:], inv.number)
         # advance income tax 236G/236H: collected from the customer with the invoice, owed to FBR (owner, 31 Oct 2026)
         if getattr(inv, "advance_tax_total", 0):
             lines.append(Line(account_for("advance_tax_out", "sales_invoice"), credit=inv.advance_tax_total,
@@ -330,6 +370,7 @@ class PostingService:
                 lines.append(Line(account_for("discount", "credit_note"), credit=own, description=f"Discount on returned goods {cn.number} — own share"))
             if funded > 0:
                 lines.append(Line(account_for("manufacturer_incentive", "company_claim"), credit=funded, description=f"Discount on returned goods {cn.number} — manufacturer share"))
+        taxes_from = len(lines)
         for idx, (amt, tt) in enumerate([(cn.tax1_total, cn.tax1_type), (cn.tax2_total, cn.tax2_type)]):
             if amt:
                 acct = (tt.output_account if tt and tt.output_account_id else None) or account_for(f"tax{idx + 1}_out", "credit_note")
@@ -338,6 +379,7 @@ class PostingService:
             amt = getattr(cn, field, 0) or 0
             if amt:
                 lines.append(Line(account_or(role, fallback, "credit_note"), debit=amt, description=f"{label} reversal {cn.number}"))
+        lines += PostingService.tax_paid_to_supplier(lines[taxes_from:], cn.number)
         if getattr(cn, "advance_tax_total", 0):
             lines.append(Line(account_for("advance_tax_out", "credit_note"), debit=cn.advance_tax_total,
                               description=f"Advance income tax reversed (236G/236H) {cn.number}"))

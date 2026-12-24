@@ -200,11 +200,16 @@ class TenantDashboardView(APIView):
         if can("sales.view_sales_order"):
             orders = SalesOrder.objects.all()
             data["orders"] = {"today": orders.filter(order_date=today).count(), "inbox": orders.filter(status__in=["submitted", "under_review", "on_hold", "on_hold_credit", "on_hold_stock"]).count(), "confirmed": orders.filter(status="confirmed").count(), "dispatched": orders.filter(status__in=["dispatched", "partially_delivered"]).count(), "by_status": dict(orders.filter(order_date__gte=month_start).values_list("status").annotate(c=Count("id")).values_list("status", "c"))}
-            inv = SalesInvoice.objects.exclude(status="cancelled")
-            this_m = inv.filter(date__gte=month_start).aggregate(s=Sum("total"))["s"] or Decimal("0")
-            last_m = inv.filter(date__gte=last_month_start, date__lt=month_start).aggregate(s=Sum("total"))["s"] or Decimal("0")
-            data["sales"] = {"month": str(this_m), "last_month": str(last_m), "change_pct": str(((this_m - last_m) / last_m * 100).quantize(Decimal("0.1")) if last_m else Decimal("0")), "today": str(inv.filter(date=today).aggregate(s=Sum("total"))["s"] or 0)}
-            data["sales_trend"] = [{"date": r["date"].isoformat(), "total": str(r["s"] or 0)} for r in inv.filter(date__gte=today - timezone.timedelta(days=29)).values("date").annotate(s=Sum("total")).order_by("date")]
+            # the sales reports' Total Sale: posted bills, after discount, with or without the tax as they count it (owner,
+            # 24 Dec 2026: "all profit and margin and report sale … should match in all report and also on dashboard")
+            from apps.reports.operational import SOLD, invoice_sale
+
+            inv = SalesInvoice.objects.filter(status__in=SOLD)
+            sale = Sum(invoice_sale())
+            this_m = inv.filter(date__gte=month_start).aggregate(s=sale)["s"] or Decimal("0")
+            last_m = inv.filter(date__gte=last_month_start, date__lt=month_start).aggregate(s=sale)["s"] or Decimal("0")
+            data["sales"] = {"month": str(this_m), "last_month": str(last_m), "change_pct": str(((this_m - last_m) / last_m * 100).quantize(Decimal("0.1")) if last_m else Decimal("0")), "today": str(inv.filter(date=today).aggregate(s=sale)["s"] or 0)}
+            data["sales_trend"] = [{"date": r["date"].isoformat(), "total": str(r["s"] or 0)} for r in inv.filter(date__gte=today - timezone.timedelta(days=29)).values("date").annotate(s=sale).order_by("date")]
         if can("delivery.view_all_trips"):
             data["trips"] = {"out": DeliveryTrip.objects.filter(status="out_for_delivery").count(), "planned": DeliveryTrip.objects.filter(status__in=["planned", "loading"], date__gte=today).count(), "to_close": DeliveryTrip.objects.filter(status="completed").count()}
         if can("inventory.view_stock"):
@@ -219,7 +224,9 @@ class TenantDashboardView(APIView):
             pay = PurchaseBill.objects.filter(status__in=["posted", "partially_paid"]).aggregate(t=Sum("total"), p=Sum("paid_amount"))
             data["cash"] = {"in_hand": str(cash), "with_reps": str(RepCollection.objects.filter(status="held_by_rep").aggregate(s=Sum("amount"))["s"] or 0), "receivables": str((rec["t"] or 0) - (rec["p"] or 0)), "receivables_overdue": str(sum((i.total - i.paid_amount for i in SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).filter(past_due_q(today))), Decimal("0"))), "payables": str((pay["t"] or 0) - (pay["p"] or 0)), "collected_today": str(Payment.objects.filter(direction="in", date=today, status="posted").aggregate(s=Sum("amount"))["s"] or 0)}
         if can("sales.view_sales_order"):
-            top = SalesInvoice.objects.filter(date__gte=month_start).exclude(status="cancelled").values("customer__name").annotate(s=Sum("total")).order_by("-s")[:5]
+            from apps.reports.operational import SOLD, invoice_sale
+
+            top = SalesInvoice.objects.filter(date__gte=month_start, status__in=SOLD).values("customer__name").annotate(s=Sum(invoice_sale())).order_by("-s")[:5]
             data["top_customers"] = [{"name": r["customer__name"], "total": str(r["s"])} for r in top]
         if m.supplier_rep_id:
             rep = m.supplier_rep

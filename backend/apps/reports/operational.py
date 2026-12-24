@@ -2,7 +2,7 @@
 from collections import defaultdict
 from decimal import Decimal
 
-from django.db.models import Count, F, Q, Sum
+from django.db.models import Count, DecimalField, ExpressionWrapper, F, Q, Sum
 from django.db.models.functions import TruncDay, TruncMonth
 from django.utils import timezone
 
@@ -55,9 +55,37 @@ def _supplier_part(model, parent, ids):
     return {k: (mine.get(k) or Z) / v for k, v in whole.items() if v}
 
 
-def _net_sales(l):
-    """What an invoice line sold for: its total without the taxes on it."""
+SOLD = ["posted", "partially_paid", "paid", "overdue", "returned"]
+_DOC_TAXES = ("tax1_total", "tax2_total", "fed_total", "extra_tax_total", "further_tax_total")
+
+
+def keeps_tax():
+    """Whether the sales tax on tax invoices is the company's own income: it pays that tax inside its supplier's price,
+    so its cost holds the tax and nothing is owed to FBR (owner, 24 Dec 2026: "cost of purchase is DP price including tax
+    which we pay to keune. and cost of sale is including tax. no tax to pay to fbr"). Then every sale figure keeps the
+    tax, as the books do (PostingService.tax_paid_to_supplier), so the reports, the dashboard and the income statement agree."""
+    from apps.core.tenancy import get_current_tenant
+
+    t = get_current_tenant()
+    return bool(t is not None and t.setting("sales_tax_paid_to_supplier"))
+
+
+def _net_sales(l, keep=None):
+    """What an invoice or credit note line sold for: its total without the taxes on it, or with them where the company
+    keeps the tax (keeps_tax). Never the 236G advance income tax, which is not on the line."""
+    if keeps_tax() if keep is None else keep:
+        return l.line_total
     return l.line_total - l.tax1_amount - l.tax2_amount - l.fed_amount - l.extra_tax_amount - l.further_tax_amount
+
+
+def invoice_sale(prefix=""):
+    """An invoice's sale for a database sum, the same figure as its lines' _net_sales: after discount, before or with its
+    taxes (keeps_tax), never the 236G advance income tax."""
+    e = F(f"{prefix}subtotal") - F(f"{prefix}discount")
+    if keeps_tax():
+        for k in _DOC_TAXES:
+            e = e + F(f"{prefix}{k}")
+    return ExpressionWrapper(e, output_field=DecimalField(max_digits=18, decimal_places=4))
 
 
 def _sale_person(inv):
@@ -160,6 +188,7 @@ def _group(rows, key_fn, label_fn, extra_fn=None):
     """
     out = defaultdict(lambda: {"qty": Z, "sales": Z, "waiting": Z, "share": Z, "cogs": Z, "invoices": set()})
     funded = _company_per_unit(l.invoice_id for l in rows)
+    keep = keeps_tax()
     for l in rows:
         k = key_fn(l)
         r = out[k]
@@ -167,9 +196,9 @@ def _group(rows, key_fn, label_fn, extra_fn=None):
         if extra_fn is not None and "extra" not in r:
             r["extra"] = extra_fn(l)
         r["qty"] += l.qty
-        r["sales"] += _net_sales(l)
+        r["sales"] += _net_sales(l, keep)
         if _awaiting_delivery(l.invoice):
-            r["waiting"] += _net_sales(l)
+            r["waiting"] += _net_sales(l, keep)
         r["share"] += _q4(funded.get((l.invoice_id, l.variant_id), Z) * l.qty)
         r["cogs"] += (l.qty + l.free_qty) * l.unit_cost   # free goods cost what they cost — as the invoice's COGS journal books them
         r["invoices"].add(l.invoice_id)
@@ -247,17 +276,21 @@ def _net_of_returns(out, date_from, date_to, by_type, key_of=None, blank=None, k
         cnl = [l for l in cnl if keep(l)]
     unfunded = _returned_shares(cnl)
     back = defaultdict(lambda: {"value": Z, "share": Z, "cost": Z, "qty": Z, "name": "", "extra": {}})
+    keep_tax = keeps_tax()
     for l in cnl:
         got = key_of(l)
         key, name = got[0], got[1]
         b = back[key]
         b["extra"] = got[2] if len(got) > 2 else {}
-        value = l.line_total - l.tax1_amount - l.tax2_amount - l.fed_amount - l.extra_tax_amount - l.further_tax_amount
+        value = _net_sales(l, keep_tax)
         b["value"] += value
         if each is not None:
             each(l, value)
         b["share"] += unfunded[l.pk]
-        b["cost"] += l.qty * l.unit_cost
+        if l.stock_back or (l.restock and l.condition == "good"):
+            # only goods back on the shelf give their cost back, as the books do: damaged or expired ones stay in Cost of
+            # Sales (Damaged Goods, Expiry Loss), and the income statement's gross profit counts them (24 Dec 2026)
+            b["cost"] += l.qty * l.unit_cost
         b["qty"] += l.qty
         b["name"] = name
     have = {r["key"] for r in out["rows"]}
@@ -874,9 +907,9 @@ def sales_by_period(date_from=None, date_to=None, granularity="day", **_):
     trunc = TruncMonth("date") if granularity == "month" else TruncDay("date")
     waits = Q(delivery_note__status__in=AWAITING_DELIVERY)
     rows = []
-    for r in qs.annotate(p=trunc).values("p").annotate(n=Count("id"), s=Sum("subtotal") - Sum("discount"), ws=Sum("subtotal", filter=waits), wd=Sum("discount", filter=waits), t1=Sum("tax1_total"), t2=Sum("tax2_total"),
+    for r in qs.annotate(p=trunc).values("p").annotate(n=Count("id"), s=Sum(invoice_sale()), ws=Sum(invoice_sale(), filter=waits), t1=Sum("tax1_total"), t2=Sum("tax2_total"),
                                                        fed=Sum("fed_total"), extra=Sum("extra_tax_total"), further=Sum("further_tax_total")).order_by("p"):
-        sale, waiting = r["s"] or Z, (r["ws"] or Z) - (r["wd"] or Z)
+        sale, waiting = r["s"] or Z, r["ws"] or Z
         rows.append({"period": r["p"].isoformat() if hasattr(r["p"], "isoformat") else str(r["p"]), "invoices": r["n"], "sales": str(sale), "delivered_sale": str(sale - waiting), "awaiting_delivery": str(waiting),
                      "tax": str(sum((r[k] or 0) for k in ("t1", "t2", "fed", "extra", "further")))})
     return {"columns": ["period", "invoices", "sales", "delivered_sale", "awaiting_delivery", "tax"], "rows": rows,

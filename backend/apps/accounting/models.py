@@ -349,6 +349,8 @@ class PostingRule(TenantModel):
         ("advance_tax_out", "Advance income tax payable (236G/236H)"),
         # a customer's few rupees short, let go when the receipt closes the invoice (owner, 27 Nov 2026) — its own head
         ("settlement_discount", "Settlement discount"),
+        # a tax invoice's sales tax, kept as income when the company pays it inside the supplier's price (owner, 24 Dec 2026)
+        ("sales_tax_paid", "Sales tax paid to supplier"),
     ]
     role = models.CharField(max_length=30, choices=ROLES)
     document_type = models.CharField(max_length=30, default="*")

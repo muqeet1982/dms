@@ -32,15 +32,15 @@ def _invoice(tenant, cust, v, pct, *, qty="10", price="100", cost="60", number=N
         return InvoiceService.post(inv)
 
 
-def _return(tenant, inv, qty):
-    """Goods back on a credit note of their own, as a return on the invoice posts it."""
+def _return(tenant, inv, qty, condition="good"):
+    """Goods back on a credit note of their own, as a return on the invoice posts it: back on the shelf, or damaged."""
     from apps.sales.services import CreditNoteService
 
     with tenant_context(tenant, tenant.owner):
         inv.refresh_from_db()
         line = inv.lines.first()
         return CreditNoteService.post(CreditNoteService.create(customer=inv.customer, invoice=inv, reason="back", lines=[
-            {"variant": line.variant, "qty": qty, "unit_price": str(line.unit_price), "unit_cost": str(line.unit_cost), "condition": "damaged", "restock": False}]))
+            {"variant": line.variant, "qty": qty, "unit_price": str(line.unit_price), "unit_cost": str(line.unit_cost), "condition": condition, "restock": condition == "good"}]))
 
 
 @pytest.fixture
@@ -201,3 +201,14 @@ def test_customers_of_the_same_name_carry_their_code(api, tenant, shop):
     labels = {r["key"]: r["label"] for r in api.get("/api/v1/reports/sales_by_customer").data["rows"]}
     assert labels[str(cust.pk)] == f"{cust.name} ({cust.code})", "its twin sold nothing here, and the name is still ambiguous"
     assert labels[str(alone.pk)] == "Only One Of These" and str(other.pk) not in labels
+
+
+def test_damaged_goods_that_came_back_keep_their_cost_as_the_books_do(api, tenant, shop):
+    """24 Dec 2026: the books give the cost back only for goods put back on the shelf; a damaged one stays in Cost of Sales
+    (Damaged Goods). The report gave it back as well, and its margin read 684 more than the income statement's."""
+    _sup, v, cust = shop
+    inv = _invoice(tenant, cust, v, "5")
+    _return(tenant, inv, "4", condition="damaged")
+    row, t = _row(api)
+    gp = D(api.get("/api/v1/reports/profit_and_loss").data["totals"]["gross_profit"])
+    assert D(row["returns"]) == D("380") and D(row["gross_margin"]) == gp, (row, gp)
