@@ -296,6 +296,7 @@ export function DeliveryNoteDetailPage() {
   const [again, setAgain] = useState(false);
   const [undo, setUndo] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [creditAsk, setCreditAsk] = useState<{ reason: string; lines: string[] } | null>(null);
   if (q.isLoading) return <Spinner />;
   const n = q.data;
   if (!n) return null;
@@ -314,9 +315,20 @@ export function DeliveryNoteDetailPage() {
       <DocTabs model="DeliveryNote" id={n.id} showMovements />
       {open && <DeliverModal note={n} onClose={() => setOpen(false)} onDone={() => { setOpen(false); qc.invalidateQueries({ queryKey: ["doc", "/api/v1/delivery-notes", id] }); }} />}
       <ConfirmDialog open={cancelling} title={`Cancel ${n.number}`} withReason confirmText={labelCase("cancel delivery note")} danger
-        message={`What the warehouse issued goes back to stock.${n.invoice_number && n.invoice_status !== "draft" ? ` ${n.invoice_number} is then settled with a credit note.` : ""}`}
+        message="What the warehouse issued goes back to stock."
         onClose={() => setCancelling(false)} onConfirm={async (reason) => {
           try { await api.post(`/api/v1/delivery-notes/${n.id}/cancel`, { reason: reason || "" }, true); toast.success(`${n.number} cancelled`); setCancelling(false); qc.invalidateQueries({ queryKey: ["doc", "/api/v1/delivery-notes", id] }); }
+          catch (e: any) {
+            // a posted bill: the server says what its credit note will do, and asks (owner, 25 Dec 2026)
+            if (e?.problem?.type === "credit_note_confirm") { setCancelling(false); setCreditAsk({ reason: reason || "", lines: e.problem.errors?.checks || [e.problem.detail] }); }
+            else toast.error(e.message);
+          }
+        }} />
+      <ConfirmDialog open={Boolean(creditAsk)} title={labelCase("make a credit note?")} confirmText={labelCase("cancel and make credit note")} danger
+        message={creditAsk?.lines.map((l) => <span key={l} className="d-block mb-2">{l}</span>)}
+        onClose={() => setCreditAsk(null)} onConfirm={async () => {
+          const ask = creditAsk; setCreditAsk(null);
+          try { await api.post(`/api/v1/delivery-notes/${n.id}/cancel`, { reason: ask?.reason || "", confirm_credit_note: true }, true); toast.success(`${n.number} cancelled, credit note made`); qc.invalidateQueries({ queryKey: ["doc", "/api/v1/delivery-notes", id] }); }
           catch (e: any) { toast.error(e.message); }
         }} />
       <ConfirmDialog open={undo} title={`Undo the return on ${n.number}`} withReason confirmText="Undo return"

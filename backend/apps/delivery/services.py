@@ -857,22 +857,31 @@ class DeliveryService:
 
     @staticmethod
     @transaction.atomic
-    def cancel_note(dn, reason=""):
+    def cancel_note(dn, reason="", confirm_credit_note=False):
         """
         Cancel a delivery note before any trip (owner, 13 Nov 2026, Scenario 2): the customer cancels after the warehouse
         issued the goods and the invoice was raised, before a trip. What the warehouse issued goes back on the shelf as
         its own movement ("Issue reversed") and is free to sell, the note reads Cancelled and its load form dies with it.
-        Its posted invoice stays: Accounts settles it with a credit note, which moves no stock (the goods are already
-        back) and then cancels the order. A draft invoice of it is simply cancelled. Refused once the note is on a trip
-        or anything was delivered.
+        A draft invoice of it is simply cancelled. Refused once the note is on a trip or anything was delivered.
+
+        A POSTED invoice gets its credit note here and now (owner, 25 Dec 2026: "always create credit note and give clear
+        message and ask to confirm and then do it"). Left to Accounts, TDN-INV-01231-2 stayed a sale for a week while its
+        Freestyler was back on the shelf — stock 3,244.50 above the books. The first call says what will happen
+        (credit_note_confirm, nothing changed); the call with confirm_credit_note=True cancels and credits. The credit note
+        moves no stock (the cancel put the goods back); money paid on the bill stays as the customer's credit.
         """
-        from apps.sales.services import InvoiceService, OrderService
+        from apps.sales.services import CreditNoteService, InvoiceService, OrderService
 
         dn = DeliveryNote.objects.select_for_update().get(pk=dn.pk)
         if dn.trip_id and dn.trip.status != "cancelled":
             raise DomainError(f"{dn.number} is on trip {dn.trip.number}, so it cannot be cancelled.", code="on_trip")
         if dn.status not in ("pending", "loaded"):
             raise DomainError(f"{dn.number} is {dn.get_status_display().lower()} — only a delivery note not yet on a trip can be cancelled.", code="not_pending")
+        bill = getattr(dn, "invoice", None)
+        if bill is not None and bill.status not in ("draft", "cancelled"):
+            if not confirm_credit_note:
+                lines = DeliveryService.credit_note_message(dn, bill)
+                raise DomainError(" ".join(lines), code="credit_note_confirm", errors={"checks": lines}, status_code=409)
         order = SalesOrder.objects.select_for_update().get(pk=dn.order_id)
         if dn.stock_out_done:
             for line in dn.lines.select_related("variant", "batch", "order_line"):
@@ -910,7 +919,43 @@ class DeliveryService:
         # delivered, and the order read Partially Delivered with Mark Delivered and Close Balance that had nothing to do
         if order.status in ("partially_delivered", "delivered"):
             OrderService.refresh_delivery_status(order)
+        if billed:
+            DeliveryService._credit_cancelled_bill(dn, inv, reason)
         return dn
+
+    @staticmethod
+    def credit_note_message(dn, bill):
+        """What cancelling this note does to its posted bill, in the owner's plain words — asked before it is done."""
+        cash = bill.paid_amount - bill.credited_amount - (bill.settled_amount or 0)
+        lines = [f"{bill.number} ({bill.total:,.2f}) is already posted.",
+                 f"Cancelling {dn.number} also makes a credit note for the full bill, so it is no longer a sale.",
+                 "The goods go back to stock. The credit note does not add them again."]
+        if bill.settled_amount:
+            lines.append(f"The {bill.settled_amount:,.2f} settlement discount on this bill is taken back.")
+        if cash > 0:
+            lines.append(f"{bill.customer.name} paid {cash:,.2f} on this bill. It stays as their credit for the next order, or you can give it back.")
+        return lines
+
+    @staticmethod
+    def _credit_cancelled_bill(dn, bill, reason=""):
+        """The whole of a cancelled note's posted bill credited back. Its lines move no stock (back_already: the note is
+        cancelled, so every unit is back) and the credit settles the bill first; money paid stays the customer's credit."""
+        from apps.accounting.services import PaymentService
+        from apps.catalog.models import ProductVariant
+        from apps.sales.services import CreditNoteService
+
+        PaymentService.take_back_settlement(bill, reason=f"{dn.number} cancelled")
+        sold, back = CreditNoteService._sold(bill), CreditNoteService.returned_units(bill)
+        variants = ProductVariant.objects.in_bulk(list(sold))
+        why = f"{dn.number} cancelled" + (f": {reason}" if reason else "")
+        lines = [{"variant": variants[vid], "qty": c["units"] - back.get(vid, Decimal("0")), "reason": why}
+                 for vid, c in sold.items() if c["units"] - back.get(vid, Decimal("0")) > 0]
+        if not lines:
+            return None
+        cn = CreditNoteService.create(customer=bill.customer, invoice=bill, warehouse=dn.warehouse, reason=why, lines=lines)
+        CreditNoteService.post(cn)
+        AuditService.log("delivery_note.credited", dn, after={"invoice": bill.number, "credit_note": cn.number, "total": str(cn.total)})
+        return cn
 
     @staticmethod
     @transaction.atomic

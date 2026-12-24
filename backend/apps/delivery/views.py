@@ -731,8 +731,10 @@ class DeliveryNoteViewSet(ExportableMixin, viewsets.ReadOnlyModelViewSet):
 
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
-        """Cancel a delivery note not yet on a trip (owner, 13 Nov 2026, Scenario 2): its issued stock goes back on the shelf."""
-        dn = DeliveryService.cancel_note(self.get_object(), reason=(request.data.get("reason") or "").strip())
+        """Cancel a delivery note not yet on a trip (owner, 13 Nov 2026, Scenario 2): its issued stock goes back on the shelf.
+        A posted bill: 409 credit_note_confirm says what happens; sent again with confirm_credit_note, its credit note is made."""
+        dn = DeliveryService.cancel_note(self.get_object(), reason=(request.data.get("reason") or "").strip(),
+                                         confirm_credit_note=str(request.data.get("confirm_credit_note", "")).lower() in ("1", "true", "yes"))
         dn = self.get_queryset().get(pk=dn.pk)
         return Response(DeliveryNoteSerializer(dn, context={"request": request}).data)
 

@@ -1105,6 +1105,32 @@ class PaymentService:
         return payment
 
     @staticmethod
+    def take_back_settlement(inv, reason=""):
+        """
+        A bill credited in full (its delivery cancelled) gives back the few rupees let go on it: the customer is owed what
+        they PAID — TDN-INV-01231-2, 4,320 cash + 5 let go, is 4,320 of credit, not 4,325. settle_remaining in reverse:
+        on the receipt, at its date (the reports count a settlement discount by its receipt's date), so cancelling that
+        receipt later reverses both and still comes out right.
+        """
+        allocs = (PaymentAllocation.objects.select_for_update().filter(document_type="sales_invoice", document_id=str(inv.pk), settlement__gt=0, payment__direction="in")
+                  .exclude(payment__status="cancelled").select_related("payment"))
+        for alloc in allocs:
+            amt, pay = alloc.settlement, alloc.payment
+            alloc.settlement = Decimal("0")
+            alloc.save(update_fields=["settlement"])
+            PaymentService._apply(inv, "sales_invoice", -amt)
+            inv.settled_amount = max((inv.settled_amount or 0) - amt, Decimal("0"))
+            inv.save(update_fields=["settled_amount"])
+            ar = inv.customer.account if inv.customer.account_id else account_for("ar", "payment")
+            memo = f"Settlement discount taken back {inv.number} — {pay.number}" + (f" ({reason})" if reason else "")
+            je = PostingService.post([
+                Line(ar, debit=amt, description=memo, partner_type="customer", partner_id=inv.customer_id),
+                Line(account_for("settlement_discount", "payment"), credit=amt, description=memo),
+            ], date_=pay.date, memo=memo, source=pay)
+            AuditService.log("invoice.settlement_taken_back", inv, after={"amount": str(amt), "receipt": pay.number, "journal": je.number, "reason": reason})
+        return inv
+
+    @staticmethod
     @transaction.atomic
     def settle_remaining(inv, *, over_limit_allowed=False, reason=""):
         """
