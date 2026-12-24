@@ -116,6 +116,7 @@ The HS code rides under the item name, where the classification belongs.
 {% endif %}{% endblock %}
 
 {% block notes %}
+{% if tenant.settings.invoice_payment_note %}<div class="note"><strong>{{ tenant.settings.invoice_payment_note|linebreaksbr }}</strong></div>{% endif %}
 {% if issuer.bank_details %}<div class="note"><strong>Bank details:</strong><br>{{ issuer.bank_details|linebreaksbr }}</div>{% endif %}
 {% if inv.notes %}<div class="note"><strong>Notes:</strong> {{ inv.notes }}</div>{% endif %}
 {% if inv.balance %}<div class="note">Please quote invoice number <strong>{{ inv.number }}</strong> with your payment.</div>{% endif %}

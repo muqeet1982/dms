@@ -29,6 +29,8 @@ COMPANY_FIELDS = ["legal_name", "display_name", "address", "city", "phone", "ema
 SETTINGS_KEYS = {
     # who a sales tax invoice and a plain one say they are from (owner, 8 Nov 2026); blank = the company profile's
     **{f"{face}_invoice_{k}": "" for face in ("tax", "plain") for k in ("name", "address", "phone", "email", "ntn", "bank_details")}, "tax_invoice_strn": "",
+    # one line printed on every sales invoice, tax or plain, and nowhere else (owner, 24 Dec 2026: who to make a cheque out to)
+    "invoice_payment_note": "",
     "invoice_footer": "", "quote_footer": "", "po_footer": "", "bank_details": "", "contact_person": "", "support_phone": "",
     "registration_no": "", "license_no": "", "default_credit_days": 45, "min_shelf_life_days": 0, "allow_negative_stock": False,
     "price_change_policy": "flag", "require_delivery_otp": False, "whatsapp": "", "facebook": "", "instagram": "", "linkedin": "",

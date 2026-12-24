@@ -118,6 +118,7 @@ export function CompanySettingsPage() {
         <div className="card"><div className="card-body"><ResourceForm
           fields={[{ name: "contact_person", label: "Contact person", col: "col-md-4" }, { name: "support_phone", label: "Support / helpline", col: "col-md-4" }, { name: "whatsapp", label: "WhatsApp", col: "col-md-4" },
             { name: "registration_no", label: "Registration no", col: "col-md-3" }, { name: "license_no", label: "Licence no", col: "col-md-3" }, { name: "facebook", label: "Facebook", col: "col-md-3" }, { name: "instagram", label: "Instagram", col: "col-md-3" },
+            { name: "invoice_payment_note", label: "Payment line on every invoice", type: "textarea", col: "col-md-12"},
             { name: "bank_details", label: "Bank details (shown on invoices)", type: "textarea", col: "col-md-6" }, { name: "invoice_footer", label: "Invoice footer", type: "textarea", col: "col-md-6" },
             { name: "po_footer", label: "Purchase order footer", type: "textarea", col: "col-md-6" }, { name: "quote_footer", label: "Quotation footer", type: "textarea", col: "col-md-6" }]}
           initial={company.data.settings} onSubmit={saveSettings} /></div></div>
