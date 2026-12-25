@@ -362,14 +362,12 @@ def tax_summary(date_from=None, date_to=None, **_):
 
     rule = PostingRule.objects.filter(role="advance_tax_out", document_type="*").select_related("account").first()
     if rule is not None:
-        qs = JournalLine.objects.filter(entry__status__in=GL_LIVE, account=rule.account)
-        if date_from:
-            qs = qs.filter(entry__date__gte=date_from)
-        if date_to:
-            qs = qs.filter(entry__date__lte=date_to)
-        a = qs.aggregate(c=Sum("credit"), d=Sum("debit"))
-        o = (a["c"] or Z) - (a["d"] or Z)
-        if o or qs.exists():
+        # what the period's bills, returns and the customers' own payments leave us to pay FBR: the Advance income tax
+        # register's We Pay FBR; payments to FBR are not tax collected (owner, 26 Dec 2026: same figure, every report)
+        from apps.sales.advance_tax import books
+
+        o = books(date_from, date_to)["collected"]
+        if o or JournalLine.objects.filter(entry__status__in=GL_LIVE, account=rule.account).exists():
             rows.append({"tax_type_id": "", "code": rule.account.code, "name": rule.account.name, "kind": "income_tax",
                          "output_tax": str(o), "input_tax": "0", "net_payable": str(o)})
     return {"columns": ["code", "name", "kind", "output_tax", "input_tax", "net_payable"], "rows": rows, "totals": {"net_payable": str(sum((Decimal(r["net_payable"]) for r in rows), Z))}}

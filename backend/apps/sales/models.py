@@ -186,6 +186,12 @@ class SalesInvoice(OtherTaxTotalsMixin, DocumentModel):
     credited_amount = models.DecimalField(**MONEY)
     # let go by a receipt that closed it a few rupees short: Settlement Discount, not money (owner, 27 Nov 2026)
     settled_amount = models.DecimalField(**MONEY)
+    # the advance income tax the customer pays to FBR himself, so not to us (owner, 26 Dec 2026: "some time customer pay
+    # advance income tax and some time it does not and hold and pay by himself"): part of paid_amount, not money, and off
+    # what we owe FBR. Its proof is the customer's CPR number (section 161(1B) spares the collector a tax the buyer paid).
+    advance_tax_by_customer = models.DecimalField(max_digits=18, decimal_places=4, default=Decimal("0"), db_default=Decimal("0"))
+    advance_tax_by_customer_ref = models.CharField(max_length=100, blank=True, default="", db_default="")
+    advance_tax_by_customer_journal = models.ForeignKey("accounting.JournalEntry", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     status = models.CharField(max_length=20, choices=STATUS, default="draft", db_index=True)
     journal = models.ForeignKey("accounting.JournalEntry", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     cost_centre = models.ForeignKey("accounting.CostCentre", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
@@ -211,8 +217,9 @@ class SalesInvoice(OtherTaxTotalsMixin, DocumentModel):
 
     @property
     def cash_paid(self):
-        """Money actually received — the settled amount less what returns and a settlement discount settled."""
-        return self.paid_amount - self.credited_amount - (self.settled_amount or 0)
+        """Money actually received — the settled amount less what returns, a settlement discount and the advance income
+        tax the customer pays FBR himself settled."""
+        return self.paid_amount - self.credited_amount - (self.settled_amount or 0) - (self.advance_tax_by_customer or 0)
 
     @property
     def payment_mode(self):

@@ -69,7 +69,7 @@ SCOPED = {
     "dispatched_not_delivered", "returns_report", "rejected_orders", "customer_rejections", "scheme_cost", "discount_sharing", "company_claims",
     "ar_ageing", "collection_report", "pending_payments", "settlement_discounts", "overdue_list", "cheque_register", "credit_utilisation",
     "trip_register", "driver_performance", "delivery_success", "cash_per_trip",
-    "sales_tax_register", "advance_tax_register", "gross_margin_by_supplier",
+    "sales_tax_register", "advance_tax_register", "advance_tax_by_customer", "gross_margin_by_supplier",
 }
 ONLY_TYPE = {"rep_daily_sheet"}            # one sale person's own sheet: its rep stays the one chosen
 ONLY_PERSON = {"cash_with_reps"}           # cash a rep holds: no customer to type
@@ -187,7 +187,11 @@ REPORTS = {
     "cash_flow": {"feature": "advanced_accounting", "title": "Cash flow (indirect)", "area": "financial", "params": DATE_RANGE, "query": fin.cash_flow, "perm": FIN},
     "cash_bank_book": {"title": "Cash & bank book", "area": "financial", "params": DATE_RANGE + [{"name": "account", "type": "account"}], "query": fin.cash_bank_book, "perm": FIN},
     "tax_summary": {"title": "Tax summary per tax type", "area": "financial", "params": DATE_RANGE, "query": fin.tax_summary, "perm": FIN},
-    "advance_tax_register": {"title": "Advance income tax register (236G / 236H)", "area": "financial", "params": DATE_RANGE, "query": ops.advance_tax_register, "perm": FIN},
+    "advance_tax_register": {"title": "Advance income tax register (236G / 236H)", "area": "financial", "params": DATE_RANGE + [{"name": "customer", "type": "customer", "label": "Customer", "multi": True}],
+                             "query": ops.advance_tax_register, "perm": FIN},
+    # owner, 26 Dec 2026: "how much i have to pay fbr and how much customers have to pay … which customer and how much"
+    "advance_tax_by_customer": {"title": "Advance income tax by customer", "area": "financial", "params": DATE_RANGE + [{"name": "customer", "type": "customer", "label": "Customer", "multi": True}],
+                                "query": ops.advance_tax_by_customer, "perm": FIN},
     "sales_tax_register": {"title": "Sales tax register (FBR tax invoices & credit notes)", "area": "financial", "params": DATE_RANGE, "query": ops.sales_tax_register, "perm": FIN},
     "expense_by_category": {"title": "Expense by category", "area": "financial", "params": DATE_RANGE, "query": fin.expense_by_category, "perm": FIN},
     "inventory_reconciliation": {"title": "Inventory valuation vs GL", "area": "financial", "params": AS_OF, "query": fin.inventory_reconciliation, "perm": FIN},
@@ -198,7 +202,7 @@ REPORTS = {
 
 # The Reports page opens every report on today; these period statements open on the month so far (owner, 24 Nov
 # 2026), and so does Sales by Sale Person (owner, 25 Nov). Only the page's starting dates: the API without dates is unchanged.
-OPENS_ON_MONTH = {"profit_and_loss", "trial_balance", "cash_flow", "tax_summary", "sales_tax_register", "advance_tax_register",
+OPENS_ON_MONTH = {"profit_and_loss", "trial_balance", "cash_flow", "tax_summary", "sales_tax_register", "advance_tax_register", "advance_tax_by_customer",
                   "expense_by_category", "gross_margin_by_supplier", "sales_by_rep", "settlement_discounts"}   # Products by Sale Person opens on today (owner, 27 Nov 2026)
 assert OPENS_ON_MONTH <= set(REPORTS), OPENS_ON_MONTH - set(REPORTS)
 # Every report has the Columns switch: a column left out is off the table and every file (owner, 25 Nov 2026 for Sales by

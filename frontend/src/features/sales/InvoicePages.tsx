@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/api/client";
-import { exTaxUnit, lineWithinTp, date, datetime, fbrLineTax, fbrRateLabel, gstPct, gstPctOfLabels, LineTax, money, otherTaxLabel, qty } from "@/lib/format";
+import { exTaxUnit, labelCase, lineWithinTp, date, datetime, fbrLineTax, fbrRateLabel, gstPct, gstPctOfLabels, LineTax, money, otherTaxLabel, qty } from "@/lib/format";
 import { PlainFooterRows, TaxFooterRows } from "@/components/documents/TaxFooter";
 import { useAction, useDoc, useOptions, useWarehouses } from "@/lib/hooks";
 import { pageRights, usePage, usePerms } from "@/lib/perms";
@@ -43,7 +43,7 @@ export function InvoicesPage({ tax = false }: { tax?: boolean }) {
     { key: "payment_mode", header: "Payment", render: (i: any) => <PaymentMode mode={i.payment_mode} /> },
     { key: "total", header: "Total", num: true, sortKey: "total", render: (i) => money(i.total) },
     // a return is not a payment (owner, 30 Oct 2026): Paid is money received; what returns settled shows under it
-    { key: "paid_amount", header: "Paid", num: true, render: (i) => <>{money(i.cash_paid ?? i.paid_amount)}{Number(i.credited_amount) > 0 && <div className="fs-11 text-warning">returned {money(i.credited_amount)}</div>}{Number(i.settled_amount) > 0 && <div className="fs-11 text-info">settlement discount {money(i.settled_amount)}</div>}</> },
+    { key: "paid_amount", header: "Paid", num: true, render: (i) => <>{money(i.cash_paid ?? i.paid_amount)}{Number(i.credited_amount) > 0 && <div className="fs-11 text-warning">returned {money(i.credited_amount)}</div>}{Number(i.settled_amount) > 0 && <div className="fs-11 text-info">settlement discount {money(i.settled_amount)}</div>}{Number(i.advance_tax_by_customer) > 0 && <div className="fs-11 text-secondary">tax paid to FBR by customer {money(i.advance_tax_by_customer)}</div>}</> },
     { key: "balance", header: "Balance", num: true, render: (i) => <span className={Number(i.balance) > 0 ? "fw-semibold text-danger" : "text-success"}>{money(i.balance)}</span> },
     ...(tax ? [{ key: "gst_pct", header: "FBR", render: (i: any) => i.gst_pct ? <>{i.gst_pct}{i.fbr?.status === "submitted" && <div className="fs-11 text-success">filed</div>}</> : <span className="text-muted">—</span> }] : []),
     { key: "status", header: "Status", render: (i) => <StatusBadge status={i.status} /> },
@@ -70,6 +70,9 @@ export function InvoiceDetailPage() {
   const viewOnly = viewSp.get("view") === "1";
   const [reopen, setReopen] = useState(false);
   const [fbrView, setFbrView] = useState(false);
+  // the customer pays the bill's advance income tax to FBR himself (owner, 26 Dec 2026), with his CPR No.
+  const [advAsk, setAdvAsk] = useState<"" | "pays" | "back">("");
+  const [cpr, setCpr] = useState("");
   const contribs = useQuery({ queryKey: ["discount-rates"], queryFn: () => api.get("/api/v1/settings/discount-contributions/rates"), enabled: Boolean(id) });
   // What a posted invoice still allows: when it falls due, and what is written on it. The amounts belong to the
   // ledger — the dialog says so, because "Edit" that silently refuses to edit the figures is worse than no Edit.
@@ -124,6 +127,8 @@ export function InvoiceDetailPage() {
             : <button className="btn btn-outline-success" disabled={!!busy} title="Each item at its FBR rate from its HS classification — unclassified items carry no tax" onClick={() => run("tax", { apply: true }, { success: "Tax on — recalculated on every line" })}><i className="ti ti-percentage me-1" />Tax on</button>)}
           {/* paid a few rupees short: close it, the rest to Settlement Discount (owner, 27 Nov 2026) */}
           {["partially_paid", "overdue", "posted"].includes(inv.status) && Number(inv.cash_paid) > 0 && Number(inv.balance) > 0 && Number(inv.balance) <= Number(inv.settlement_limit || 0) && pageRights("payments").extras.receive && <button className="btn btn-outline-info" disabled={!!busy} onClick={() => { if (window.confirm(`Close ${inv.number}? ${money(inv.balance)} goes to Settlement Discount.`)) run("settle-remaining", {}, { success: `${inv.number} closed — ${money(inv.balance)} settlement discount` }); }}><i className="ti ti-circle-check me-1" />Close Invoice — {money(inv.balance)} Settlement Discount</button>}
+          {["partially_paid", "overdue", "posted"].includes(inv.status) && Number(inv.advance_tax_left) > 0 && !Number(inv.advance_tax_by_customer) && Number(inv.balance) >= Number(inv.advance_tax_left) - 0.005 && pageRights("payments").extras.receive && <button className="btn btn-outline-secondary" disabled={!!busy} onClick={() => { setCpr(""); setAdvAsk("pays"); }}><i className="ti ti-building-bank me-1" />{labelCase("customer pays tax to FBR")}</button>}
+          {Number(inv.advance_tax_by_customer) > 0 && pageRights("payments").extras.receive && <button className="btn btn-outline-secondary" disabled={!!busy} onClick={() => setAdvAsk("back")}><i className="ti ti-arrow-back-up me-1" />{labelCase("tax back on bill")}</button>}
           {inv.status === "draft" && page.add && !orderCancelled && <button className="btn btn-success" disabled={!!busy} onClick={() => run("post", {}, { success: `${inv.number} posted` })}><i className="ti ti-check me-1" />Post to ledger</button>}
           {/* a draft left on a cancelled order is cancelled, never posted (TDN-INV-00091, 26 Nov 2026) */}
           {inv.status === "draft" && orderCancelled && page.add && <button className="btn btn-outline-danger" disabled={!!busy} onClick={() => { if (window.confirm(`Cancel ${inv.number}? Its order ${inv.order_number} is cancelled; the invoice was never on the books.`)) run("cancel", { reason: `Order ${inv.order_number} cancelled` }, { success: `${inv.number} cancelled` }); }}><i className="ti ti-x me-1" />Cancel invoice</button>}
@@ -140,7 +145,7 @@ export function InvoiceDetailPage() {
       </Alert>}
       <div className="row g-3 mb-3">
         <div className="col-sm-6 col-xl-3"><div className="card mb-0" style={{ borderTop: "3px solid #F26522" }}><div className="card-body py-3 text-center"><div className="fw-bold text-primary fs-18">{money(inv.total)}</div><div className="text-muted fs-12">Invoice total</div></div></div></div>
-        <div className="col-sm-6 col-xl-3"><div className="card mb-0" style={{ borderTop: "3px solid #03C95A" }}><div className="card-body py-3 text-center"><div className="fw-bold text-success fs-18">{money(inv.cash_paid ?? inv.paid_amount)}</div><div className="text-muted fs-12">Paid{Number(inv.credited_amount) > 0 && <> · <span className="text-warning">returned {money(inv.credited_amount)}</span></>}{Number(inv.settled_amount) > 0 && <> · <span className="text-info">settlement discount {money(inv.settled_amount)}</span></>}</div></div></div></div>
+        <div className="col-sm-6 col-xl-3"><div className="card mb-0" style={{ borderTop: "3px solid #03C95A" }}><div className="card-body py-3 text-center"><div className="fw-bold text-success fs-18">{money(inv.cash_paid ?? inv.paid_amount)}</div><div className="text-muted fs-12">Paid{Number(inv.credited_amount) > 0 && <> · <span className="text-warning">returned {money(inv.credited_amount)}</span></>}{Number(inv.settled_amount) > 0 && <> · <span className="text-info">settlement discount {money(inv.settled_amount)}</span></>}{Number(inv.advance_tax_by_customer) > 0 && <> · <span className="text-secondary">advance income tax {money(inv.advance_tax_by_customer)} paid to FBR by customer{inv.advance_tax_by_customer_ref ? `, CPR ${inv.advance_tax_by_customer_ref}` : ""}</span></>}</div></div></div></div>
         <div className="col-sm-6 col-xl-3"><div className="card mb-0" style={{ borderTop: "3px solid #E70D0D" }}><div className="card-body py-3 text-center"><div className="fw-bold text-danger fs-18">{money(inv.balance)}</div><div className="text-muted fs-12">{inv.due_date && inv.due_date !== inv.date ? <>Balance due {date(inv.due_date)}</> : "Balance due"}</div></div></div></div>
         <div className="col-sm-6 col-xl-3"><div className="card mb-0" style={{ borderTop: "3px solid #1B84FF" }}><div className="card-body py-3 text-center"><div className="fw-bold fs-16"><Link to={`/app/customers/${inv.customer}`}>{inv.customer_name}</Link></div><div className="text-muted fs-12">{inv.customer_code}</div></div></div></div>
       </div>
@@ -189,6 +194,12 @@ export function InvoiceDetailPage() {
           {pays.data?.rep_collections?.length > 0 && <><h6 className="fs-13 mt-3">Rep collections</h6><table className="table table-sm fs-12"><thead className="table-light"><tr><th>Collection</th><th>Date</th><th>Rep</th><th>Status</th><th className="num">Amount</th></tr></thead><tbody>{pays.data.rep_collections.map((c: any) => <tr key={c.id}><td>{c.number}</td><td>{date(c.date)}</td><td>{c.rep_name}</td><td><StatusBadge status={c.status} /></td><td className="num">{money(c.allocations.find((a: any) => a.invoice === inv.id)?.amount || c.amount)}</td></tr>)}</tbody></table></>}
         </div>) }]} />
       {fbrView && <FbrDataModal invoiceId={inv.id} number={inv.number} onClose={() => setFbrView(false)} />}
+      <Modal open={advAsk === "pays"} size="sm" title={labelCase("customer pays tax to FBR")} onClose={() => setAdvAsk("")}
+        footer={<><button className="btn btn-light" onClick={() => setAdvAsk("")}>Cancel</button><button className="btn btn-primary" disabled={!!busy} onClick={async () => { await run("advance-tax-by-customer", { reference: cpr }, { success: `${inv.number}: ${money(inv.advance_tax_left)} advance income tax paid to FBR by ${inv.customer_name}` }); setAdvAsk(""); }}>{labelCase("confirm")}</button></>}>
+        <p className="mb-2">{inv.customer_name} pays the {money(inv.advance_tax_left)} advance income tax of {inv.number} to FBR himself. It comes off what {inv.customer_name} owes you, and off what you pay FBR.</p>
+        <Field label={labelCase("CPR no.")}><input className="form-control" maxLength={100} value={cpr} onChange={(e) => setCpr(e.target.value)} /></Field>
+      </Modal>
+      <ConfirmDialog open={advAsk === "back"} title={labelCase("tax back on bill")} confirmText={labelCase("confirm")} message={`${inv.customer_name} owes the ${money(inv.advance_tax_by_customer)} advance income tax of ${inv.number} to you again, and you pay it to FBR.`} onClose={() => setAdvAsk("")} onConfirm={async () => { await run("advance-tax-back", {}, { success: `${inv.number}: advance income tax back on the bill` }); setAdvAsk(""); }} />
       <ConfirmDialog open={reopen} title="Reopen to edit" withReason confirmText="Reopen invoice" message="Everything this invoice booked — its posting, COGS, manufacturer claims and their net-offs — is reversed and it returns to Draft. Edit the figures, then Post to ledger again and the books are rebuilt from the corrected invoice. Receipts must be removed before reopening." onClose={() => setReopen(false)} onConfirm={async (r) => { await run("reopen", { reason: r }, { success: "Back to draft — edit and post again" }); setReopen(false); nav(`/app/sales/invoices/${inv.id}/edit`); }} />
     </>
   );

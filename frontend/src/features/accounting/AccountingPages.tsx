@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/api/client";
-import { date, datetime, money, titleCase, today } from "@/lib/format";
+import { date, datetime, labelCase, money, titleCase, today } from "@/lib/format";
 import { useAction, useDoc, useOptions } from "@/lib/hooks";
 import { pageRights, usePage, usePerms } from "@/lib/perms";
 import { toast } from "@/lib/toast";
@@ -348,12 +348,15 @@ export function PaymentFormPage() {
   const [filled, setFilled] = useState(false);
   const banks = useOptions("/api/v1/accounting/bank-accounts");
   const cashes = useOptions("/api/v1/accounting/cash-accounts");
-  const [form, setForm] = useState<any>({ direction: sp.get("direction") || "in", partner_type: sp.get("partner_type") || "customer", partner_id: sp.get("partner_id") || null, amount: sp.get("amount") ? String(Math.max(Number(sp.get("amount")), 0)) : "", method: "cash", date: new Date().toISOString().slice(0, 10), bank_account: "", cash_account: "", cheque_no: "", cheque_date: "", cheque_bank: "", reference: "", notes: "", withholding_amount: "", other_account: null, money: "" });
+  const [form, setForm] = useState<any>({ direction: sp.get("direction") || "in", partner_type: sp.get("partner_type") || "customer", partner_id: sp.get("partner_id") || null, amount: sp.get("amount") ? String(Math.max(Number(sp.get("amount")), 0)) : "", method: "cash", date: new Date().toISOString().slice(0, 10), bank_account: "", cash_account: "", cheque_no: "", cheque_date: "", cheque_bank: "", reference: "", notes: "", withholding_amount: "", other_account: sp.get("other_account") || null, money: "" });
   const [alloc, setAlloc] = useState<Record<string, string>>({});
   // the invoices fill themselves, oldest first, as the amount is typed (owner, 27 Nov 2026) — until a figure is typed by hand
   const [autoAlloc, setAutoAlloc] = useState(true);
   // an invoice left a few rupees short: keep it due, or close it with a settlement discount (owner, 27 Nov 2026)
   const [settle, setSettle] = useState<Record<string, boolean>>({});
+  // what is left on a bill is its advance income tax, which the customer pays to FBR himself (owner, 26 Dec 2026)
+  const [taxBy, setTaxBy] = useState<Record<string, boolean>>({});
+  const [taxCpr, setTaxCpr] = useState("");
   const [deduct, setDeduct] = useState<Record<string, string>>({});
   // money to a supplier that is on no bill: the figure somebody said is paid ahead — another figure is asked again (owner, 17 Dec 2026)
   const [ahead, setAhead] = useState<number | null>(null);
@@ -361,7 +364,7 @@ export function PaymentFormPage() {
   const check = usePaymentCheck("Pay Anyway");
   const paysBills = form.direction === "out" && form.partner_type === "supplier";
   const settlesDocs = paysBills || (form.direction === "in" && form.partner_type === "customer");   // money given back settles nothing
-  const clearDocs = () => { setAlloc({}); setDeduct({}); setSettle({}); setAutoAlloc(true); setAhead(null); };
+  const clearDocs = () => { setAlloc({}); setDeduct({}); setSettle({}); setTaxBy({}); setAutoAlloc(true); setAhead(null); };
   useEffect(() => {
     const p = editing.data;
     if (!p || filled) return;
@@ -388,7 +391,7 @@ export function PaymentFormPage() {
   const allocated = Object.values(alloc).reduce((s, v) => s + Number(v || 0), 0);
   const budget = Number(form.amount || 0) + deductTotal;
   const fifo = () => { let rem = budget; const a: Record<string, string> = {}; const docs = [...(openDocs.data || [])]; if (preselect) docs.sort((x: any, y: any) => (x.document_id === preselect ? -1 : y.document_id === preselect ? 1 : 0)); for (const d of docs) { const take = Math.min(Number(d.balance), rem); if (take > 0) a[d.document_id] = take.toFixed(2); rem -= take; if (rem <= 0.0001) break; } return a; };
-  useEffect(() => { if (autoAlloc && openDocs.data) { setAlloc(fifo()); setSettle({}); } }, [autoAlloc, budget, openDocs.data]);   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (autoAlloc && openDocs.data) { setAlloc(fifo()); setSettle({}); setTaxBy({}); } }, [autoAlloc, budget, openDocs.data]);   // eslint-disable-line react-hooks/exhaustive-deps
   const canSettle = form.direction === "in" && form.partner_type === "customer" && form.method !== "cheque";
   const settleLimit = Number(legs.data?.settlement_limit || 0);
   const mayLetGo = (left: number) => left > 0.004 && (left <= settleLimit + 0.004 || Boolean(legs.data?.settle_over_limit));
@@ -396,6 +399,10 @@ export function PaymentFormPage() {
   const leftOn = (d: any) => { const a = Number(alloc[d.document_id] || 0); return a > 0 ? Math.max(Number(d.balance) - a, 0) : 0; };
   const settling = (openDocs.data || []).filter((d: any) => canSettle && settle[d.document_id] && mayLetGo(leftOn(d)));
   const settledTotal = settling.reduce((t: number, d: any) => t + leftOn(d), 0);
+  const customerIn = form.direction === "in" && form.partner_type === "customer";
+  const taxFits = (d: any) => customerIn && Number(d.advance_tax_left) > 0 && Math.abs(leftOn(d) - Number(d.advance_tax_left)) < 0.01;
+  const taxing = (openDocs.data || []).filter((d: any) => taxBy[d.document_id] && taxFits(d));
+  const taxTotal = taxing.reduce((t: number, d: any) => t + leftOn(d), 0);
   const endpoint = form.partner_type === "customer" ? "/api/v1/customers" : form.partner_type === "supplier" ? "/api/v1/suppliers" : "/api/v1/supplier-reps";
   // a supplier's payment is its bills, or is said to be paid ahead: what is left over never goes through by itself
   const toOpening = paysBills && openDocs.data ? Math.min(Math.max(budget - allocated, 0), Number(legs.data?.opening_left || 0)) : 0;
@@ -414,20 +421,28 @@ export function PaymentFormPage() {
     if (tooMuchOnBills) return toast.error(`The bills take ${money(allocated)}, more than the ${money(budget)} paid.`);
     // a settlement discount lets go money NOT received: with money still on no invoice one of the two is wrong (TDN-RCPT-00700)
     if (settledTotal > 0.004 && budget - allocated > 0.005) return toast.error(`${money(budget - allocated)} of this receipt is on no invoice. Lower the amount received, or put it on the invoice instead of a settlement discount.`);
+    if (taxTotal > 0.004 && budget - allocated > 0.005) return toast.error(`${money(budget - allocated)} of this receipt is on no invoice. Put it on the invoice, or lower the amount received.`);
     if (onNoBill > 1 && !paidAhead) return toast.error(`${money(onNoBill)} is on no bill. ${billsAmount > 0 ? `Set the amount to ${money(billsAmount)}, or keep it as an advance.` : "Keep it as an advance, or change the amount."}`);
     const documentType = form.partner_type === "customer" ? "sales_invoice" : "purchase_bill";
     const allocations = Object.entries(alloc).filter(([, v]) => Number(v) > 0).map(([document_id, amount]) => {
       const d = (openDocs.data || []).find((x: any) => x.document_id === document_id);
       const left = d ? leftOn(d) : 0;
-      return { document_type: documentType, document_id, amount, ...(canSettle && settle[document_id] && mayLetGo(left) ? { settlement: left.toFixed(2) } : {}) };
+      return { document_type: documentType, document_id, amount, ...(canSettle && settle[document_id] && !taxBy[document_id] && mayLetGo(left) ? { settlement: left.toFixed(2) } : {}) };
     });
     const pre = preselect && (!paysBills || !Object.keys(alloc).length) ? openDocs.data?.find((x: any) => x.document_id === preselect) : null;
     if (!allocations.length && pre) allocations.push({ document_type: documentType, document_id: preselect as string, amount: Math.min(Number(pre.balance), Number(form.amount)).toFixed(2) });
     const claim_deductions = form.method === "cheque" ? [] : Object.entries(deduct).filter(([, v]) => Number(v) > 0).map(([claim_id, amount]) => ({ claim_id, amount }));
     setSaving(true);
+    // then each bill whose tax the customer pays FBR himself: off what he owes, off what we pay FBR
+    const taxToFbr = async () => {
+      for (const d of taxing) {
+        try { await api.post(`/api/v1/invoices/${d.document_id}/advance-tax-by-customer`, { reference: taxCpr }, true); } catch (e: any) { toast.error(`${d.number}: ${e.message}`); }
+      }
+    };
     try {
       if (editId) {
         const r = await api.post(`/api/v1/accounting/payments/${editId}/edit`, { amount: form.amount, date: form.date, money_account: form.money, method: form.method, reference: form.reference, notes: form.notes, withholding_amount: form.withholding_amount || 0, allocations }, true);
+        await taxToFbr();
         toast.success(`${r.number} saved`);
         nav(`/app/accounting/payments/${r.id}`);
         return;
@@ -437,6 +452,7 @@ export function PaymentFormPage() {
         // what the screen shows is what is saved: on these bills, and the rest on none
         ...(paysBills && openDocs.data ? { auto_allocate: false, advance: paidAhead } : {}), ...(confirmed ? { confirm_checks: true } : {}),
       }, true);
+      await taxToFbr();
       toast.success(`${r.number} recorded`);
       nav(`/app/accounting/payments/${r.id}`);
     } catch (e: any) {
@@ -470,12 +486,13 @@ export function PaymentFormPage() {
           <table className="table table-sm fs-12"><thead className="table-light"><tr><th>Claim</th><th>Invoice</th><th>Date</th><th className="num">Outstanding</th><th style={{ width: 150 }}>Deduct</th></tr></thead>
             <tbody>{openClaims.map((c: any) => <tr key={c.id}><td>{c.number}</td><td>{c.invoice_number}<div className="text-muted fs-11">{c.customer_name}</div></td><td>{date(c.date)}</td><td className="num">{money(c.balance)}</td><td><input type="number" step="0.01" min="0" className="form-control form-control-sm text-end" value={deduct[c.id] ?? ""} onChange={(e) => setDeduct({ ...deduct, [c.id]: e.target.value })} /></td></tr>)}</tbody></table>
         </>}
-        {openDocs.data && <><h6 className="fs-13 d-flex justify-content-between">Pending {form.partner_type === "customer" ? "invoices" : "bills"}: {money(pending)} <span className="fw-normal text-muted">allocated {money(allocated)} of {money(budget)}{!paysBills && budget - allocated > 0.005 && <> · <span className="text-warning">unallocated {money(budget - allocated)} will be an advance</span></>}{settledTotal > 0 && <> · <span className="text-info">settlement discount {money(settledTotal)}</span></>} · <a className="cursor-pointer" onClick={() => { setAutoAlloc(true); setAlloc(fifo()); setSettle({}); }}>auto (FIFO)</a></span></h6>
-          <table className="table table-sm fs-12"><thead className="table-light"><tr><th>Document</th><th>Date</th><th>Due</th><th className="num">Total</th><th className="num">Balance</th><th style={{ width: 150 }}>Allocate</th>{canSettle && <th>Remaining</th>}</tr></thead><tbody>{openDocs.data.map((d: any) => { const left = leftOn(d); return <tr key={d.document_id} className={preselect === d.document_id && !alloc[d.document_id] && Object.keys(alloc).length === 0 ? "table-info" : ""}><td>{d.number}</td><td>{date(d.date)}</td><td>{d.due_date && d.due_date !== d.date ? date(d.due_date) : "—"}</td><td className="num">{money(d.total)}</td><td className="num">{money(d.balance)}</td><td><input type="number" step="0.01" className="form-control form-control-sm text-end" value={alloc[d.document_id] ?? (preselect === d.document_id && Object.keys(alloc).length === 0 ? Math.min(Number(d.balance), Number(form.amount || d.balance)).toFixed(2) : "")} onChange={(e) => { setAutoAlloc(false); setAlloc({ ...alloc, [d.document_id]: e.target.value }); }} /></td>
-            {canSettle && <td>{left > 0.004 ? (mayLetGo(left) ? <div className="btn-group btn-group-sm" role="group">
-              <button type="button" className={`btn ${settle[d.document_id] ? "btn-outline-secondary" : "btn-secondary"}`} onClick={() => setSettle({ ...settle, [d.document_id]: false })}>Keep {money(left)} Due</button>
-              <button type="button" className={`btn ${settle[d.document_id] ? "btn-info" : "btn-outline-info"}`} onClick={() => setSettle({ ...settle, [d.document_id]: true })}>Close Invoice — {money(left)} Settlement Discount</button>
-            </div> : <span className="text-muted">{money(left)} stays due</span>) : null}</td>}</tr>; })}{!openDocs.data.length && <tr><td colSpan={canSettle ? 7 : 6} className="text-muted text-center py-2">{paysBills ? "No unpaid bills" : "No open documents — the amount will be recorded as an advance."}</td></tr>}</tbody>
+        {openDocs.data && <><h6 className="fs-13 d-flex justify-content-between">Pending {form.partner_type === "customer" ? "invoices" : "bills"}: {money(pending)} <span className="fw-normal text-muted">allocated {money(allocated)} of {money(budget)}{!paysBills && budget - allocated > 0.005 && <> · <span className="text-warning">unallocated {money(budget - allocated)} will be an advance</span></>}{settledTotal > 0 && <> · <span className="text-info">settlement discount {money(settledTotal)}</span></>}{taxTotal > 0 && <> · <span className="text-secondary">tax paid to FBR by customer {money(taxTotal)}</span></>} · <a className="cursor-pointer" onClick={() => { setAutoAlloc(true); setAlloc(fifo()); setSettle({}); setTaxBy({}); }}>auto (FIFO)</a></span></h6>
+          <table className="table table-sm fs-12"><thead className="table-light"><tr><th>Document</th><th>Date</th><th>Due</th><th className="num">Total</th><th className="num">Balance</th><th style={{ width: 150 }}>Allocate</th>{customerIn && <th>Remaining</th>}</tr></thead><tbody>{openDocs.data.map((d: any) => { const left = leftOn(d); return <tr key={d.document_id} className={preselect === d.document_id && !alloc[d.document_id] && Object.keys(alloc).length === 0 ? "table-info" : ""}><td>{d.number}</td><td>{date(d.date)}</td><td>{d.due_date && d.due_date !== d.date ? date(d.due_date) : "—"}</td><td className="num">{money(d.total)}</td><td className="num">{money(d.balance)}</td><td><input type="number" step="0.01" className="form-control form-control-sm text-end" value={alloc[d.document_id] ?? (preselect === d.document_id && Object.keys(alloc).length === 0 ? Math.min(Number(d.balance), Number(form.amount || d.balance)).toFixed(2) : "")} onChange={(e) => { setAutoAlloc(false); setAlloc({ ...alloc, [d.document_id]: e.target.value }); }} /></td>
+            {customerIn && <td>{left > 0.004 ? ((canSettle && mayLetGo(left)) || taxFits(d) ? <div className="btn-group btn-group-sm" role="group">
+              <button type="button" className={`btn ${settle[d.document_id] || taxBy[d.document_id] ? "btn-outline-secondary" : "btn-secondary"}`} onClick={() => { setSettle({ ...settle, [d.document_id]: false }); setTaxBy({ ...taxBy, [d.document_id]: false }); }}>Keep {money(left)} Due</button>
+              {canSettle && mayLetGo(left) && <button type="button" className={`btn ${settle[d.document_id] && !taxBy[d.document_id] ? "btn-info" : "btn-outline-info"}`} onClick={() => { setSettle({ ...settle, [d.document_id]: true }); setTaxBy({ ...taxBy, [d.document_id]: false }); }}>Close Invoice — {money(left)} Settlement Discount</button>}
+              {taxFits(d) && <button type="button" className={`btn ${taxBy[d.document_id] ? "btn-dark" : "btn-outline-dark"}`} onClick={() => { setTaxBy({ ...taxBy, [d.document_id]: true }); setSettle({ ...settle, [d.document_id]: false }); }}>{labelCase("customer pays")} {money(left)} {labelCase("tax to FBR")}</button>}
+            </div> : <span className="text-muted">{money(left)} stays due</span>) : null}</td>}</tr>; })}{!openDocs.data.length && <tr><td colSpan={customerIn ? 7 : 6} className="text-muted text-center py-2">{paysBills ? "No unpaid bills" : "No open documents — the amount will be recorded as an advance."}</td></tr>}</tbody>
             {paysBills && (toOpening > 0.005 || onNoBill > 0.005 || tooMuchOnBills) && <tfoot>
               {toOpening > 0.005 && <tr><td colSpan={5} className="text-end">On Opening Balance</td><td className="num">{money(toOpening)}</td></tr>}
               {onNoBill > 0.005 && <tr className={`fw-semibold ${onNoBill > 1 && !paidAhead ? "text-danger" : ""}`}><td colSpan={5} className="text-end">On No Bill</td><td className="num">{money(onNoBill)}</td></tr>}
@@ -483,7 +500,8 @@ export function PaymentFormPage() {
                 {billsAmount > 0 && <button type="button" className="btn btn-outline-primary" onClick={() => { setAhead(null); setForm({ ...form, amount: billsAmount.toFixed(2) }); }}>Set Amount To {money(billsAmount)}</button>}
                 {onNoBill > 1 && <button type="button" className={`btn ${paidAhead ? "btn-info" : "btn-outline-info"}`} onClick={() => setAhead(paidAhead ? null : onNoBill)}>Keep {money(onNoBill)} As Advance</button>}
               </div></td></tr>}
-            </tfoot>}</table></>}
+            </tfoot>}</table>
+          {taxTotal > 0 && <div className="row"><Field label="CPR no." col="col-md-3"><input className="form-control" maxLength={100} value={taxCpr} onChange={(e) => setTaxCpr(e.target.value)} /></Field></div>}</>}
       </div></div>
       <div className="d-flex align-items-center gap-2 justify-content-end"><span className="text-muted fs-12 me-auto">Need a fully custom entry (any Dr / any Cr)? Use <Link to="/app/accounting/journals/new">New journal entry</Link> — a CRV/BRV voucher.</span><button className="btn btn-light" onClick={() => nav(-1)}>Cancel</button><button className="btn btn-primary" disabled={saving || (paysBills && openDocs.isLoading)} onClick={() => save()}>{saving ? "Saving…" : editId ? "Save changes" : `Record ${form.direction === "in" ? "receipt" : "payment"}`}</button></div>
       {check.dialog}

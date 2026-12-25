@@ -2107,6 +2107,8 @@ class InvoiceService:
         InvoiceService.reversal_blockers(inv)
         if inv.credited_amount > 0:
             raise DomainError(f"A return already settles {inv.credited_amount:,.2f} of this invoice — it cannot be reopened. Correct it with another return.", code="has_returns")
+        if inv.advance_tax_by_customer:
+            raise DomainError(f"{inv.customer.name} pays the advance income tax of {inv.number} to FBR himself. Undo that first.", code="advance_tax_by_customer")
         if inv.paid_amount > 0 or inv.status in ("partially_paid", "paid"):
             raise DomainError("Money has been received against this invoice — remove the receipts first, or correct it with a credit note.", code="has_payments")
         filing = getattr(inv, "fbr_filing", None)
@@ -2134,6 +2136,8 @@ class InvoiceService:
         InvoiceService.reversal_blockers(inv)
         if inv.credited_amount > 0:
             raise DomainError(f"A return already settles {inv.credited_amount:,.2f} of {inv.number} — it cannot be cancelled.", code="has_returns")
+        if inv.advance_tax_by_customer:
+            raise DomainError(f"{inv.customer.name} pays the advance income tax of {inv.number} to FBR himself. Undo that first.", code="advance_tax_by_customer")
         if inv.paid_amount > 0:
             raise DomainError("Invoice has payments; cancel them first.")
         filing = getattr(inv, "fbr_filing", None)
@@ -2492,6 +2496,8 @@ class CreditNoteService:
         """
         if invoice is None or not invoice.advance_tax_total:
             return Decimal("0"), Decimal("0")
+        if invoice.advance_tax_by_customer:   # the customer pays it to FBR himself: none of it is ours to give back (26 Dec 2026)
+            return invoice.advance_tax_rate, Decimal("0")
         from django.db.models import Sum
 
         others = CreditNote.objects.filter(invoice=invoice).exclude(status="cancelled")

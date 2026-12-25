@@ -588,7 +588,14 @@ class PaymentViewSet(DocumentViewSet):
                     d = PaymentService._load(a.document_type, a.document_id)
                     docs.append((d, d.total - d.paid_amount + back[a.document_id], a.document_type))
             docs.sort(key=lambda x: (getattr(x[0], "date", None) or getattr(x[0], "bill_date", None), x[0].number))
-        return Response([{"document_type": t, "document_id": str(d.pk), "number": d.number, "date": getattr(d, "date", None) or getattr(d, "bill_date", None), "due_date": d.due_date, "total": str(d.total), "paid": str(d.paid_amount), "balance": str(b)} for d, b, t in docs])
+        from apps.sales.advance_tax import tax_on_bill
+
+        def tax_left(d, t):   # a customer may pay a bill's advance income tax to FBR himself (owner, 26 Dec 2026)
+            if t != "sales_invoice" or not getattr(d, "advance_tax_total", 0) or getattr(d, "advance_tax_by_customer", 0):
+                return "0"
+            return str(tax_on_bill(d))
+        return Response([{"document_type": t, "document_id": str(d.pk), "number": d.number, "date": getattr(d, "date", None) or getattr(d, "bill_date", None), "due_date": d.due_date, "total": str(d.total), "paid": str(d.paid_amount), "balance": str(b),
+                          "advance_tax_left": tax_left(d, t)} for d, b, t in docs])
 
     @action(detail=False, methods=["get"], url_path="money-accounts")
     def money_accounts(self, request):

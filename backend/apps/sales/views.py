@@ -209,6 +209,23 @@ class SalesOrderViewSet(DocumentViewSet):
     def resume(self, request, pk=None):
         return Response(SalesOrderSerializer(OrderService.resume(self.get_object())).data)
 
+    @action(detail=True, methods=["post"], url_path="advance-tax-by-customer")
+    def advance_tax_by_customer(self, request, pk=None):
+        """The customer pays this bill's advance income tax to FBR himself (owner, 26 Dec 2026): off what he owes us and
+        off what we owe FBR, with his CPR No. as the proof."""
+        from .advance_tax import AdvanceTaxService
+
+        inv = AdvanceTaxService.customer_pays(self.get_object(), reference=request.data.get("reference", ""), actor=request.user)
+        return Response(SalesInvoiceSerializer(inv, context=self.get_serializer_context()).data)
+
+    @action(detail=True, methods=["post"], url_path="advance-tax-back")
+    def advance_tax_back(self, request, pk=None):
+        """Undo it: the customer owes the tax to us again, and we owe it to FBR."""
+        from .advance_tax import AdvanceTaxService
+
+        inv = AdvanceTaxService.undo(self.get_object(), reason=request.data.get("reason", ""), actor=request.user)
+        return Response(SalesInvoiceSerializer(inv, context=self.get_serializer_context()).data)
+
     @action(detail=True, methods=["post"])
     def reject(self, request, pk=None):
         return Response(SalesOrderSerializer(OrderService.reject(self.get_object(), request.data.get("reason", ""))).data)
@@ -414,6 +431,8 @@ class SalesInvoiceViewSet(ExportableMixin, mixins.UpdateModelMixin, viewsets.Rea
         "stats": "sales.view_invoice",
         "pdf": "sales.view_invoice",
         "settle_remaining": "cash.receive_payment",
+        "advance_tax_by_customer": "cash.receive_payment",
+        "advance_tax_back": "cash.receive_payment",
     })
     filterset_fields = ["status", "customer", "order", "rep", "date"]
     search_fields = ["number", "customer__name", "customer__code", "order__number"]
@@ -510,6 +529,23 @@ class SalesInvoiceViewSet(ExportableMixin, mixins.UpdateModelMixin, viewsets.Rea
 
         m = request.membership
         inv = PaymentService.settle_remaining(self.get_object(), over_limit_allowed=bool(m and (m.is_owner or m.has_perm("cash.settlement_over_limit"))), reason=request.data.get("reason", ""))
+        return Response(SalesInvoiceSerializer(inv, context=self.get_serializer_context()).data)
+
+    @action(detail=True, methods=["post"], url_path="advance-tax-by-customer")
+    def advance_tax_by_customer(self, request, pk=None):
+        """The customer pays this bill's advance income tax to FBR himself (owner, 26 Dec 2026): off what he owes us and
+        off what we owe FBR, with his CPR No. as the proof."""
+        from .advance_tax import AdvanceTaxService
+
+        inv = AdvanceTaxService.customer_pays(self.get_object(), reference=request.data.get("reference", ""), actor=request.user)
+        return Response(SalesInvoiceSerializer(inv, context=self.get_serializer_context()).data)
+
+    @action(detail=True, methods=["post"], url_path="advance-tax-back")
+    def advance_tax_back(self, request, pk=None):
+        """Undo it: the customer owes the tax to us again, and we owe it to FBR."""
+        from .advance_tax import AdvanceTaxService
+
+        inv = AdvanceTaxService.undo(self.get_object(), reason=request.data.get("reason", ""), actor=request.user)
         return Response(SalesInvoiceSerializer(inv, context=self.get_serializer_context()).data)
 
     @action(detail=True, methods=["post"])

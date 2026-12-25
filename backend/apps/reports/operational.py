@@ -522,7 +522,7 @@ def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
     cash, credit, returned, received, settled, pending, older, later, no_bill, kept = (zero() for _ in range(10))
     waiting, waiting_bills, seen, counted, cns = zero(), defaultdict(int), set(), {}, set()
     # the same in money, the bills' tax and all, which Received and Pending are about; and the advance income tax alone
-    billed, billed_waiting, money_back, adv, adv_waiting, adv_back, wht, wht_waiting, wht_back = (zero() for _ in range(9))
+    billed, billed_waiting, money_back, adv, adv_waiting, adv_back, wht, wht_waiting, wht_back, by_customer = (zero() for _ in range(10))
     keep = keeps_tax()
     have = {r["key"] for r in out["rows"]}
     from apps.sales.models import CreditNoteLine, SalesInvoiceLine
@@ -551,6 +551,7 @@ def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
             counted[l.invoice_id] = rep
             received[rep] += inv.cash_paid * own
             settled[rep] += (inv.settled_amount or Z) * own
+            by_customer[rep] += (inv.advance_tax_by_customer or Z) * own   # paid to FBR by the shop himself, not owed to us
             pending[rep] += inv.balance * own
             kept[rep] -= (inv.credited_amount or Z) * own
 
@@ -594,14 +595,14 @@ def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
         net = shown - back - let_go
         # money: the bills less their returns, what was received and what was let go on them
         pick = lambda every_bill, waits: {DELIVERED_SALES: every_bill - waits, AWAITING_SALES: waits}.get(delivery, every_bill)  # noqa: E731
-        left = (pick(billed[k], billed_waiting[k]) - money_back[k]).quantize(paisa) - got - short
+        left = (pick(billed[k], billed_waiting[k]) - money_back[k] - by_customer[k]).quantize(paisa) - got - short
         # why Net Sales − Received is not Pending, a line each: the tax the shops pay on top of the sale, and the settlement
         # discount counted in these dates on bills of other dates (or given on these bills after them)
         # the bills' money = their sale + advance income tax − the withholding tax the buyer keeps back (+ their sales tax
         # where it is not the company's: keeps_tax)
-        tax = pick(adv[k], adv_waiting[k]) - adv_back[k]
+        tax = pick(adv[k], adv_waiting[k]) - adv_back[k] - by_customer[k]
         kept_back = (pick(wht[k], wht_waiting[k]) - wht_back[k]).quantize(paisa)
-        other = (pick(billed[k] - cash[k] - credit[k], billed_waiting[k] - waiting[k]) - (money_back[k] - returned[k]) - tax).quantize(paisa) + kept_back
+        other = (pick(billed[k] - cash[k] - credit[k], billed_waiting[k] - waiting[k]) - (money_back[k] - returned[k]) - tax - by_customer[k]).quantize(paisa) + kept_back
         late = let_go - short
         if tax.quantize(paisa):   # to the paisa that makes the row read true (each figure is rounded on its own)
             tax = left - (net - got) - late - other + kept_back
@@ -2384,31 +2385,49 @@ def sales_tax_register(date_from=None, date_to=None, **_):
                         "sales_tax", *others, "total", "fbr_status", "fbr_number"], "rows": rows, "totals": totals}
 
 
-def advance_tax_register(date_from=None, date_to=None, **_):
+def advance_tax_register(date_from=None, date_to=None, customer=None, **_):
     """
-    Advance income tax collected, section 236G/236H (owner, 31 Oct 2026) — the working paper for the withholding
-    statement and the deposit: every posted invoice that charged it, on its Grand Total at the customer's rate,
-    and every return that gave some back (negative), with the buyer's NTN/CNIC. Taxed and untaxed invoices alike.
+    Advance income tax, section 236G/236H (owner, 31 Oct 2026) — the working paper for the withholding statement and the
+    deposit: every posted invoice that charged it, on its Grand Total at the customer's rate, and every return that gave
+    some back (negative), with the buyer's NTN/CNIC. Owner, 26 Dec 2026: "how much i have to pay fbr and how much customers
+    have to pay": per bill what the customer pays FBR himself (with his CPR No.), what we pay FBR, what the customer has
+    paid us of it and what not yet; cards add Paid To FBR and Left To Pay FBR from the books (sales/advance_tax.py, as
+    the Advance income tax by customer report and the tax summary read them).
     """
-    from apps.sales.models import CreditNote, SalesInvoice
+    from apps.sales import advance_tax
 
-    rows = []
-    inv_qs = _window(SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "paid", "overdue", "returned"], advance_tax_total__gt=0).filter(scope.invoice_q()),
-                     "date", date_from, date_to).select_related("customer")
-    for i in inv_qs:
-        grand = i.total + i.wht_total - i.advance_tax_total
-        rows.append({"date": i.date, "doc": "Invoice", "number": i.number, "customer": i.customer.name,
-                     "ntn_cnic": (i.customer.ntn or i.customer.cnic or "").strip(), "registration": i.customer.fbr_registration_type or "",
-                     "grand_total": str(grand), "rate": str(i.advance_tax_rate), "advance_tax": str(i.advance_tax_total)})
-    cn_qs = _window(CreditNote.objects.filter(status="posted", advance_tax_total__gt=0).filter(scope.credit_q()), "date", date_from, date_to).select_related("customer", "invoice")
-    for c in cn_qs:
-        grand = c.total + c.wht_total - c.advance_tax_total
-        rows.append({"date": c.date, "doc": "Credit note", "number": c.number + (f" (against {c.invoice.number})" if c.invoice_id else ""),
-                     "customer": c.customer.name, "ntn_cnic": (c.customer.ntn or c.customer.cnic or "").strip(),
-                     "registration": c.customer.fbr_registration_type or "",
-                     "grand_total": str(-grand), "rate": str(c.advance_tax_rate), "advance_tax": str(-c.advance_tax_total)})
-    rows.sort(key=lambda r: (str(r["date"]), r["number"]))
-    totals = {k: str(sum((Decimal(r[k]) for r in rows), Z)) for k in ("grand_total", "advance_tax")}
-    return {"columns": ["date", "doc", "number", "customer", "ntn_cnic", "registration", "grand_total", "rate", "advance_tax"],
-            "column_labels": {"ntn_cnic": "NTN / CNIC", "grand_total": "Grand Total", "rate": "Rate %", "advance_tax": "Advance Income Tax"},
-            "rows": rows, "totals": totals}
+    rows, whole = advance_tax.figures(date_from, date_to, scope.many(customer))
+    cols = ["date", "doc", "number", "customer", "ntn_cnic", "registration", "grand_total", "rate", *advance_tax.TAX_COLUMNS, "cpr"]
+    return {"columns": cols, "column_labels": dict(advance_tax.TAX_LABELS), "rows": rows, "summary": advance_tax.cards(rows, whole), "action": advance_tax.pay_fbr(whole),
+            "totals": {k: str(sum((Decimal(r[k]) for r in rows), Z)) for k in ("grand_total", *advance_tax.TAX_COLUMNS)}, "text_columns": ["cpr", "ntn_cnic"],
+            "links": {"number": {"to": "/app/sales/invoices/", "id": "invoice_id"}, "customer": {"to": "/app/customers/", "id": "customer_id"}}}
+
+
+def advance_tax_by_customer(date_from=None, date_to=None, customer=None, **_):
+    """
+    The same figures, one row per customer (owner, 26 Dec 2026: "list of report as well which customer and how much"):
+    bills, the tax charged, given back on returns, paid to FBR by the customer himself, what we pay FBR for him, received
+    and not yet received. Its totals are the Advance income tax register's, for the same dates.
+    """
+    from apps.sales import advance_tax
+
+    rows, whole = advance_tax.figures(date_from, date_to, scope.many(customer))
+    keys = ("advance_tax", "given_back", "by_customer", "for_fbr", "received", "not_received")
+    per = {}
+    for r in rows:
+        c = per.setdefault(r["customer_id"], {"key": r["customer_id"], "label": r["customer"], "ntn_cnic": r["ntn_cnic"], "invoices": 0, **{k: Z for k in keys}})
+        bill = r["doc"] == "Invoice"
+        c["invoices"] += 1 if bill else 0
+        c["advance_tax" if bill else "given_back"] += Decimal(r["advance_tax"]) * (1 if bill else -1)
+        for k in ("by_customer", "for_fbr", "received", "not_received"):
+            c[k] += Decimal(r[k])
+    called = _customer_names(per)
+    out = sorted(per.values(), key=lambda c: (-c["for_fbr"], c["label"].lower()))
+    for c in out:
+        c["label"] = called.get(c["key"], c["label"])
+        c.update({k: str(c[k]) for k in keys})
+    cols = ["label", "ntn_cnic", "invoices", *keys]
+    return {"columns": cols, "rows": out, "summary": advance_tax.cards(rows, whole), "action": advance_tax.pay_fbr(whole),
+            "column_labels": {**advance_tax.TAX_LABELS, "label": "Customer Name", "invoices": "Invoices", "given_back": "Given Back On Returns"},
+            "totals": {"invoices": sum(c["invoices"] for c in out), **{k: str(sum((Decimal(c[k]) for c in out), Z)) for k in keys}}, "text_columns": ["ntn_cnic"],
+            "drill": {"column": "label", "report": "advance_tax_register", "param": "customer"}}

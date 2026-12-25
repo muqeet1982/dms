@@ -926,7 +926,7 @@ class DeliveryService:
     @staticmethod
     def credit_note_message(dn, bill):
         """What cancelling this note does to its posted bill, in the owner's plain words — asked before it is done."""
-        cash = bill.paid_amount - bill.credited_amount - (bill.settled_amount or 0)
+        cash = bill.cash_paid
         lines = [f"{bill.number} ({bill.total:,.2f}) is already posted.",
                  f"Cancelling {dn.number} also makes a credit note for the full bill, so it is no longer a sale.",
                  "The goods go back to stock. The credit note does not add them again."]
