@@ -140,12 +140,15 @@ def daily_sheet(date_from=None, date_to=None, rep=None, **_):
     def seller(o):
         return o.rep_id or (o.trip.rep_id if o.trip_id else None)
     sold = {}
+    from .operational import doc_sale, keeps_tax
+
+    keep = keeps_tax()   # an order's value is its sale: never the 236G advance income tax (owner, 26 Dec 2026)
     for o in orders:
         key = (seller(o), o.order_date)
         live = o.status not in LOST
         if live:
             spot = month[(seller(o), o.order_date.year, o.order_date.month)]
-            spot[o.order_date] = spot.get(o.order_date, Z) + o.total
+            spot[o.order_date] = spot.get(o.order_date, Z) + doc_sale(o, keep)
         if not shown(o.order_date):
             continue
         d = days[key]
@@ -153,7 +156,7 @@ def daily_sheet(date_from=None, date_to=None, rep=None, **_):
         d["areas"].add(_area(o.customer, o.location))
         if live:
             d["productive"].add(o.customer_id)
-            d["today"] += o.total
+            d["today"] += doc_sale(o, keep)
             sold[o.pk] = key
 
     lines = SalesOrderLine.objects.filter(order_id__in=sold).select_related("variant__product__category")

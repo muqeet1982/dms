@@ -171,3 +171,34 @@ def test_print_excel_preview_and_reports_show_it(api, tenant, world):
     assert "advance_tax" in st["columns"] and D(st["totals"]["advance_tax"]) == D("3.72")
     summary = api.get("/api/v1/reports/tax_summary").data
     assert any(r["code"] == ADV and D(r["net_payable"]) == D("3.72") for r in summary["rows"])
+
+
+def test_no_sales_report_counts_it_as_a_sale(api, tenant, world):
+    """Owner, 26 Dec 2026 ("why total sale is different?"): Sales by Sale Person and the Daily sale report counted the bill
+    with its advance income tax, 12,846.32 more than Sales by Customer for TDN's December. Every sales report counts the
+    sale alone; Received and Pending stay the money the shop pays, the tax named under Pending."""
+    wh, cust, v, tt = world
+    tenant.settings = {**(tenant.settings or {}), "sales_tax_paid_to_supplier": True}   # as TDN: the sales tax is ours
+    tenant.save(update_fields=["settings"])
+    _rate(tenant, cust, "0.5")
+    order = _issue(api, wh, cust, v)
+    inv = _invoice(api, order["id"], apply_tax=True, post=True)
+    assert (D(inv["total"]), D(inv["advance_tax_total"]), D(inv["wht_total"])) == (D("717.72"), D("3.72"), D("30")), "744 + 3.72 − 30 WHT"
+
+    get = lambda key, **p: api.get(f"/api/v1/reports/{key}", p).data  # noqa: E731
+    by_customer = get("sales_by_customer")["totals"]
+    by_rep = get("sales_by_rep", delivery="All Sales")
+    daily = get("daily_sales")
+    cards = {c["label"]: D(c["value"]) for c in daily["summary"]}
+    assert D(by_customer["sales"]) == D(by_rep["totals"]["total_sale"]) == cards["Total sale"] == D("744")
+    assert D(by_rep["totals"]["net_sale"]) == cards["Net sales"] == D(by_customer["net_sales"]) == D("744")
+    assert D(get("sales_by_period")["totals"]["sales"]) == D("744")
+    row = by_rep["rows"][0]
+    assert D(row["pending"]) == D("717.72") and D(cards["Outstanding"]) == D("717.72"), "the money still to collect"
+    assert "advance income tax 3.72" in row["pending_note"] and "withholding tax 30.00" in row["pending_note"], row["pending_note"]
+    line = daily["rows"][0]
+    assert (D(line["tax"]), D(line["advance_tax"]), D(line["grand_total"]), D(line["delivered_sale"]) + D(line["awaiting_delivery"])) == (D("114"), D("3.72"), D("717.72"), D("744"))
+    assert D(line["total"]) - D(line["discount"]) + D(line["tax"]) + D(line["advance_tax"]) == D(line["grand_total"])
+    assert daily["column_labels"]["advance_tax"] == "Advance Income Tax"
+    sheet = get("rep_daily_sheet")
+    assert D(sheet["totals"]["sales"]) == D("744"), "the order's value, its advance income tax left out"

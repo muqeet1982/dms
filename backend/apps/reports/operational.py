@@ -78,6 +78,17 @@ def _net_sales(l, keep=None):
     return l.line_total - l.tax1_amount - l.tax2_amount - l.fed_amount - l.extra_tax_amount - l.further_tax_amount
 
 
+def doc_sale(doc, keep=None):
+    """A whole invoice's, credit note's or order's sale, the figure its lines' _net_sales add up to: after discount, before
+    or with its taxes (keeps_tax), never the 236G advance income tax — income tax collected for FBR, not a sale. Sales by
+    Sale Person and the Daily sale report counted the bill's total, 12,846.33 more than Sales by Customer for TDN's
+    1–25 December, the advance income tax on 30 tax invoices (owner, 26 Dec 2026: "why total sale is different?")."""
+    sale = doc.subtotal - doc.discount
+    if keeps_tax() if keep is None else keep:
+        sale += sum(((getattr(doc, k) or Z) for k in _DOC_TAXES), Z)
+    return sale
+
+
 def invoice_sale(prefix=""):
     """An invoice's sale for a database sum, the same figure as its lines' _net_sales: after discount, before or with its
     taxes (keeps_tax), never the 236G advance income tax."""
@@ -463,17 +474,23 @@ def _sale_day_q(date_from, date_to):
 def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
     """
     Sales by Sale Person, kept simple (owner, 4 Dec 2026, with a sheet to copy: Sale Person, Net Qty, Cash, Credit, Total
-    Sale, Returns, Net Sales, Received, Pending, Company Share, Invoices). One row per sale person, in bill money (tax
-    included, as the invoices list adds up):
+    Sale, Returns, Net Sales, Received, Pending, Company Share, Invoices). One row per sale person. The sales are counted as
+    every sales report counts them (doc_sale: no 236G advance income tax), and the period's settlement discounts come off
+    Net Sales by the receipt's date, so Total Sale, Returns and Net Sales match Sales by Customer (owner, 26 Dec 2026: "why
+    total sale is different?" — this report read 12,846.32 more, the advance income tax, and kept the settlement discount
+    in Net Sales). Received and Pending stay money, the bills' tax included, as the shops pay them:
 
-        Cash + Credit = Total Sale;   Total Sale − Returns = Net Sales = Received + Pending   (a settlement discount noted)
+        Cash + Credit = Total Sale;   Total Sale − Returns − Settlement Discount = Net Sales
+
+    Net Sales − Received = Pending, less the advance income tax the shops still pay on these bills and the settlement
+    discount of other dates, each named under Pending.
 
     Total Sale is the period's posted invoices; Cash or Credit is the invoice's (SalesInvoice.payment_mode: as its order was
     taken, else the shop's credit days). Returns are the goods that came back IN the period, by the credit note's date,
     whichever month they were sold in — as the sale person counts them and as Returns: Back To Stock / Wastage reads (owner,
     6 Dec 2026: Naveed's November "returns should be 16,444 as per sale person"; the 3 Dec rule, returns on the period's
-    own invoices, read 7,589.60). Pending is what the period leaves to collect: Net Sales less Received and the settlement discount, so
-    the row adds up (owner, 13 Dec 2026: "pending data is wrong … may be because of return" — Naveed's November read the
+    own invoices, read 7,589.60). Pending is what the period leaves to collect: the bills less returns, Received and the bills' settlement discount
+    (owner, 13 Dec 2026: "pending data is wrong … may be because of return" — Naveed's November read the
     bills' own balance, 990,632.73, while TDN-CN-00036 took 8,855.00 of October's TDN-INV-00098 off his November sales).
     When that differs from what the period's own bills still owe, the bills' figure is noted under it with the reason: goods
     of an older month's bill back in these dates (off Pending, and below zero when the rest is paid), back after them, or back
@@ -504,6 +521,9 @@ def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
         return defaultdict(lambda: Z)
     cash, credit, returned, received, settled, pending, older, later, no_bill, kept = (zero() for _ in range(10))
     waiting, waiting_bills, seen, counted, cns = zero(), defaultdict(int), set(), {}, set()
+    # the same in money, the bills' tax and all, which Received and Pending are about; and the advance income tax alone
+    billed, billed_waiting, money_back, adv, adv_waiting, adv_back, wht, wht_waiting, wht_back = (zero() for _ in range(9))
+    keep = keeps_tax()
     have = {r["key"] for r in out["rows"]}
     from apps.sales.models import CreditNoteLine, SalesInvoiceLine
 
@@ -514,9 +534,15 @@ def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
         inv, rep = l.invoice, str(_sale_person(l.invoice)[0])
         seen.add(l.invoice_id)
         own = part.get(l.invoice_id, Decimal(1))
-        (credit if inv.payment_mode == "credit" else cash)[rep] += inv.total * own
+        (credit if inv.payment_mode == "credit" else cash)[rep] += doc_sale(inv, keep) * own
+        billed[rep] += inv.total * own
+        adv[rep] += (inv.advance_tax_total or Z) * own
+        wht[rep] += (inv.wht_total or Z) * own
         if _awaiting_delivery(inv):
-            waiting[rep] += inv.total * own
+            waiting[rep] += doc_sale(inv, keep) * own
+            billed_waiting[rep] += inv.total * own
+            adv_waiting[rep] += (inv.advance_tax_total or Z) * own
+            wht_waiting[rep] += (inv.wht_total or Z) * own
             waiting_bills[rep] += 1
         if rep not in have:   # everyone with a bill keeps a row, with none of them shown too
             out["rows"].append({"key": rep, "label": person(inv), "qty": "0", "sales": "0", "company_share": "0", "cogs": "0", "invoices": 0})
@@ -528,13 +554,17 @@ def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
             pending[rep] += inv.balance * own
             kept[rep] -= (inv.credited_amount or Z) * own
 
-    def took_back(l, _value):   # the credit note's whole amount, tax and all, once
+    def took_back(l, _value):   # the credit note's whole amount once: its sale, and its money for Pending
         if l.credit_note_id not in cns:
             cns.add(l.credit_note_id)
-            inv = l.credit_note.invoice
+            cn, inv = l.credit_note, l.credit_note.invoice
             rep = str(_sale_person(inv)[0]) if inv is not None else "None"
-            came = l.credit_note.total * _supplier_part(CreditNoteLine, "credit_note_id", [l.credit_note_id]).get(l.credit_note_id, Decimal(1))
-            returned[rep] += came
+            own = _supplier_part(CreditNoteLine, "credit_note_id", [l.credit_note_id]).get(l.credit_note_id, Decimal(1))
+            came = cn.total * own
+            returned[rep] += doc_sale(cn, keep) * own
+            money_back[rep] += came
+            adv_back[rep] += (cn.advance_tax_total or Z) * own
+            wht_back[rep] += (cn.wht_total or Z) * own
             if inv is None:
                 no_bill[rep] += came
             elif inv.pk not in counted:
@@ -552,33 +582,54 @@ def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
             later[counted[inv_id]] += total
     paisa = Decimal("0.01")
     owing = _owed_to_date()
+    whole = defaultdict(lambda: Z)   # the sales columns' totals to the books' last decimal, as Sales by Customer adds them
     for r in out["rows"]:
         k = r["key"]
         # to the paisa first, so the columns add up as they read (the books keep 4 decimals: 1,542,614.31 read one short)
         c, cr, back, got, short, owed, wait = (v.quantize(paisa) for v in (cash[k], credit[k], returned[k], received[k], settled[k], pending[k], waiting[k]))
         owed += Z   # a hair below nothing read "-0.00"
         shown = {DELIVERED_SALES: c + cr - wait, AWAITING_SALES: wait}.get(delivery, c + cr)
-        left = shown - back - got - short   # Net Sales = Received + settlement discount + Pending, as the row reads
+        let_go_exact = Decimal(r.get("settlement") or Z)   # the period's settlement discount, by the receipt's date
+        let_go = let_go_exact.quantize(paisa)
+        net = shown - back - let_go
+        # money: the bills less their returns, what was received and what was let go on them
+        pick = lambda every_bill, waits: {DELIVERED_SALES: every_bill - waits, AWAITING_SALES: waits}.get(delivery, every_bill)  # noqa: E731
+        left = (pick(billed[k], billed_waiting[k]) - money_back[k]).quantize(paisa) - got - short
+        # why Net Sales − Received is not Pending, a line each: the tax the shops pay on top of the sale, and the settlement
+        # discount counted in these dates on bills of other dates (or given on these bills after them)
+        # the bills' money = their sale + advance income tax − the withholding tax the buyer keeps back (+ their sales tax
+        # where it is not the company's: keeps_tax)
+        tax = pick(adv[k], adv_waiting[k]) - adv_back[k]
+        kept_back = (pick(wht[k], wht_waiting[k]) - wht_back[k]).quantize(paisa)
+        other = (pick(billed[k] - cash[k] - credit[k], billed_waiting[k] - waiting[k]) - (money_back[k] - returned[k]) - tax).quantize(paisa) + kept_back
+        late = let_go - short
+        if tax.quantize(paisa):   # to the paisa that makes the row read true (each figure is rounded on its own)
+            tax = left - (net - got) - late - other + kept_back
+        on_top = [f"{said} {v:,.2f}" for said, v in (("advance income tax", tax), ("sales tax", other), ("withholding tax", kept_back),
+                                                      ("settlement discount on older bills" if late > 0 else "settlement discount after these dates", abs(late))) if v.quantize(paisa)]
+        for col, v in (("cash_sale", cash[k]), ("credit_sale", credit[k]), ("total_sale", cash[k] + credit[k]), ("awaiting_delivery", waiting[k]),
+                       ("delivered_sale", cash[k] + credit[k] - waiting[k]), ("returns", returned[k]), ("settlement", let_go_exact),
+                       ("net_sale", pick(cash[k] + credit[k], waiting[k]) - returned[k] - let_go_exact)):
+            whole[col] += v
         # why Pending is not what the bills owe, a line each (owner, 16 Dec 2026: "why still owe is in nagitive?" — a rep's
         # December read -25,215 with every bill cleared: three shops had sent back goods of November's)
         why = [f"bills still owe {owed:,.2f}", *(f"{said} {v:,.2f}" for said, v in (("returns on older bills", older[k]), ("returned after these dates", later[k]), ("returns with no bill", no_bill[k]),
                                                                                        ("returns kept as the shop's credit", max(kept[k], Z)), ("paid with the shop's credit", max(-kept[k], Z))) if v.quantize(paisa))]
         r.update({"cash_sale": str(c), "credit_sale": str(cr), "total_sale": str(c + cr), "awaiting_delivery": str(wait), "delivered_sale": str(c + cr - wait),
                   "awaiting_note": f"{waiting_bills[k]} {'invoice' if waiting_bills[k] == 1 else 'invoices'}" if waiting_bills[k] else "",
-                  "returns": str(back), "net_sale": str(shown - back),
+                  "returns": str(back), "settlement": str(let_go), "net_sale": str(net),
                   "received": str(got), "pending": str(left), "settled": str(short), "total_pending": str(owing[k].quantize(paisa)),
                   # everything they have to collect, whatever the dates (owner, 17 Dec 2026: "show total pending figurs as well … under pending amount")
-                  "pending_note": "\n".join([f"total pending {owing[k]:,.2f}", *(why if left != owed else [])]),
-                  "company_share": str(Decimal(r["company_share"]).quantize(paisa)), "cogs": str(Decimal(r["cogs"]).quantize(paisa)),
-                  "settled_note": f"settlement discount {short:,.2f}" if short else ""})
+                  "pending_note": "\n".join([f"total pending {owing[k]:,.2f}", *on_top, *(why if left != owed else [])]),
+                  "company_share": str(Decimal(r["company_share"]).quantize(paisa)), "cogs": str(Decimal(r["cogs"]).quantize(paisa))})
     out["rows"].sort(key=lambda r: -Decimal(r["net_sale"]))
-    out["columns"] = ["label", "qty", "cash_sale", "credit_sale", "total_sale", "awaiting_delivery", "delivered_sale", "returns", "net_sale", "received", "pending", "company_share", "cogs", "margin_pct", "invoices"]
+    out["columns"] = ["label", "qty", "cash_sale", "credit_sale", "total_sale", "awaiting_delivery", "delivered_sale", "returns", "settlement", "net_sale", "received", "pending", "company_share", "cogs", "margin_pct", "invoices"]
     out["column_lines"] = True
     out["column_labels"] = {"label": "Sale Person", "qty": "Net Qty", "cash_sale": "Cash", "credit_sale": "Credit", "total_sale": "Total Sale", "awaiting_delivery": "Awaiting Delivery", "delivered_sale": "Delivered Sale",
-                            "returns": "Returns", "net_sale": "Net Sales", "received": "Received", "pending": "Pending", "company_share": "Company Share",
+                            "returns": "Returns", "settlement": "Settlement Discount", "net_sale": "Net Sales", "received": "Received", "pending": "Pending", "company_share": "Company Share",
                             "cogs": "COGS", "margin_pct": "Margin %", "invoices": "Invoices"}
-    out["notes"] = {"received": "settled_note", "pending": "pending_note", "awaiting_delivery": "awaiting_note"}
-    out["totals"] = {c: str(sum((Decimal(str(r[c])) for r in out["rows"]), Z)) for c in out["columns"][1:] if c != "margin_pct"}
+    out["notes"] = {"pending": "pending_note", "awaiting_delivery": "awaiting_note"}
+    out["totals"] = {c: str(whole[c] if c in whole else sum((Decimal(str(r[c])) for r in out["rows"]), Z)) for c in out["columns"][1:] if c != "margin_pct"}
     # the whole team's margin on the whole team's sales, not the rows' percentages added up
     out["totals"]["margin_pct"] = _margin_pct(exact.get("gross_margin", Z), exact.get("net_sales", Z))
     out["totals"] = {c: out["totals"][c] for c in out["columns"][1:]}
@@ -751,9 +802,12 @@ def daily_sales(date_from=None, date_to=None, rep=None, payment_status=None, sho
     """
     Daily sale report (owner, 24 Nov 2026): the day's invoices AND its returns (credit notes), one row each — Date, Type,
     Invoice / Return No, Customer, Sale Person, Payment Status, Total (before discount), Discount, Discount %, Tax, Grand
-    Total and the document's PDF (26 Nov 2026; a View link until then). Total − Discount + Tax = Grand Total on every row: a tax invoice's Grand Total carries its GST and
-    advance income tax, which is why it could exceed Total with no Tax column to show it. A return reads in minus, so the
-    totals are the net. Cards on top: Sales, Returns, Net Sales, and what is Received / still Outstanding on the day's invoices.
+    Total and the document's PDF (26 Nov 2026; a View link until then). Total − Discount + Tax + Advance Income Tax = Grand
+    Total on every row: a tax invoice's Grand Total carries its GST and the 236G advance income tax. The sale (Delivered Sale
+    + Awaiting Delivery, and the cards) never counts the advance income tax, as every sales report (doc_sale; owner, 26 Dec
+    2026: Sales by Sale Person and this report read 12,846.32 more than Sales by Customer). A return reads in minus, so the
+    totals are the net. Cards on top: Sales, Returns, the period's Settlement Discount, Net Sales, and what is Received /
+    still Outstanding on the day's invoices.
     Opens on today; filters: sale person, payment status (sales only), Show sales and returns / sales only / returns only.
     """
     from apps.sales.models import CreditNote, SalesInvoice
@@ -763,10 +817,15 @@ def daily_sales(date_from=None, date_to=None, rep=None, payment_status=None, sho
     returns_too = show in (None, "", "Sales and returns", "Returns only") and not payment_status
     rows = []
 
-    def by_delivery(inv, amount):   # Delivered Sale + Awaiting Delivery = Grand Total on every row, a return's too
+    def by_delivery(inv, amount):   # Delivered Sale + Awaiting Delivery = the row's sale, a return's too
         waits = _awaiting_delivery(inv)
         return {"delivered_sale": str(Z if waits else amount), "awaiting_delivery": str(amount if waits else Z)}
 
+    def taxes(doc, sign=1):   # the advance income tax in a column of its own, out of Tax (blank where none, as Discount %)
+        adv = doc.advance_tax_total or Z
+        return {"tax": str(sign * (doc.total - (doc.subtotal - doc.discount) - adv)), "advance_tax": str(sign * adv) if adv else ""}
+
+    keep = keeps_tax()
     sold = Z
     received = pending = waiting = Z
     n_sales = n_waiting = 0
@@ -783,14 +842,14 @@ def daily_sales(date_from=None, date_to=None, rep=None, payment_status=None, sho
             rows.append({"date": inv.date, "type": "Sale", "invoice": inv.number, "invoice_id": str(inv.pk), "customer": inv.customer.name, "sale_person": names.get(str(rep_id), person),
                          "payment_status": PAYMENT_STATUS[inv.status], "total": str(inv.subtotal), "discount": str(inv.discount),
                          "discount_pct": _pct_off(inv.discount_pct, inv.discount, inv.subtotal),
-                         "tax": str(inv.total - (inv.subtotal - inv.discount)), "grand_total": str(inv.total), **by_delivery(inv, inv.total), "pdf": "PDF",
+                         **taxes(inv), "grand_total": str(inv.total), **by_delivery(inv, doc_sale(inv, keep)), "pdf": "PDF",
                          "pdf_url": f"/api/v1/invoices/{inv.pk}/pdf", "_order": 0})
-            sold += inv.total
+            sold += doc_sale(inv, keep)
             received += inv.cash_paid
             pending += inv.balance
             n_sales += 1
             if _awaiting_delivery(inv):
-                waiting += inv.total
+                waiting += doc_sale(inv, keep)
                 n_waiting += 1
     back = Z
     n_back = 0
@@ -804,28 +863,35 @@ def daily_sales(date_from=None, date_to=None, rep=None, payment_status=None, sho
             rows.append({"date": cn.date, "type": "Return", "invoice": cn.number, "customer": cn.customer.name, "sale_person": names.get(str(rep_id), person),
                          "payment_status": f"Return of {cn.invoice.number}" if cn.invoice_id else "Return", "total": str(-cn.subtotal), "discount": str(-cn.discount),
                          "discount_pct": _pct_off(None, cn.discount, cn.subtotal),
-                         "tax": str(-(cn.total - (cn.subtotal - cn.discount))), "grand_total": str(-cn.total), **by_delivery(cn.invoice, -cn.total), "pdf": "PDF",
+                         **taxes(cn, -1), "grand_total": str(-cn.total), **by_delivery(cn.invoice, -doc_sale(cn, keep)), "pdf": "PDF",
                          "pdf_url": f"/api/v1/credit-notes/{cn.pk}/pdf", "_order": 1})
-            back += cn.total
+            back += doc_sale(cn, keep)
             n_back += 1
     rows.sort(key=lambda r: (r["date"], r.pop("_order"), r["invoice"]))
-    tot = {k: sum((Decimal(r[k]) for r in rows), Z) for k in ("total", "discount", "tax", "grand_total", "delivered_sale", "awaiting_delivery")}
+    tot = {k: sum((Decimal(r[k] or 0) for r in rows), Z) for k in ("total", "discount", "tax", "advance_tax", "grand_total", "delivered_sale", "awaiting_delivery")}
+    # the period's settlement discounts, by the receipt's date, on the sale person's and payment status's bills: Net sales
+    # less them, as every sales report and the income statement (owner, 26 Dec 2026)
+    let_go = Z
+    if sales_too:
+        mine = lambda l: (not rep or str(_sale_person(l.invoice)[0]) == str(rep)) and (not wanted or l.invoice.status == wanted)  # noqa: E731
+        let_go = _settled((lambda l: "all", lambda l: "", None), date_from, date_to, {}, mine).get("all", [Z])[0]
     plural = lambda n, w: f"{n} {w}{'' if n == 1 else 's'}"
     summary = [
         {"label": "Total sale", "value": str(sold), "sub": plural(n_sales, "invoice")},
         {"label": "Delivered", "value": str(sold - waiting), "sub": plural(n_sales - n_waiting, "invoice"), "tone": "success"},
         {"label": "Undelivered", "value": str(waiting), "sub": plural(n_waiting, "invoice"), "tone": "warning"},
         {"label": "Returns", "value": str(back), "sub": plural(n_back, "credit note"), "tone": "warning"},
-        {"label": "Net sales", "value": str(sold - back), "sub": "sales less returns", "tone": "success"},
+        {"label": "Settlement discount", "value": str(let_go), "sub": "on receipts of these dates", "tone": "warning"},
+        {"label": "Net sales", "value": str(sold - back - let_go), "sub": "sales less returns and settlement discount", "tone": "success"},
         {"label": "Received", "value": str(received), "sub": "on these invoices"},
         {"label": "Outstanding", "value": str(pending), "sub": "still owed on them", "tone": "danger"},
     ]
     # Discount % beside the Discount (owner, 26 Nov 2026); the last column downloads the invoice's or the return's PDF,
     # where a View link was (owner, 26 Nov 2026: "no need for view column … instead give pdf download")
-    cols = ["date", "type", "invoice", "customer", "sale_person", "payment_status", "total", "discount", "discount_pct", "tax", "grand_total", "delivered_sale", "awaiting_delivery", "pdf"]
+    cols = ["date", "type", "invoice", "customer", "sale_person", "payment_status", "total", "discount", "discount_pct", "tax", "advance_tax", "grand_total", "delivered_sale", "awaiting_delivery", "pdf"]
     return {"columns": cols, "rows": rows, "summary": summary, "totals": {k: str(v) for k, v in tot.items()},
             "column_labels": {"invoice": "Invoice / Return No", "sale_person": "Sale Person", "payment_status": "Payment Status", "discount_pct": "Discount %",
-                              "grand_total": "Grand Total", "delivered_sale": "Delivered Sale", "awaiting_delivery": "Awaiting Delivery", "pdf": "PDF"},
+                              "advance_tax": "Advance Income Tax", "grand_total": "Grand Total", "delivered_sale": "Delivered Sale", "awaiting_delivery": "Awaiting Delivery", "pdf": "PDF"},
             "downloads": {"pdf": {"url": "pdf_url"}},   # the number is plain text, not a link (owner, 26 Nov 2026)
             "export_columns": cols[:-1]}
 

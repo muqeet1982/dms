@@ -327,7 +327,7 @@ def test_the_original_report_is_back_and_its_names_open_the_sheet(api, tenant, w
     assert api.post(f"/api/v1/sales-orders/{order.pk}/invoice", {"post": True}, format="json").status_code == 201
 
     summary = api.get("/api/v1/reports/sales_by_rep", {"date_from": on.isoformat(), "date_to": on.isoformat(), "delivery": "All Sales"}).data
-    assert summary["columns"] == ["label", "qty", "cash_sale", "credit_sale", "total_sale", "awaiting_delivery", "delivered_sale", "returns", "net_sale", "received", "pending", "company_share", "cogs", "margin_pct", "invoices"], "the owner's sheet, 4 Dec 2026, with COGS and Margin % (6 Dec)"
+    assert summary["columns"] == ["label", "qty", "cash_sale", "credit_sale", "total_sale", "awaiting_delivery", "delivered_sale", "returns", "settlement", "net_sale", "received", "pending", "company_share", "cogs", "margin_pct", "invoices"], "the owner's sheet, 4 Dec 2026, with COGS and Margin % (6 Dec)"
     assert summary["totals"] and not summary.get("totals_in_rows") and not summary.get("header_groups")
     row = next(r for r in summary["rows"] if r["label"] == "Talha")
     assert D(row["total_sale"]) == 400 and D(row["cash_sale"]) == 400
@@ -382,11 +382,12 @@ def test_the_main_report_shows_how_much_on_cash_and_how_much_on_credit(api, tena
     assert (D(anza["total_sale"]), D(anza["cash_sale"]), D(anza["credit_sale"])) == (D("300"), D("0"), D("300"))
     t = data["totals"]
     assert (D(t["total_sale"]), D(t["cash_sale"]), D(t["credit_sale"]), D(t["returns"]), D(t["net_sale"])) == (D("1000"), D("500"), D("500"), D("0"), D("1000"))
-    assert list(t) == ["label", "qty", "cash_sale", "credit_sale", "total_sale", "awaiting_delivery", "delivered_sale", "returns", "net_sale", "received", "pending", "company_share", "cogs", "margin_pct", "invoices", "total_pending"][1:]
+    assert list(t) == ["label", "qty", "cash_sale", "credit_sale", "total_sale", "awaiting_delivery", "delivered_sale", "returns", "settlement", "net_sale", "received", "pending", "company_share", "cogs", "margin_pct", "invoices", "total_pending"][1:]
 
 
-def test_a_tax_invoice_counts_its_whole_bill(api, tenant, world):
-    """Bill money, tax and all, as the invoices list adds up (owner, 4 Dec 2026: "keep it simple")."""
+def test_a_tax_invoice_counts_its_sale_as_sales_by_customer_does(api, tenant, world):
+    """Owner, 26 Dec 2026 ("why total sale is different?"): the sale as every sales report counts it, not the bill money —
+    which Received and Pending stay in. Until then this report counted the whole bill (4 Dec 2026)."""
     from apps.catalog.models import TaxType
 
     w = world
@@ -404,13 +405,18 @@ def test_a_tax_invoice_counts_its_whole_bill(api, tenant, world):
     assert api.post(f"/api/v1/sales-orders/{order.pk}/invoice", {"post": True, "apply_tax": True}, format="json").status_code == 201
     _billed(api, tenant, w, w["rep"], "1", "cash")
 
-    row = next(r for r in _summary(api)["rows"] if r["label"] == "Talha")
+    data = _summary(api)
+    row = next(r for r in data["rows"] if r["label"] == "Talha")
     with tenant_context(tenant, tenant.owner):
         from apps.sales.models import SalesInvoice
 
         bill = SalesInvoice.objects.get(order_id=order.pk).total
-    assert D(row["credit_sale"]) == bill and bill > D("400"), "the tax invoice's total, not the 400 before tax"
-    assert D(row["cash_sale"]) == D("100") and D(row["total_sale"]) == bill + D("100")
+    on = timezone.localdate().isoformat()
+    by_customer = api.get("/api/v1/reports/sales_by_customer", {"date_from": on, "date_to": on}).data["totals"]
+    assert bill > D("400") and D(row["credit_sale"]) == D("400"), "the 400 sold, not the bill's sales tax (not the company's here)"
+    assert D(row["total_sale"]) == D("500") == D(data["totals"]["total_sale"]) == D(by_customer["sales"])
+    assert D(row["pending"]) == bill + D("100"), "what the shops still pay, the tax and all"
+    assert f"sales tax {bill - D('400'):,.2f}" in row["pending_note"]
 
 
 def test_an_older_order_that_never_said_goes_by_the_customers_terms(api, tenant, world):
@@ -437,8 +443,8 @@ def test_the_owners_columns(api, tenant, world):
     w = world
     _billed(api, tenant, w, w["rep"], "4", "cash")
     data = _summary(api)
-    assert data["columns"] == ["label", "qty", "cash_sale", "credit_sale", "total_sale", "awaiting_delivery", "delivered_sale", "returns", "net_sale", "received", "pending", "company_share", "cogs", "margin_pct", "invoices"]
-    assert [data["column_labels"][c] for c in data["columns"]] == ["Sale Person", "Net Qty", "Cash", "Credit", "Total Sale", "Awaiting Delivery", "Delivered Sale", "Returns", "Net Sales", "Received", "Pending", "Company Share", "COGS", "Margin %", "Invoices"]
+    assert data["columns"] == ["label", "qty", "cash_sale", "credit_sale", "total_sale", "awaiting_delivery", "delivered_sale", "returns", "settlement", "net_sale", "received", "pending", "company_share", "cogs", "margin_pct", "invoices"]
+    assert [data["column_labels"][c] for c in data["columns"]] == ["Sale Person", "Net Qty", "Cash", "Credit", "Total Sale", "Awaiting Delivery", "Delivered Sale", "Returns", "Settlement Discount", "Net Sales", "Received", "Pending", "Company Share", "COGS", "Margin %", "Invoices"]
     assert not {"gross_margin", "sales_tax", "advance_tax", "net_bill"} & set(data["totals"])
     assert not data.get("header_groups")
     row = next(r for r in data["rows"] if r["label"] == "Talha")
@@ -496,8 +502,8 @@ def test_a_return_counts_on_the_day_the_goods_came_back(api, tenant, world):
 
     data = _summary(api)
     r = next(x for x in data["rows"] if x["label"] == "Talha")
-    got = {k: D(r[k]) for k in ("cash_sale", "credit_sale", "total_sale", "returns", "net_sale", "received", "pending")}
-    assert got == {"cash_sale": 400, "credit_sale": 200, "total_sale": 600, "returns": 0, "net_sale": 600, "received": 150, "pending": 450}, got
+    got = {k: D(r[k]) for k in ("cash_sale", "credit_sale", "total_sale", "returns", "settlement", "net_sale", "received", "pending")}
+    assert got == {"cash_sale": 400, "credit_sale": 200, "total_sale": 600, "returns": 0, "settlement": 0, "net_sale": 600, "received": 150, "pending": 450}, got
     # with the reason, a line each (owner, 16 Dec 2026: "why still owe is in nagitive?")
     assert r["pending_note"] == "total pending 350.00\nbills still owe 350.00\nreturned after these dates 100.00" and data["notes"]["pending"] == "pending_note"
     assert D(r["qty"]) == 6 and r["invoices"] == 2
@@ -507,7 +513,7 @@ def test_a_return_counts_on_the_day_the_goods_came_back(api, tenant, world):
     assert D(later["pending"]) == -100 and later["pending_note"] == "total pending 350.00\nbills still owe 0.00\nreturns on older bills 100.00", later
     assert (D(later["received"]), D(later["pending"])) == (0, -100), "the return takes 100 off what is left to collect"
     for row in (r, later):
-        assert D(row["net_sale"]) == D(row["received"]) + D(row["settled"]) + D(row["pending"]), row
+        assert D(row["net_sale"]) + D(row["settlement"]) == D(row["received"]) + D(row["settled"]) + D(row["pending"]), row
 
 
 def test_a_return_on_a_paid_bill_is_named_under_pending(api, tenant, world):

@@ -51,7 +51,7 @@ def test_the_daily_sale_report(api, world):
     spec = {r["key"]: r for r in api.get("/api/v1/reports").data}["daily_sales"]
     assert spec["title"] == "Daily sale report"
     data = api.get("/api/v1/reports/daily_sales").data                  # opens on today
-    assert data["columns"] == ["date", "type", "invoice", "customer", "sale_person", "payment_status", "total", "discount", "discount_pct", "tax", "grand_total", "delivered_sale", "awaiting_delivery", "pdf"]
+    assert data["columns"] == ["date", "type", "invoice", "customer", "sale_person", "payment_status", "total", "discount", "discount_pct", "tax", "advance_tax", "grand_total", "delivered_sale", "awaiting_delivery", "pdf"]
     assert data["column_labels"]["invoice"] == "Invoice / Return No"
     rows = {r["invoice"]: r for r in data["rows"]}
     ra, rb = rows[a["number"]], rows[b["number"]]
@@ -151,7 +151,7 @@ def test_sales_by_customer_takes_returns_off(api, tenant, world):
         CreditNoteService.post(CreditNoteService.create(customer=inv.customer, invoice=inv, reason="all back",
                                                         lines=[{"variant": line.variant, "qty": "1", "unit_price": str(line.unit_price), "unit_cost": str(cost), "condition": "good", "restock": True}]))
     data = api.get("/api/v1/reports/sales_by_customer").data
-    assert data["columns"][:9] == ["label", "qty", "sales", "delivered_sale", "awaiting_delivery", "returns", "net_sales", "company_share", "cogs"]
+    assert data["columns"][:9] == ["label", "qty", "sales", "delivered_sale", "awaiting_delivery", "returns", "settlement", "net_sales", "company_share"]
     row = {r["label"]: r for r in data["rows"]}["Shine Salon"]
     assert (D(row["sales"]), D(row["returns"]), D(row["net_sales"]), D(row["qty"]), D(row["cogs"])) == (D("150"), D("150"), D("0"), D("0"), D("0")), row
     assert D(data["totals"]["net_sales"]) == D("270") and D(data["totals"]["returns"]) == D("150")
@@ -177,7 +177,7 @@ def test_every_grouped_sales_report_takes_returns_off(api, tenant, world):
     for key in ("sales_by_product", "sales_by_brand", "sales_by_supplier", "sales_by_territory", "sales_by_route", "gross_margin_by_supplier"):
         data = api.get(f"/api/v1/reports/{key}").data
         t = data["totals"]
-        assert data["columns"][2:7] == ["sales", "delivered_sale", "awaiting_delivery", "returns", "net_sales"], key
+        assert data["columns"][2:8] == ["sales", "delivered_sale", "awaiting_delivery", "returns", "settlement", "net_sales"], key
         assert (D(t["sales"]), D(t["returns"]), D(t["net_sales"])) == (D("420"), D("150"), D("270")), (key, t)
         assert D(t["gross_margin"]) == D(t["net_sales"]) - D(t["cogs"]), key
 
