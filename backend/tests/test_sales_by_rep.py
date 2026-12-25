@@ -621,3 +621,27 @@ def test_the_total_pending_stays_whatever_the_dates(api, tenant, world):
     assert (D(r["pending"]), D(r["total_pending"])) == (200, 500) and r["pending_note"].splitlines()[0] == "total pending 500.00"
     cards = {c["label"]: D(c["value"]) for c in api.get("/api/v1/reports/pending_payments", {"due_within": "All pending"}).data["summary"]}
     assert D(data["totals"]["total_pending"]) == cards["Total pending"] == 500
+
+
+def test_the_dashboard_says_what_was_delivered_this_month_as_the_report_does(api, tenant, world):
+    """Owner, 26 Dec 2026: "Dashboard Delivered sale count does not match with sales by sale person delivered"; "do 1" — the
+    card keeps this month's bills and adds what reached the shops this month, naming last month's bills in it."""
+    from datetime import timedelta
+
+    from apps.delivery.models import DeliveryNote
+    from apps.sales.models import SalesInvoice
+
+    w = world
+    crossed, waits = _billed(api, tenant, w, w["rep"], "4", "cash"), _billed(api, tenant, w, w["rep"], "2", "cash")
+    mine = _billed(api, tenant, w, w["rep"], "1", "cash")
+    today = timezone.localdate()
+    first = today.replace(day=1)
+    last_month = first - timedelta(days=1)
+    with tenant_context(tenant, tenant.owner):
+        SalesInvoice.objects.filter(order_id__in=[crossed.pk, waits.pk]).update(date=last_month)
+        DeliveryNote.objects.filter(order_id__in=[crossed.pk, mine.pk]).update(status="delivered", delivered_at=timezone.now())
+    s = api.get("/api/v1/dashboard").data["sales"]
+    assert (D(s["month"]), D(s["delivered"]), D(s["awaiting_delivery"])) == (100, 100, 0), "this month's bills, as before"
+    assert (D(s["delivered_in_month"]), s["earlier_bills"], s["earlier_month"], s["month_name"]) == (500, 1, f"{last_month:%B}", f"{first:%B}")
+    t = api.get("/api/v1/reports/sales_by_rep", {"date_from": first.isoformat(), "date_to": today.isoformat()}).data["totals"]
+    assert D(t["delivered_sale"]) == D(s["delivered_in_month"]), "the same as Sales by Sale Person's Delivered Sales"

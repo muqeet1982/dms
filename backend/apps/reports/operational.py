@@ -451,9 +451,10 @@ def _awaiting_delivery(inv):
     return bool(inv is not None and inv.delivery_note_id and inv.delivery_note.status in AWAITING_DELIVERY)
 
 
-def _sale_day_q(date_from, date_to):
+def _sale_day_q(date_from, date_to, prefix="invoice__"):
     """Invoice lines whose sale falls in the dates: the day the goods reached the shop, or the bill's own date while they have
-    not (or where no delivery day is kept). Owner, 16 Dec 2026, a bill of 30 Nov delivered on 2 Dec: "deliver for now"."""
+    not (or where no delivery day is kept). Owner, 16 Dec 2026, a bill of 30 Nov delivered on 2 Dec: "deliver for now".
+    `prefix=""`: invoices themselves (the dashboard's Delivered in <month>, owner 26 Dec 2026)."""
     from apps.delivery.models import DeliveryNote
     from apps.sales.models import AWAITING_DELIVERY
 
@@ -465,10 +466,10 @@ def _sale_day_q(date_from, date_to):
             q &= Q(**{f"{field}__lte": date_to})
         return q
 
-    note = "invoice__delivery_note"
+    note = f"{prefix}delivery_note"
     there = Q(**{f"{note}__delivered_at__isnull": False, f"{note}__status__in": [s for s, _n in DeliveryNote.STATUS if s not in AWAITING_DELIVERY]})
     not_there = Q(**{f"{note}__isnull": True}) | Q(**{f"{note}__delivered_at__isnull": True}) | Q(**{f"{note}__status__in": AWAITING_DELIVERY})
-    return (there & within(f"{note}__delivered_at__date")) | (not_there & within("invoice__date"))
+    return (there & within(f"{note}__delivered_at__date")) | (not_there & within(f"{prefix}date"))
 
 
 def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
