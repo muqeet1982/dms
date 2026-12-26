@@ -62,6 +62,8 @@ def test_a_part_and_a_whole_refusal_block_new_orders_until_the_owner_unblocks(ap
     assert "blocked for new orders" in r.data["detail"] and "Only the owner can unblock" in r.data["detail"]
     with tenant_context(w.tenant):
         assert Notification.all_objects.filter(type="customer.order_blocked", user=w.tenant.owner).count() == 1, "the owner hears it once"
+    card = api.get("/api/v1/customers/stats").data
+    assert (card["blocked"], card["blocked_refusals"]) == (1, 1), "the customer list's Blocked card counts it (owner, 26 Dec 2026)"
 
     clerk = _clerk(w.tenant)
     no = clerk.post(f"/api/v1/customers/{w.cust.id}/refusals-unblock", {}, format="json")
@@ -69,6 +71,7 @@ def test_a_part_and_a_whole_refusal_block_new_orders_until_the_owner_unblocks(ap
     r = api.post(f"/api/v1/customers/{w.cust.id}/refusals-unblock", {}, format="json")
     assert r.status_code == 200 and r.data["blocked"] is False and r.data["cleared_at"], r.content
     assert _new_order(api, w).status_code == 201, "unblocked: orders again"
+    assert api.get("/api/v1/customers/stats").data["blocked"] == 0
     s = _standing(api, w)
     assert (s["full"], s["part"], s["counting"]) == (1, 1, 0), "the record stays, the count starts again"
 

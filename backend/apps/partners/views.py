@@ -412,8 +412,15 @@ class CustomerViewSet(TenantModelViewSet):
 
     @action(detail=False, methods=["get"])
     def stats(self, request):
+        from apps.sales.refusals import blocked_ids
+
         qs = self.get_queryset()
-        return Response({"total": qs.count(), "active": qs.filter(status="active").count(), "pending": qs.filter(status="pending").count(), "blocked": qs.filter(is_blocked=True).count()})
+        # Blocked counts the customers blocked by hand and those blocked for refusals (owner, 26 Dec 2026: "in blocked
+        # card, count is missing" — 31 TDN customers blocked for refusals, none by hand)
+        by_hand = qs.filter(is_blocked=True).count()
+        refused = blocked_ids(qs.filter(is_blocked=False))
+        return Response({"total": qs.count(), "active": qs.filter(status="active").count(), "pending": qs.filter(status="pending").count(),
+                         "blocked": by_hand + len(refused), "blocked_refusals": len(refused)})
 
 
 class GeoFenceViewSet(TenantModelViewSet):
