@@ -522,6 +522,7 @@ def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
         return defaultdict(lambda: Z)
     cash, credit, returned, received, settled, pending, older, later, no_bill, kept = (zero() for _ in range(10))
     waiting, waiting_bills, seen, counted, cns = zero(), defaultdict(int), set(), {}, set()
+    waiting_list = defaultdict(list)   # the bills behind "N invoices" under Awaiting Delivery, opened by a click (owner, 28 Dec 2026)
     # the same in money, the bills' tax and all, which Received and Pending are about; and the advance income tax alone
     billed, billed_waiting, money_back, adv, adv_waiting, adv_back, wht, wht_waiting, wht_back, by_customer = (zero() for _ in range(10))
     keep = keeps_tax()
@@ -545,6 +546,11 @@ def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
             adv_waiting[rep] += (inv.advance_tax_total or Z) * own
             wht_waiting[rep] += (inv.wht_total or Z) * own
             waiting_bills[rep] += 1
+            dn = inv.delivery_note
+            waiting_list[rep].append({"id": str(inv.pk), "number": inv.number, "date": inv.date.isoformat(), "customer": inv.customer.name, "customer_id": str(inv.customer_id),
+                                      "payment_mode": (inv.payment_mode or "").title(), "amount": str((doc_sale(inv, keep) * own).quantize(Decimal("0.01"))),
+                                      "delivery_note": dn.number, "delivery_note_id": str(dn.pk), "delivery_status": dn.get_status_display(),
+                                      "trip": dn.trip.number if dn.trip_id else "", "trip_id": str(dn.trip_id or ""), "trip_status": dn.trip.get_status_display() if dn.trip_id else ""})
         if rep not in have:   # everyone with a bill keeps a row, with none of them shown too
             out["rows"].append({"key": rep, "label": person(inv), "qty": "0", "sales": "0", "company_share": "0", "cogs": "0", "invoices": 0})
             have.add(rep)
@@ -619,6 +625,7 @@ def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
                                                                                        ("returns kept as the shop's credit", max(kept[k], Z)), ("paid with the shop's credit", max(-kept[k], Z))) if v.quantize(paisa))]
         r.update({"cash_sale": str(c), "credit_sale": str(cr), "total_sale": str(c + cr), "awaiting_delivery": str(wait), "delivered_sale": str(c + cr - wait),
                   "awaiting_note": f"{waiting_bills[k]} {'invoice' if waiting_bills[k] == 1 else 'invoices'}" if waiting_bills[k] else "",
+                  "awaiting_invoices": sorted(waiting_list[k], key=lambda x: (x["date"], x["number"])),
                   "returns": str(back), "settlement": str(let_go), "net_sale": str(net),
                   "received": str(got), "pending": str(left), "settled": str(short), "total_pending": str(owing[k].quantize(paisa)),
                   # everything they have to collect, whatever the dates (owner, 17 Dec 2026: "show total pending figurs as well … under pending amount")
@@ -631,6 +638,7 @@ def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
                             "returns": "Returns", "settlement": "Settlement Discount", "net_sale": "Net Sales", "received": "Received", "pending": "Pending", "company_share": "Company Share",
                             "cogs": "COGS", "margin_pct": "Margin %", "invoices": "Invoices"}
     out["notes"] = {"pending": "pending_note", "awaiting_delivery": "awaiting_note"}
+    out["note_lists"] = {"awaiting_delivery": {"rows": "awaiting_invoices", "title": "Awaiting Delivery"}}   # the note opens its invoices
     out["totals"] = {c: str(whole[c] if c in whole else sum((Decimal(str(r[c])) for r in out["rows"]), Z)) for c in out["columns"][1:] if c != "margin_pct"}
     # the whole team's margin on the whole team's sales, not the rows' percentages added up
     out["totals"]["margin_pct"] = _margin_pct(exact.get("gross_margin", Z), exact.get("net_sales", Z))

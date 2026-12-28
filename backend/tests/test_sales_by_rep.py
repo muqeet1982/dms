@@ -563,6 +563,10 @@ def test_a_sale_counts_once_its_goods_are_delivered(api, tenant, world):
     data, got, r = talha()
     assert data["params"]["delivery"] == "Delivered Sales", "what it opens on"
     assert got == {**parts, "net_sale": 400, "pending": 400, "invoices": 1, "qty": 4} and r["awaiting_note"] == "2 invoices"
+    # a click on "2 invoices" lists them (owner, 28 Dec 2026), adding up to the Awaiting Delivery figure
+    assert data["note_lists"]["awaiting_delivery"]["rows"] == "awaiting_invoices"
+    assert len(r["awaiting_invoices"]) == 2 and sum(D(x["amount"]) for x in r["awaiting_invoices"]) == 300
+    assert {x["delivery_status"] for x in r["awaiting_invoices"]} == {"Issued", "Failed"} and all(x["number"] and x["customer"] for x in r["awaiting_invoices"])
     assert talha(delivery="Awaiting Delivery")[1] == {**parts, "net_sale": 300, "pending": 300, "invoices": 2, "qty": 3}
     assert talha(delivery="All Sales")[1] == {**parts, "net_sale": 700, "pending": 700, "invoices": 3, "qty": 7}
     assert {"awaiting_delivery", "delivered_sale"} <= set(data["columns"]) and data["column_labels"]["awaiting_delivery"] == "Awaiting Delivery"
