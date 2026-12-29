@@ -488,7 +488,7 @@ class PaymentViewSet(DocumentViewSet):
     search_fields = ["number", "partner_name", "reference", "cheque_no", "notes"]
     ordering_fields = ["date", "amount", "number", "created_at"]
     http_method_names = ["get", "post", "patch", "head", "options"]
-    queryset = Payment.objects.select_related("bank_account", "cash_account", "collected_by", "journal").prefetch_related("allocations")
+    queryset = Payment.objects.select_related("bank_account", "cash_account", "collected_by", "journal", "paid_to").prefetch_related("allocations")
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -507,9 +507,18 @@ class PaymentViewSet(DocumentViewSet):
             needed = extra_perm("payments", "receive") if d["direction"] == "in" else extra_perm("payments", "pay")
             if not m.has_perm(needed):
                 raise DomainError("You cannot receive payments." if d["direction"] == "in" else "You cannot make payments.", code="forbidden", status_code=403)
+        # paid to our supplier for us (owner, 29 Dec 2026): no money came in, so no cash or bank account; its own switch
+        paid_to = d.pop("paid_to", None)
+        if paid_to is not None:
+            if not (m.is_owner or m.has_perm(extra_perm("payments", "paid_to_supplier"))):
+                raise DomainError("You cannot record money paid to a supplier.", code="forbidden", status_code=403)
+            if d["direction"] != "in" or d["partner_type"] != "customer":
+                raise DomainError("Only money a customer paid to a supplier for us is recorded this way.", code="paid_to_supplier")
+            d["cash_account"] = d["bank_account"] = None
+            d["method"] = "to_supplier"
         # never Cash in Hand by itself: the person recording it says where the money went (owner, 6 Dec 2026: "do not do
         # auto cash in hand. always ask when receive payment")
-        if not d.get("cash_account") and not d.get("bank_account"):
+        elif not d.get("cash_account") and not d.get("bank_account"):
             raise DomainError("Pick where the money went — a cash or bank account." if d["direction"] == "in" else "Pick where the money came from — a cash or bank account.", code="money_account")
         # "Other" on a supplier's own account would move its ledger and leave its bills open (17 Dec 2026)
         if d["partner_type"] == "other" and d.get("other_account") and SupplierBills.suppliers_of(d["other_account"].pk).exists():
@@ -526,7 +535,7 @@ class PaymentViewSet(DocumentViewSet):
             direction=d["direction"], partner_type=d["partner_type"], partner_id=d.get("partner_id", ""), amount=d["amount"], method=d.get("method", "cash"), date_=d.get("date"),
             bank_account=d.get("bank_account"), cash_account=d.get("cash_account"), allocations=allocations or None, cheque_no=d.get("cheque_no", ""), cheque_date=d.get("cheque_date"), cheque_bank=d.get("cheque_bank", ""),
             reference=d.get("reference", ""), notes=d.get("notes", ""), withholding_tax=d.get("withholding_tax"), withholding_amount=d.get("withholding_amount", 0), trip=d.get("trip"), delivery_note=d.get("delivery_note"), collected_by=d.get("collected_by"),
-            claim_deductions=claim_deductions or None, other_account=d.get("other_account"),
+            claim_deductions=claim_deductions or None, other_account=d.get("other_account"), paid_to=paid_to,
             settle_over_limit=bool(m.is_owner or m.has_perm("cash.settlement_over_limit")),
             advance=bool(self.request.data.get("advance")),
             # the screen shows which bills it goes on, and says so when it is on none: then it is not put on the oldest
@@ -606,6 +615,13 @@ class PaymentViewSet(DocumentViewSet):
             rows.append({"id": f"cash:{c.pk}", "label": c.name, "sub": f"Cash · {c.account.code if c.account_id else ''}", "kind": "cash"})
         for b in BankAccount.objects.filter(is_active=True).select_related("account"):
             rows.append({"id": f"bank:{b.pk}", "label": b.name, "sub": f"Bank · {b.account.code if b.account_id else ''} {b.account_no or ''}".strip(), "kind": "bank"})
+        # a customer paid our supplier straight for us (owner, 29 Dec 2026): receipts only, for those with the switch
+        m = request.membership
+        if request.query_params.get("direction") == "in" and m and (m.is_owner or m.has_perm(extra_perm("payments", "paid_to_supplier"))):
+            from apps.partners.models import Supplier
+
+            for sup in Supplier.objects.filter(is_active=True).select_related("account"):
+                rows.append({"id": f"supplier:{sup.pk}", "label": f"Paid To {sup.name}", "sub": f"Supplier · {sup.account.code if sup.account_id else ''}".strip(), "kind": "supplier"})
         if needle:
             rows = [r for r in rows if needle in r["label"].lower() or needle in r["sub"].lower()]
         return Response(rows)

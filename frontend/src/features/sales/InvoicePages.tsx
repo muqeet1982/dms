@@ -43,14 +43,14 @@ export function InvoicesPage({ tax = false }: { tax?: boolean }) {
     { key: "payment_mode", header: "Payment", render: (i: any) => <PaymentMode mode={i.payment_mode} /> },
     { key: "total", header: "Total", num: true, sortKey: "total", render: (i) => money(i.total) },
     // a return is not a payment (owner, 30 Oct 2026): Paid is money received; what returns settled shows under it
-    { key: "paid_amount", header: "Paid", num: true, render: (i) => <>{money(i.cash_paid ?? i.paid_amount)}{Number(i.credited_amount) > 0 && <div className="fs-11 text-warning">returned {money(i.credited_amount)}</div>}{Number(i.settled_amount) > 0 && <div className="fs-11 text-info">settlement discount {money(i.settled_amount)}</div>}{Number(i.advance_tax_by_customer) > 0 && <div className="fs-11 text-secondary">tax paid to FBR by customer {money(i.advance_tax_by_customer)}</div>}</> },
+    { key: "paid_amount", header: "Paid", num: true, render: (i) => <>{money(i.cash_paid ?? i.paid_amount)}{Number(i.credited_amount) > 0 && <div className="fs-11 text-warning">returned {money(i.credited_amount)}</div>}{Number(i.settled_amount) > 0 && <div className="fs-11 text-info">settlement discount {money(i.settled_amount)}</div>}{Number(i.advance_tax_by_customer) > 0 && <div className="fs-11 text-secondary">tax paid to FBR by customer {money(i.advance_tax_by_customer)}</div>}{i.paid_to_supplier && <div className="fs-11 text-success">paid to {i.paid_to_supplier.supplier} {money(i.paid_to_supplier.amount)}</div>}</> },
     { key: "balance", header: "Balance", num: true, render: (i) => <span className={Number(i.balance) > 0 ? "fw-semibold text-danger" : "text-success"}>{money(i.balance)}</span> },
     ...(tax ? [{ key: "gst_pct", header: "FBR", render: (i: any) => i.gst_pct ? <>{i.gst_pct}{i.fbr?.status === "submitted" && <div className="fs-11 text-success">filed</div>}</> : <span className="text-muted">—</span> }] : []),
     { key: "status", header: "Status", render: (i) => <StatusBadge status={i.status} /> },
   ];
   return (
     <ListPage key={tax ? "tax" : "plain"} title={tax ? "Tax invoices" : "Sales invoices"} page="invoices" endpoint="/api/v1/invoices" extraQuery={{ tax: tax ? 1 : 0 }} columns={cols} rowLink={(i) => `/app/sales/invoices/${i.id}`} createTo="/app/sales/invoices/new" createLabel="New invoice" defaultOrdering="-date" searchPlaceholder="Search invoice, customer, order…"
-      filters={[{ name: "period", label: "Date", type: "period" }, { name: "status", label: "Status", type: "select", options: ["draft", "posted", "partially_paid", "paid", "overdue", "cancelled"].map((s) => ({ value: s, label: s === "draft" ? "draft — to review & post" : s.replace(/_/g, " ") })) }, { name: "customer", label: "Customer", type: "entity", endpoint: "/api/v1/customers", mapOption: (c) => ({ id: c.id, label: c.name, sub: c.code }) }, { name: "sale_person", label: "Sales person", type: "entity", endpoint: "/api/v1/supplier-reps", query: { is_active: true, sale_persons: 1 }, mapOption: (r: any) => ({ id: r.id, label: r.name, sub: r.code }) }, { name: "customer_type", label: "Customer type", type: "select", options: [["retailer", "Retailer"], ["salon", "Salon"], ["wholesaler", "Wholesaler"], ["lmt", "LMT"], ["other", "Other"]].map(([value, label]) => ({ value, label })) }, { name: "payment_mode", label: "Payment", type: "select", options: [{ value: "cash", label: "Cash" }, { value: "credit", label: "Credit" }] }, { name: "open", label: "Open only", type: "toggle" }, { name: "overdue", label: "Overdue only", type: "toggle" }]}
+      filters={[{ name: "period", label: "Date", type: "period" }, { name: "status", label: "Status", type: "select", options: ["draft", "posted", "partially_paid", "paid", "overdue", "cancelled"].map((s) => ({ value: s, label: s === "draft" ? "draft — to review & post" : s.replace(/_/g, " ") })) }, { name: "customer", label: "Customer", type: "entity", endpoint: "/api/v1/customers", mapOption: (c) => ({ id: c.id, label: c.name, sub: c.code }) }, { name: "sale_person", label: "Sales person", type: "entity", endpoint: "/api/v1/supplier-reps", query: { is_active: true, sale_persons: 1 }, mapOption: (r: any) => ({ id: r.id, label: r.name, sub: r.code }) }, { name: "customer_type", label: "Customer type", type: "select", options: [["retailer", "Retailer"], ["salon", "Salon"], ["wholesaler", "Wholesaler"], ["lmt", "LMT"], ["other", "Other"]].map(([value, label]) => ({ value, label })) }, { name: "payment_mode", label: "Payment", type: "select", options: [{ value: "cash", label: "Cash" }, { value: "credit", label: "Credit" }] }, { name: "open", label: "Open only", type: "toggle" }, { name: "overdue", label: "Overdue only", type: "toggle" }, { name: "paid_to_supplier", label: "Paid To Supplier", type: "toggle" }]}
       stats={stats.data && <div className="row g-3 mb-3"><div className="col-6 col-md-3"><StatCard label="Open invoices" value={stats.data.open_count} icon="ti-file-invoice" color="primary" /></div><div className="col-6 col-md-3"><StatCard label="Outstanding" value={money(stats.data.outstanding, 0)} icon="ti-receipt" color="warning" /></div><div className="col-6 col-md-3"><StatCard label="Overdue" value={money(stats.data.overdue, 0)} icon="ti-alert-circle" color="danger" sub={`${stats.data.overdue_count ?? 0} invoice${stats.data.overdue_count === 1 ? "" : "s"}`} /></div><div className="col-6 col-md-3"><StatCard label={stats.data.period ? "Sales in period" : "Sales this month"} value={money(stats.data.month_sales, 0)} icon="ti-chart-line" color="success" /></div></div>} />
   );
 }
@@ -98,6 +98,7 @@ export function InvoiceDetailPage() {
             </select>
           </div>}
           {open && pageRights("payments").extras.receive && <Link to={`/app/accounting/payments/new?direction=in&partner_type=customer&partner_id=${inv.customer}&invoice=${inv.id}&amount=${inv.balance}`} className="btn btn-success"><i className="ti ti-cash me-1" />Receive payment</Link>}
+          {open && pageRights("payments").extras.paid_to_supplier && <PaidToSupplier inv={inv} />}
           {["posted", "partially_paid", "overdue", "paid", "returned"].includes(inv.status) && creditNotes.add && <Link to={`/app/sales/credit-notes/new?invoice=${inv.id}`} className="btn btn-outline-warning"><i className="ti ti-arrow-back-up me-1" />Credit note / return</Link>}
           {["posted", "overdue", "returned"].includes(inv.status) && reversible && (isOwner || can("sales.edit_posted_invoice")) && <button className="btn btn-outline-warning" disabled={!!busy} onClick={() => setReopen(true)}><i className="ti ti-lock-open me-1" />Reopen to edit</button>}
           {/* a posted, unpaid invoice can still become a tax invoice (owner, 26 Oct 2026): ONE atomic call
@@ -145,7 +146,7 @@ export function InvoiceDetailPage() {
       </Alert>}
       <div className="row g-3 mb-3">
         <div className="col-sm-6 col-xl-3"><div className="card mb-0" style={{ borderTop: "3px solid #F26522" }}><div className="card-body py-3 text-center"><div className="fw-bold text-primary fs-18">{money(inv.total)}</div><div className="text-muted fs-12">Invoice total</div></div></div></div>
-        <div className="col-sm-6 col-xl-3"><div className="card mb-0" style={{ borderTop: "3px solid #03C95A" }}><div className="card-body py-3 text-center"><div className="fw-bold text-success fs-18">{money(inv.cash_paid ?? inv.paid_amount)}</div><div className="text-muted fs-12">Paid{Number(inv.credited_amount) > 0 && <> · <span className="text-warning">returned {money(inv.credited_amount)}</span></>}{Number(inv.settled_amount) > 0 && <> · <span className="text-info">settlement discount {money(inv.settled_amount)}</span></>}{Number(inv.advance_tax_by_customer) > 0 && <> · <span className="text-secondary">advance income tax {money(inv.advance_tax_by_customer)} paid to FBR by customer{inv.advance_tax_by_customer_ref ? `, CPR ${inv.advance_tax_by_customer_ref}` : ""}</span></>}</div></div></div></div>
+        <div className="col-sm-6 col-xl-3"><div className="card mb-0" style={{ borderTop: "3px solid #03C95A" }}><div className="card-body py-3 text-center"><div className="fw-bold text-success fs-18">{money(inv.cash_paid ?? inv.paid_amount)}</div><div className="text-muted fs-12">Paid{Number(inv.credited_amount) > 0 && <> · <span className="text-warning">returned {money(inv.credited_amount)}</span></>}{Number(inv.settled_amount) > 0 && <> · <span className="text-info">settlement discount {money(inv.settled_amount)}</span></>}{Number(inv.advance_tax_by_customer) > 0 && <> · <span className="text-secondary">advance income tax {money(inv.advance_tax_by_customer)} paid to FBR by customer{inv.advance_tax_by_customer_ref ? `, CPR ${inv.advance_tax_by_customer_ref}` : ""}</span></>}{inv.paid_to_supplier && <> · <span className="text-success">paid to {inv.paid_to_supplier.supplier} {money(inv.paid_to_supplier.amount)}</span></>}</div></div></div></div>
         <div className="col-sm-6 col-xl-3"><div className="card mb-0" style={{ borderTop: "3px solid #E70D0D" }}><div className="card-body py-3 text-center"><div className="fw-bold text-danger fs-18">{money(inv.balance)}</div><div className="text-muted fs-12">{inv.due_date && inv.due_date !== inv.date ? <>Balance due {date(inv.due_date)}</> : "Balance due"}</div></div></div></div>
         <div className="col-sm-6 col-xl-3"><div className="card mb-0" style={{ borderTop: "3px solid #1B84FF" }}><div className="card-body py-3 text-center"><div className="fw-bold fs-16"><Link to={`/app/customers/${inv.customer}`}>{inv.customer_name}</Link></div><div className="text-muted fs-12">{inv.customer_code}</div></div></div></div>
       </div>
@@ -783,6 +784,48 @@ function InvoicePaymentMode({ inv }: { inv: any }) {
       <Modal open={open} size="sm" title={labelCase("change payment")} onClose={() => setOpen(false)}
         footer={<><button className="btn btn-light" onClick={() => setOpen(false)}>Cancel</button><button className="btn btn-primary" disabled={saving || mode === inv.payment_mode} onClick={save}>Save</button></>}>
         <Field label={labelCase("payment")}><select className="form-select" value={mode} onChange={(e) => setMode(e.target.value)}><option value="cash">Cash</option><option value="credit">Credit</option></select></Field>
+      </Modal>
+    </>
+  );
+}
+
+/** The customer paid our supplier (Keune) straight for this bill (owner, 29 Dec 2026: "for some customer pay directly to
+ *  keune"): the bill is paid, what we owe the supplier goes down, on its oldest bills. The supplier's receipt number is a must. */
+function PaidToSupplier({ inv }: { inv: any }) {
+  const qc = useQueryClient();
+  const info = useQuery<any>({ queryKey: ["paid-to-supplier", inv.id], queryFn: () => api.get(`/api/v1/invoices/${inv.id}/paid-to-supplier`) });
+  const [show, setShow] = useState(false);
+  const [f, setF] = useState<any>({ supplier: null, amount: "", date: "", reference: "" });
+  const [err, setErr] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [name, setName] = useState("");
+  const shown = name || info.data?.supplier_name || "supplier";
+  const start = () => {
+    setF({ supplier: info.data?.supplier || null, amount: Number(inv.balance).toFixed(2), date: new Date().toISOString().slice(0, 10), reference: "" });
+    setName(info.data?.supplier_name || ""); setErr(""); setShow(true);
+  };
+  const save = async () => {
+    if (!f.supplier) { setErr("supplier"); return toast.error("Pick the supplier the customer paid"); }
+    if (!String(f.reference).trim()) { setErr("reference"); return toast.error(`Write ${shown}'s receipt number`); }
+    setSaving(true);
+    try {
+      const r = await api.post(`/api/v1/invoices/${inv.id}/paid-to-supplier`, f);
+      toast.success(`${r.payment}: ${inv.number} paid to ${shown}`);
+      setShow(false);
+      qc.invalidateQueries();
+    } catch (e: any) { toast.error(e.message); } finally { setSaving(false); }
+  };
+  return (
+    <>
+      <button className="btn btn-outline-success" onClick={start}><i className="ti ti-building-store me-1" />{labelCase(`paid to ${info.data?.supplier_name || "supplier"}`)}</button>
+      <Modal open={show} size="md" title={`${labelCase(`paid to ${shown}`)} — ${inv.number}`} onClose={() => setShow(false)}
+        footer={<><button className="btn btn-light" onClick={() => setShow(false)}>Cancel</button><button className="btn btn-success" disabled={saving} onClick={save}>Save</button></>}>
+        <div className="row">
+          <Field label="Supplier *" col="col-md-6"><EntitySelect endpoint="/api/v1/suppliers" query={{ is_active: true }} value={f.supplier} onChange={(v, raw) => { setF({ ...f, supplier: v }); setName(raw?.name || ""); }} mapOption={(x: any) => ({ id: x.id, label: x.name })} /></Field>
+          <Field label="Amount *" col="col-md-6"><input type="number" step="0.01" className="form-control" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} /></Field>
+          <Field label="Date *" col="col-md-6"><DateInput className="form-control" value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} /></Field>
+          <Field label={`${labelCase(`${shown} receipt no.`)} *`} col="col-md-6"><input className={`form-control ${err === "reference" && !String(f.reference).trim() ? "is-invalid" : ""}`} value={f.reference} onChange={(e) => setF({ ...f, reference: e.target.value })} /></Field>
+        </div>
       </Modal>
     </>
   );

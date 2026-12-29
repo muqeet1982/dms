@@ -335,6 +335,22 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
                 "validated_at": f.validated_at, "submitted_at": f.submitted_at, "error": f.error_text}
 
     cash_paid = serializers.DecimalField(max_digits=18, decimal_places=4, read_only=True)
+    paid_to_supplier = serializers.SerializerMethodField()
+
+    def get_paid_to_supplier(self, obj):
+        """What the customer paid our supplier (Keune) straight for this bill (owner, 29 Dec 2026): {amount, supplier}, or None.
+        The list reads it from the queryset's sums (SalesInvoiceViewSet.get_queryset)."""
+        if hasattr(obj, "paid_to_amount"):
+            amount, name = obj.paid_to_amount, obj.paid_to_name
+        else:
+            from django.db.models import Sum
+
+            from apps.accounting.models import PaymentAllocation
+
+            rows = PaymentAllocation.objects.filter(document_type="sales_invoice", document_id=str(obj.pk), payment__method="to_supplier", payment__status="posted")
+            amount, name = rows.aggregate(s=Sum("amount"))["s"], rows.values_list("payment__paid_to__name", flat=True).first()
+        return {"amount": str(amount), "supplier": name or ""} if amount else None
+
     # what a draft will be charged when posted: the customer's advance income tax % as it stands (owner, 31 Oct 2026)
     customer_advance_tax_rate = serializers.DecimalField(source="customer.advance_income_tax_rate", max_digits=5, decimal_places=2, read_only=True)
     credit_applications = serializers.SerializerMethodField()
@@ -428,7 +444,7 @@ class SalesInvoiceSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = SalesInvoice
-        fields = ["id", "number", "version", "gst_pct", "payment_mode", "credited_amount", "cash_paid", "customer_advance_tax_rate", "credit_applications", "returns_count", "customer", "customer_name", "customer_code", "order", "order_number", "order_status", "delivery_note", "delivery_note_number", "picklist", "picklist_number", "trip", "trip_number", "rep", "rep_name", "sales_person", "date", "due_date", "subtotal", "discount", "discount_pct", "company_claims_total", "tax1_type", "tax1_name", "tax1_total", "tax2_type", "tax2_name", "tax2_total", "fed_total", "extra_tax_total", "further_tax_total", "wht_total", "advance_tax_rate", "advance_tax_total", "advance_tax_by_customer", "advance_tax_by_customer_ref", "advance_tax_left", "force_tax_type", "force_tax_rate", "fbr", "fbr_setup", "total", "paid_amount", "settled_amount", "settlement_limit", "balance", "status", "delivery_status", "journal", "journal_number", "notes", "lines", "created_at"]
+        fields = ["id", "number", "version", "gst_pct", "payment_mode", "credited_amount", "cash_paid", "paid_to_supplier", "customer_advance_tax_rate", "credit_applications", "returns_count", "customer", "customer_name", "customer_code", "order", "order_number", "order_status", "delivery_note", "delivery_note_number", "picklist", "picklist_number", "trip", "trip_number", "rep", "rep_name", "sales_person", "date", "due_date", "subtotal", "discount", "discount_pct", "company_claims_total", "tax1_type", "tax1_name", "tax1_total", "tax2_type", "tax2_name", "tax2_total", "fed_total", "extra_tax_total", "further_tax_total", "wht_total", "advance_tax_rate", "advance_tax_total", "advance_tax_by_customer", "advance_tax_by_customer_ref", "advance_tax_left", "force_tax_type", "force_tax_rate", "fbr", "fbr_setup", "total", "paid_amount", "settled_amount", "settlement_limit", "balance", "status", "delivery_status", "journal", "journal_number", "notes", "lines", "created_at"]
         read_only_fields = fields
 
 

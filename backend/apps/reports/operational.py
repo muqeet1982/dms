@@ -2155,7 +2155,8 @@ def payment_register(date_from=None, date_to=None, direction=None, **_):
     # when it took the money from a bank or cash account
     places = set(BankAccount.objects.values_list("account_id", flat=True)) | set(CashAccount.objects.values_list("account_id", flat=True))
     took = JournalLine.objects.filter(entry_id=OuterRef("journal_id"), account_id__in=places, credit__gt=0)
-    qs = _window(Payment.objects.filter(status="posted").exclude(Q(method="adjustment") & ~Exists(took)), "date", date_from, date_to).select_related("collected_by")
+    # nor money a customer paid our supplier for us (29 Dec 2026): none came in
+    qs = _window(Payment.objects.filter(status="posted").exclude(Q(method="adjustment") & ~Exists(took)).exclude(method="to_supplier"), "date", date_from, date_to).select_related("collected_by")
     if direction:
         qs = qs.filter(direction=direction)
     rows = [{"number": p.number, "date": p.date, "direction": p.direction, "partner": p.partner_name, "method": "voucher" if p.method == "adjustment" else p.method, "reference": p.reference, "amount": str(p.amount), "by": p.collected_by.full_name if p.collected_by else ""} for p in qs]

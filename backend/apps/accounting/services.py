@@ -438,6 +438,10 @@ class PostingService:
     # ----------------------------------------------------------------- payments
     @staticmethod
     def _money_account(payment):
+        if payment.method == "to_supplier" and payment.paid_to_id:
+            # paid to our supplier for us: no money came, what we owe that supplier goes down (owner, 29 Dec 2026)
+            s = payment.paid_to
+            return s.account if s.account_id else account_for("ap", "payment")
         if payment.method == "cheque" and payment.direction == "in":
             return account_for("pdc_received", "payment")
         if payment.method == "cheque" and payment.direction == "out":
@@ -479,6 +483,19 @@ class PostingService:
         net = payment.amount - payment.withholding_amount
         # the manufacturer is a supplier on the ledger; "other" carries no partner tag
         jp = "supplier" if payment.partner_type == "company" else (payment.partner_type if payment.partner_type != "other" else "")
+        to_supplier = payment.direction == "in" and payment.method == "to_supplier" and payment.paid_to_id
+        if to_supplier:
+            settled = sum((a.settlement or 0 for a in payment.allocations.all()), Decimal("0"))
+            lines = [Line(money, debit=payment.amount, description=f"Paid by {payment.partner_name} for us — {payment.number} {payment.reference}".strip(),
+                          partner_type="supplier", partner_id=str(payment.paid_to_id))]
+            if settled:
+                numbers = ", ".join(a.document_number for a in payment.allocations.all() if a.settlement)
+                lines.append(Line(account_for("settlement_discount", "payment"), debit=settled, description=f"Settlement discount {numbers} — {payment.number}"))
+            lines.append(Line(partner_acct, credit=payment.amount + settled, description=f"Paid to {payment.paid_to.name} — {payment.number} {payment.reference}".strip(), partner_type=jp, partner_id=payment.partner_id))
+            entry = PostingService.post(lines, date_=payment.date, memo=f"Receipt {payment.number} – {payment.partner_name}, paid to {payment.paid_to.name}", source=payment)
+            entry.voucher_type = "jv"   # no money moved: a journal voucher, never a cash payment voucher
+            entry.save(update_fields=["voucher_type"])
+            return entry
         if payment.direction == "in":
             lines = [Line(money, debit=net, description=f"Receipt {payment.number}")]
             if payment.withholding_amount:
@@ -854,12 +871,26 @@ class PaymentService:
 
     @staticmethod
     @transaction.atomic
-    def record(*, direction, partner_type, partner_id="", partner_name="", amount, method="cash", date_=None, bank_account=None, cash_account=None, allocations=None, cheque_no="", cheque_date=None, cheque_bank="", reference="", notes="", withholding_tax=None, withholding_amount=Decimal("0"), trip=None, delivery_note=None, collected_by=None, claim_deductions=None, other_account=None, auto_allocate=True, settle_over_limit=False, advance=True):
+    def record(*, direction, partner_type, partner_id="", partner_name="", amount, method="cash", date_=None, bank_account=None, cash_account=None, allocations=None, cheque_no="", cheque_date=None, cheque_bank="", reference="", notes="", withholding_tax=None, withholding_amount=Decimal("0"), trip=None, delivery_note=None, collected_by=None, claim_deductions=None, other_account=None, auto_allocate=True, settle_over_limit=False, advance=True, paid_to=None):
         """`advance=False` (the Make Payment screen): a supplier's payment goes on its bills, and what is over them is
-        refused unless somebody says it is paid ahead (owner, 17 Dec 2026)."""
+        refused unless somebody says it is paid ahead (owner, 17 Dec 2026).
+
+        `paid_to` (method "to_supplier"): the customer paid that supplier straight for us (owner, 29 Dec 2026: "for some
+        customer pay directly to keune ... keune payable account adjusted"). His invoices are paid as by any receipt; no
+        cash or bank moves, what we owe the supplier goes down instead, on its oldest open bills as a voucher's payment is
+        (SupplierBills.voucher_posted). The supplier's receipt number is required, to match its statement."""
         amount = q4(amount)
         if amount <= 0:
             raise DomainError("Amount must be positive.")
+        if method == "to_supplier" or paid_to is not None:
+            if paid_to is None or direction != "in" or partner_type != "customer":
+                raise DomainError("Only money a customer paid to a supplier for us is recorded this way.", code="paid_to_supplier")
+            if not (reference or "").strip():
+                raise DomainError(f"Write {paid_to.name}'s receipt number.", code="supplier_receipt_no", status_code=400)
+            if withholding_amount and q4(withholding_amount) > 0:
+                raise DomainError("No withholding tax on money paid to a supplier for us.", code="paid_to_supplier")
+            method, bank_account, cash_account = "to_supplier", None, None
+            SupplierBills.lock(paid_to.pk)   # before any number, as every change to a supplier's bills
         supplier = SupplierBills.lock(partner_id) if partner_type == "supplier" else None
         # Paying a manufacturer for purchases may deduct their outstanding discount-share claims: the bills are
         # settled for cash + deductions, the claims receivable is cleared for the deducted part (post_payment).
@@ -902,6 +933,7 @@ class PaymentService:
             bank_account=bank_account, cash_account=cash_account if method == "cash" else None, collected_by=collected_by or (get_current_user() if getattr(get_current_user(), "is_authenticated", False) else None),
             cheque_no=cheque_no, cheque_date=cheque_date, cheque_bank=cheque_bank, cheque_status="pending" if method == "cheque" else "", reference=reference, notes=notes,
             withholding_tax=withholding_tax, withholding_amount=q4(withholding_amount), trip=trip, delivery_note=delivery_note, status="posted", other_account=other_account if partner_type == "other" else None,
+            paid_to=paid_to if method == "to_supplier" else None,
         )
         if method == "cheque":
             ChequeBookService.take(pay)
@@ -928,7 +960,10 @@ class PaymentService:
         pay.unallocated = max(remaining, Decimal("0"))
         pay.journal = PostingService.post_payment(pay)
         pay.save(update_fields=["unallocated", "journal"])
-        AuditService.log("payment.recorded", pay, after={"amount": str(amount), "method": method, "partner": partner_name, "allocations": len(allocations)})
+        if pay.method == "to_supplier":
+            SupplierBills.voucher_posted(pay.journal, paid_by=f"{pay.partner_name}, {pay.number}")
+        AuditService.log("payment.recorded", pay, after={"amount": str(amount), "method": method, "partner": partner_name, "allocations": len(allocations),
+                                                         **({"paid_to": pay.paid_to.name, "supplier_receipt": reference} if pay.method == "to_supplier" else {})})
         from apps.core.events import emit
 
         emit("payment.received" if direction == "in" else "payment.made", payment=pay)
@@ -994,6 +1029,8 @@ class PaymentService:
             raise DomainError(f"{pay.number} is {pay.get_status_display().lower()} — only a posted receipt can be edited.", code="not_posted")
         if pay.method == "cheque" or method == "cheque":
             raise DomainError("A cheque receipt cannot be edited — cancel it and enter it again.", code="cheque")
+        if pay.method == "to_supplier":
+            raise DomainError(f"Money paid to {pay.paid_to.name if pay.paid_to_id else 'a supplier'} cannot be edited — cancel it and enter it again.", code="paid_to_supplier")
         live = JournalEntry.objects.filter(source_type="Payment", source_id=str(pay.pk), status="posted")
         if BankStatementLine.objects.filter(reconciled=True, matched_line__entry__in=live).exists():
             raise DomainError(f"{pay.number} is matched on a bank statement — unmatch it first.", code="reconciled")
@@ -1184,6 +1221,9 @@ class PaymentService:
         if payment.partner_type == "supplier":
             supplier = SupplierBills.lock(payment.partner_id)
             payment = Payment.objects.get(pk=payment.pk)
+        elif payment.method == "to_supplier" and payment.paid_to_id:
+            supplier = SupplierBills.lock(payment.paid_to_id)   # its bills open again, below
+            payment = Payment.objects.get(pk=payment.pk)
         if payment.status == "cancelled":
             raise DomainError("Already cancelled.")
         if SupplierBills.is_set_off(payment):
@@ -1202,6 +1242,9 @@ class PaymentService:
             payment.save(update_fields=["status", "updated_at"])
             if payment.journal_id:
                 PostingService.reverse(payment.journal, memo=f"Cancelled {payment.number}: {reason}")
+                if payment.method == "to_supplier":
+                    # what we owed the supplier is owed again: off its bills (owner, 29 Dec 2026)
+                    SupplierBills.voucher_gone(payment.journal, f"{payment.number} was cancelled")
             # a cleared cheque also moved the bank: that comes off too, or the cheque account is left holding it
             for je in JournalEntry.objects.filter(source_type="Payment", source_id=str(payment.pk), status="posted").exclude(pk=payment.journal_id):
                 PostingService.reverse(je, memo=f"Cancelled {payment.number}: {reason}")

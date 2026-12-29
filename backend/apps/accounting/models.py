@@ -229,7 +229,8 @@ class ChequeLeaf(TenantModel):
 class Payment(DocumentModel):
     DIRECTIONS = [("in", "Receipt"), ("out", "Payment")]
     PARTNERS = [("customer", "Customer"), ("supplier", "Supplier"), ("rep", "Rep"), ("company", "Manufacturer/Company"), ("other", "Other")]
-    METHODS = [("cash", "Cash"), ("bank_transfer", "Bank transfer"), ("cheque", "Cheque"), ("online", "Online"), ("adjustment", "Adjustment")]
+    # to_supplier: the customer paid our supplier (Keune) straight for us, so no money came in (owner, 29 Dec 2026)
+    METHODS = [("cash", "Cash"), ("bank_transfer", "Bank transfer"), ("cheque", "Cheque"), ("online", "Online"), ("adjustment", "Adjustment"), ("to_supplier", "Paid To Supplier")]
     CHEQUE_STATUS = [("pending", "Pending"), ("deposited", "Deposited"), ("cleared", "Cleared"), ("bounced", "Bounced")]
     STATUS = [("draft", "Draft"), ("posted", "Posted"), ("cancelled", "Cancelled")]
     direction = models.CharField(max_length=3, choices=DIRECTIONS)
@@ -259,6 +260,9 @@ class Payment(DocumentModel):
     # a refund to a customer pays out the credit of this return (owner, 30 Oct 2026)
     credit_note = models.ForeignKey("sales.CreditNote", null=True, blank=True, on_delete=models.SET_NULL, related_name="refunds")
     unallocated = models.DecimalField(**MONEY)
+    # a receipt the customer paid to this supplier for us (method to_supplier): what we owe the supplier goes down by it, and
+    # it goes on the supplier's bills (owner, 29 Dec 2026: "for some customer pay directly to keune")
+    paid_to = models.ForeignKey("partners.Supplier", null=True, blank=True, on_delete=models.PROTECT, related_name="paid_for_us")
 
     class Meta:
         ordering = ["-date", "-created_at"]

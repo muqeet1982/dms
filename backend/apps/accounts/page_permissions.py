@@ -236,7 +236,9 @@ PAGES = [
          extras=(("receive", "Receive money", "cash.receive_payment"),
                  ("pay", "Pay out", "cash.make_payment"),
                  ("settle_over_limit", "Settlement discount above the limit", "cash.settlement_over_limit"),
-                 ("edit_receipt", "Edit a receipt (its invoices and accounting are redone) — owner only unless granted", "cash.edit_receipt")),
+                 ("edit_receipt", "Edit a receipt (its invoices and accounting are redone) — owner only unless granted", "cash.edit_receipt"),
+                 # owner, 29 Dec 2026: a customer paid Keune straight for us — everyone who receives money, its own switch
+                 ("paid_to_supplier", "Paid to supplier — a customer paid our supplier (Keune) for us", "cash.paid_to_supplier")),
          legacy=("accounting.manage_payments",)),
     page("cheques", "Cheques", "Accounting", "/app/accounting/cheques", "accounting", "cheque",
          endpoint="/api/v1/accounting/payments/cheques", actions=("view", "edit"), legacy=("accounting.manage_payments",), enforced=True, skip_probe=("edit",)),

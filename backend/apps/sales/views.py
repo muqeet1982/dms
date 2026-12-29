@@ -432,6 +432,7 @@ class SalesInvoiceViewSet(ExportableMixin, mixins.UpdateModelMixin, viewsets.Rea
         "pdf": "sales.view_invoice",
         "settle_remaining": "cash.receive_payment",
         "payment_mode": "sales.view_invoice",  # the real gate is inside: the owner alone
+        "paid_to_supplier": extra_perm("payments", "paid_to_supplier"),
         "advance_tax_by_customer": "cash.receive_payment",
         "advance_tax_back": "cash.receive_payment",
     })
@@ -483,8 +484,19 @@ class SalesInvoiceViewSet(ExportableMixin, mixins.UpdateModelMixin, viewsets.Rea
         qs = SalesInvoice.objects.select_related("customer", "order", "delivery_note", "rep", "journal", "tax1_type", "tax2_type").prefetch_related(
             "lines__variant", "lines__batch", Prefetch("credit_applications", queryset=CreditNoteApplication.objects.select_related("credit_note")))
         qs = qs.annotate(live_returns=Count("credit_notes", filter=~Q(credit_notes__status="cancelled"), distinct=True))
+        # what the customer paid our supplier straight for the bill, and to whom (owner, 29 Dec 2026)
+        from django.db.models import CharField, OuterRef, Subquery
+        from django.db.models.functions import Cast
+
+        from apps.accounting.models import PaymentAllocation
+
+        to_supplier = PaymentAllocation.objects.filter(document_type="sales_invoice", document_id=Cast(OuterRef("pk"), CharField()), payment__method="to_supplier", payment__status="posted")
+        qs = qs.annotate(paid_to_amount=Subquery(to_supplier.values("document_type").annotate(s=Sum("amount")).values("s")[:1]),
+                         paid_to_name=Subquery(to_supplier.values("payment__paid_to__name")[:1]))
         qs = _rep_scope(self.request, qs)
         p = self.request.query_params
+        if p.get("paid_to_supplier") == "1":
+            qs = qs.filter(paid_to_amount__gt=0)
         if p.get("date_from"):
             qs = qs.filter(date__gte=p["date_from"])
         if p.get("date_to"):
@@ -521,6 +533,43 @@ class SalesInvoiceViewSet(ExportableMixin, mixins.UpdateModelMixin, viewsets.Rea
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
         return Response(SalesInvoiceSerializer(InvoiceService.cancel(self.get_object(), request.data.get("reason", ""))).data)
+
+    @action(detail=True, methods=["get", "post"], url_path="paid-to-supplier")
+    def paid_to_supplier(self, request, pk=None):
+        """
+        The customer paid our supplier (Keune) straight for this bill (owner, 29 Dec 2026: "for some customer pay directly to
+        keune ... keune payable account adjusted"). GET: the supplier of the bill's goods and what is left to pay. POST
+        {supplier, amount, date, reference}: a receipt that pays the bill and takes as much off what we owe the supplier,
+        on its oldest open bills (PaymentService.record, paid_to). The supplier's receipt number is required.
+        """
+        from datetime import date as day
+
+        from apps.accounting.services import PaymentService
+        from apps.partners.models import Supplier
+
+        inv = self.get_object()
+        if request.method == "GET":
+            row = (inv.lines.exclude(variant__product__supplier__isnull=True).values("variant__product__supplier", "variant__product__supplier__name")
+                   .annotate(n=Count("id")).order_by("-n").first())
+            return Response({"supplier": str(row["variant__product__supplier"]) if row else None, "supplier_name": row["variant__product__supplier__name"] if row else "",
+                             "balance": str(inv.balance)})
+        if inv.status not in ("posted", "partially_paid", "overdue"):
+            raise DomainError(f"{inv.number} is {inv.get_status_display().lower()} — only an open invoice can be paid.", code="not_open")
+        d = request.data
+        supplier = Supplier.objects.filter(pk=d.get("supplier")).first() if d.get("supplier") else None
+        if supplier is None:
+            raise DomainError("Pick the supplier the customer paid.", code="supplier", status_code=400)
+        try:
+            amount = Decimal(str(d.get("amount") or inv.balance))
+            on = day.fromisoformat(str(d["date"])) if d.get("date") else None
+        except (ArithmeticError, ValueError, TypeError):
+            raise DomainError("Check the amount and the date.", code="bad_value", status_code=400) from None
+        if amount > inv.balance + Decimal("0.005"):
+            raise DomainError(f"More than what is left on {inv.number} ({inv.balance:,.2f}).", code="over_balance", status_code=400)
+        pay = PaymentService.record(direction="in", partner_type="customer", partner_id=str(inv.customer_id), amount=amount, method="to_supplier", paid_to=supplier,
+                                    date_=on, reference=(d.get("reference") or "").strip(), notes=d.get("notes") or "",
+                                    allocations=[{"document_type": "sales_invoice", "document_id": str(inv.pk), "amount": amount}], auto_allocate=False)
+        return Response({"payment": pay.number, "payment_id": str(pay.pk), "invoice": SalesInvoiceSerializer(self.get_object(), context=self.get_serializer_context()).data})
 
     @action(detail=True, methods=["post"], url_path="payment-mode")
     def payment_mode(self, request, pk=None):

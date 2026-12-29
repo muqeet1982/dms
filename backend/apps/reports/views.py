@@ -181,7 +181,7 @@ class TenantDashboardView(APIView):
     def get(self, request):
         from decimal import Decimal
 
-        from django.db.models import Count, Sum
+        from django.db.models import Count, Q, Sum
         from django.utils import timezone
 
         from apps.accounting.models import CashAccount, Payment
@@ -270,12 +270,13 @@ class TenantDashboardView(APIView):
             from apps.accounting.models import BankAccount
 
             bank = sum((ReportQueries.account_balance(b.account) for b in BankAccount.objects.select_related("account")), Decimal("0"))
-            month_in = Payment.objects.filter(direction="in", partner_type="customer", status="posted", date__gte=month_start, date__lte=today).aggregate(s=Sum("amount"), n=Count("id"))
+            month_in = Payment.objects.filter(direction="in", partner_type="customer", status="posted", date__gte=month_start, date__lte=today).aggregate(
+                s=Sum("amount"), n=Count("id"), to_supplier=Sum("amount", filter=Q(method="to_supplier")))   # paid to Keune for us, shown under it (29 Dec 2026)
             rec = SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).aggregate(t=Sum("total"), p=Sum("paid_amount"))
             pay = PurchaseBill.objects.filter(status__in=["posted", "partially_paid"]).aggregate(t=Sum("total"), p=Sum("paid_amount"))
-            data["cash"] = {"in_hand": str(cash), "with_reps": str(RepCollection.objects.filter(status="held_by_rep").aggregate(s=Sum("amount"))["s"] or 0), "receivables": str((rec["t"] or 0) - (rec["p"] or 0)), "receivables_overdue": str(sum((i.total - i.paid_amount for i in SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).filter(past_due_q(today))), Decimal("0"))), "payables": str((pay["t"] or 0) - (pay["p"] or 0)), "collected_today": str(Payment.objects.filter(direction="in", date=today, status="posted").aggregate(s=Sum("amount"))["s"] or 0),
+            data["cash"] = {"in_hand": str(cash), "with_reps": str(RepCollection.objects.filter(status="held_by_rep").aggregate(s=Sum("amount"))["s"] or 0), "receivables": str((rec["t"] or 0) - (rec["p"] or 0)), "receivables_overdue": str(sum((i.total - i.paid_amount for i in SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).filter(past_due_q(today))), Decimal("0"))), "payables": str((pay["t"] or 0) - (pay["p"] or 0)), "collected_today": str(Payment.objects.filter(direction="in", date=today, status="posted").exclude(method="to_supplier").aggregate(s=Sum("amount"))["s"] or 0),
                             # Sales Performance (owner, 29 Dec 2026): the month's customer receipts, and cash and bank together
-                            "bank": str(bank), "cash_and_bank": str(cash + bank), "collected_month": str(month_in["s"] or 0), "receipts_month": month_in["n"]}
+                            "bank": str(bank), "cash_and_bank": str(cash + bank), "collected_month": str(month_in["s"] or 0), "receipts_month": month_in["n"], "paid_to_supplier_month": str(month_in["to_supplier"] or 0)}
         if can("sales.view_sales_order"):
             from apps.reports.operational import SOLD, invoice_sale
 

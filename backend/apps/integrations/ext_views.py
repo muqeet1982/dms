@@ -441,7 +441,7 @@ class ExtSalesSummaryView(ExtBase):
         if show_prices and rep is not None and rep.user_id:
             from apps.accounting.models import Payment
 
-            collected = str(Payment.objects.filter(direction="in", status="posted", collected_by_id=rep.user_id,
+            collected = str(Payment.objects.filter(direction="in", status="posted", collected_by_id=rep.user_id).exclude(method="to_supplier").filter(   # cash, never money paid to Keune (29 Dec 2026)
                                                    date__gte=date_from, date__lte=date_to).aggregate(s=Coalesce(Sum("amount"), Decimal("0")))["s"])
         return Response({
             "date_from": date_from, "date_to": date_to, "orders": live.count(),

@@ -105,7 +105,7 @@ function SalesPerformance({ p, cash, cur }: { p: any; cash: any; cur: string }) 
     { label: "average order value", value: m(p.average), sub: `${labelCase("total sale")} ÷ ${p.invoices} ${Number(p.invoices) === 1 ? "invoice" : "invoices"}`, color: "secondary" },
     { label: "today's orders", value: m(p.orders_today_value), sub: `${p.orders_today} ${Number(p.orders_today) === 1 ? "order" : "orders"}`, color: "primary" },
     ...(cash ? [
-      { label: "total collections", value: m(cash.collected_month), sub: `${cash.receipts_month} ${Number(cash.receipts_month) === 1 ? "receipt" : "receipts"} this month`, color: "success" },
+      { label: "total collections", value: m(cash.collected_month), sub: `${cash.receipts_month} ${Number(cash.receipts_month) === 1 ? "receipt" : "receipts"} this month${Number(cash.paid_to_supplier_month) > 0 ? ` · ${labelCase("paid to supplier")} ${m(cash.paid_to_supplier_month)}` : ""}`, color: "success" },
       { label: "cash & bank balance", value: m(cash.cash_and_bank), sub: `${labelCase("cash")} ${m(cash.in_hand)} · ${labelCase("bank")} ${m(cash.bank)}`, color: "info" },
     ] : []),
   ];

@@ -175,13 +175,22 @@ class PaymentSerializer(serializers.ModelSerializer):
     journal_number = serializers.CharField(source="journal.number", read_only=True, default="")
     kind = serializers.SerializerMethodField()
 
+    paid_to_name = serializers.CharField(source="paid_to.name", read_only=True, default="")
+
     def get_kind(self, obj):
-        """What brought it here when nobody typed it as a payment: a voucher, or a supplier's claims and returns (supplier_bills.py)."""
-        return "" if obj.method != "adjustment" else "voucher" if obj.journal_id else "set_off"
+        """What brought it here when nobody typed it as a payment: a voucher, or a supplier's claims and returns (supplier_bills.py);
+        a customer's money paid to the supplier for us, on our side (paid_to_supplier) and on the supplier's (paid_by_customer)."""
+        if obj.method == "to_supplier":
+            return "paid_to_supplier"
+        if obj.method != "adjustment":
+            return ""
+        if obj.journal_id and obj.journal.source_type == "Payment":
+            return "paid_by_customer"
+        return "voucher" if obj.journal_id else "set_off"
 
     class Meta:
         model = Payment
-        fields = ["id", "number", "direction", "partner_type", "partner_id", "partner_name", "date", "amount", "method", "bank_account", "bank_account_name", "cash_account", "cash_account_name", "other_account", "other_account_name", "collected_by", "collected_by_name", "cheque_no", "cheque_date", "cheque_bank", "cheque_status", "reference", "withholding_tax", "withholding_amount", "status", "journal", "journal_number", "kind", "trip", "delivery_note", "unallocated", "notes", "allocations", "created_at"]
+        fields = ["id", "number", "direction", "partner_type", "partner_id", "partner_name", "date", "amount", "method", "bank_account", "bank_account_name", "cash_account", "cash_account_name", "other_account", "other_account_name", "collected_by", "collected_by_name", "cheque_no", "cheque_date", "cheque_bank", "cheque_status", "reference", "withholding_tax", "withholding_amount", "status", "journal", "journal_number", "kind", "paid_to", "paid_to_name", "trip", "delivery_note", "unallocated", "notes", "allocations", "created_at"]
         read_only_fields = ["id", "number", "partner_name", "cheque_status", "status", "journal", "unallocated", "created_at"]
 
 
