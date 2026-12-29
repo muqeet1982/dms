@@ -649,3 +649,96 @@ def test_the_dashboard_says_what_was_delivered_this_month_as_the_report_does(api
     assert (D(s["delivered_in_month"]), s["earlier_bills"], s["earlier_month"], s["month_name"]) == (500, 1, f"{last_month:%B}", f"{first:%B}")
     t = api.get("/api/v1/reports/sales_by_rep", {"date_from": first.isoformat(), "date_to": today.isoformat()}).data["totals"]
     assert D(t["delivered_sale"]) == D(s["delivered_in_month"]), "the same as Sales by Sale Person's Delivered Sales"
+
+
+def test_the_dashboard_sales_performance_reads_as_sales_by_sale_person(api, tenant, world):
+    """Owner, 29 Dec 2026, a list of 11 figures for the dashboard: Gross Sales, Discounts Allowed, Sales Returns, Net Sales,
+    Average Order Value, Number of Sales Invoices, Today's Orders, Total Collections, Cash & Bank Balance, Cash and Credit
+    Sales — each as Sales by Sale Person's All Sales view reads the month, by quick sums."""
+    from apps.accounting.services import PaymentService
+    from apps.delivery.models import DeliveryNote
+    from apps.sales.models import SalesInvoice, SalesOrder
+    from apps.sales.services import CreditNoteService
+
+    w = world
+    cash_order, credit_order = _billed(api, tenant, w, w["rep"], "4", "cash"), _billed(api, tenant, w, w["rep"], "2", "credit")
+    gone = _billed(api, tenant, w, w["rep"], "1", "cash")
+    with tenant_context(tenant, tenant.owner):
+        SalesOrder.objects.filter(pk=gone.pk).update(status="cancelled")
+        SalesInvoice.objects.filter(order_id=gone.pk).update(status="cancelled")
+        cash_inv, credit_inv = SalesInvoice.objects.get(order_id=cash_order.pk), SalesInvoice.objects.get(order_id=credit_order.pk)
+        DeliveryNote.objects.filter(order_id=cash_order.pk).update(status="delivered")
+        line = cash_inv.lines.first()
+        CreditNoteService.post(CreditNoteService.create(customer=cash_inv.customer, invoice=cash_inv, reason="back", lines=[
+            {"variant": line.variant, "qty": D("1"), "unit_price": str(line.unit_price), "unit_cost": str(line.unit_cost), "condition": "damaged", "restock": False}]))
+        PaymentService.record(direction="in", partner_type="customer", partner_id=str(w["cust"].id), amount=D("160"), method="cash",
+                              allocations=[{"document_type": "sales_invoice", "document_id": str(credit_inv.pk), "amount": D("160")}], auto_allocate=False)
+        PaymentService.settle_remaining(SalesInvoice.objects.get(pk=credit_inv.pk), over_limit_allowed=True)
+    d = api.get("/api/v1/dashboard").data
+    p, cash = d["performance"], d["cash"]
+    t = api.get("/api/v1/reports/sales_by_rep", {"date_from": str(p["date_from"]), "date_to": str(p["date_to"]), "delivery": "All Sales"}).data["totals"]
+    for mine, theirs in (("total_sale", "total_sale"), ("cash_sale", "cash_sale"), ("credit_sale", "credit_sale"), ("returns", "returns"), ("settlement", "settlement"), ("net_sales", "net_sale")):
+        assert D(p[mine]) == D(t[theirs]), (mine, p[mine], t[theirs])
+    assert p["invoices"] == int(t["invoices"]) == 2, "the cancelled bill is no sale"
+    assert (D(p["total_sale"]), D(p["cash_sale"]), D(p["credit_sale"]), D(p["returns"]), D(p["settlement"]), D(p["net_sales"])) == (600, 400, 200, 100, 40, 460)
+    assert D(p["gross_sales"]) == D(p["total_sale"]) + D(p["bill_discount"])
+    assert D(p["gross_sales"]) - D(p["discounts"]) - D(p["returns"]) == D(p["net_sales"]), "Gross − Discounts − Returns = Net Sales"
+    assert D(p["average"]) == 300 and p["orders_today"] == d["orders"]["today"] == 2 and D(p["orders_today_value"]) == 600, "today's orders, the cancelled one left out"
+    assert (D(cash["collected_month"]), cash["receipts_month"]) == (160, 1)
+    assert D(cash["cash_and_bank"]) == D(cash["in_hand"]) + D(cash["bank"])
+
+
+def test_the_owner_changes_an_invoice_from_cash_to_credit(api, tenant, world):
+    """Owner, 29 Dec 2026: "owner can edit the invoice's payment methord as well" — posted or not; the reports, the list's
+    filter and the due date follow it; nobody else may."""
+    from datetime import timedelta
+
+    from rest_framework.test import APIClient
+
+    from apps.accounts.models import User
+    from apps.accounts.services import RoleService, UserService
+    from apps.sales.models import SalesInvoice
+
+    w = world
+    with tenant_context(tenant, tenant.owner):
+        w["cust"].credit_days = 0
+        w["cust"].save(update_fields=["credit_days"])
+    order = _billed(api, tenant, w, w["rep"], "4", "cash")
+    with tenant_context(tenant, tenant.owner):
+        inv = SalesInvoice.objects.get(order_id=order.pk)
+        days = int(tenant.setting("credit_days_default") or 0)
+    assert inv.status == "posted" and inv.payment_mode == "cash" and inv.due_date == inv.date
+
+    r = api.post(f"/api/v1/invoices/{inv.pk}/payment-mode", {"payment_mode": "credit"}, format="json")
+    assert r.status_code == 200, r.content
+    assert r.data["payment_mode"] == "credit" and r.data["due_date"] == (inv.date + timedelta(days=days)).isoformat(), "not delivered: the days to pay from the bill's date"
+    assert [x["id"] for x in api.get("/api/v1/invoices", {"payment_mode": "credit"}).data["results"]] == [str(inv.pk)]
+    assert not api.get("/api/v1/invoices", {"payment_mode": "cash"}).data["results"]
+    row = next(x for x in _summary(api)["rows"] if x["label"] == "Talha")
+    assert (D(row["cash_sale"]), D(row["credit_sale"])) == (0, 400), "Sales by Sale Person reads the owner's choice"
+    assert api.post(f"/api/v1/invoices/{inv.pk}/payment-mode", {"payment_mode": "later"}, format="json").status_code == 400
+
+    with tenant_context(tenant, tenant.owner):
+        role = RoleService.create_role(tenant, "Invoice Desk", ["sales.view_invoice", "sales.add_invoice", "sales.change_invoice"])
+        UserService.create_tenant_user(tenant, "Desk", email="desk@modes.pk", password="Abcd-1234", roles=[role], warehouses=[])
+        User.objects.filter(email="desk@modes.pk").update(must_change_password=False)
+    c = APIClient()
+    login = c.post("/api/v1/auth/login", {"identifier": "desk@modes.pk", "password": "Abcd-1234"}, format="json")
+    c.credentials(HTTP_AUTHORIZATION=f"Bearer {login.data['access']}", HTTP_X_TENANT_ID=str(tenant.id))
+    assert c.post(f"/api/v1/invoices/{inv.pk}/payment-mode", {"payment_mode": "cash"}, format="json").status_code == 403, "the owner alone"
+
+    back = api.post(f"/api/v1/invoices/{inv.pk}/payment-mode", {"payment_mode": "cash"}, format="json")
+    assert back.data["payment_mode"] == "cash" and back.data["due_date"] == inv.date.isoformat()
+
+
+def test_the_user_list_reads_a_to_z(api, tenant):
+    """Owner, 29 Dec 2026: "user list page. show user alfabaticly" — small and capital letters alike."""
+    from apps.accounts.models import User
+    from apps.accounts.services import UserService
+
+    with tenant_context(tenant, tenant.owner):
+        for name in ("zubair", "Bilal", "asad", "Kamran"):
+            UserService.create_tenant_user(tenant, name, email=f"{name.lower()}@atoz.pk", password="Abcd-1234", roles=[], warehouses=[])
+        User.objects.filter(email__endswith="@atoz.pk").update(must_change_password=False)
+    names = [u["full_name"] for u in api.get("/api/v1/users", {"page_size": 100}).data["results"]]
+    assert names == sorted(names, key=str.lower) and len(names) >= 5, names

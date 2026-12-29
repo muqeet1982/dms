@@ -199,7 +199,9 @@ class TenantDashboardView(APIView):
         data = {"date": today}
         if can("sales.view_sales_order"):
             orders = SalesOrder.objects.all()
-            data["orders"] = {"today": orders.filter(order_date=today).count(), "inbox": orders.filter(status__in=["submitted", "under_review", "on_hold", "on_hold_credit", "on_hold_stock"]).count(), "confirmed": orders.filter(status="confirmed").count(), "dispatched": orders.filter(status__in=["dispatched", "partially_delivered"]).count(), "by_status": dict(orders.filter(order_date__gte=month_start).values_list("status").annotate(c=Count("id")).values_list("status", "c"))}
+            # today's orders, cancelled and refused ones left out, counted as the Sales Performance tile counts them (owner, 29 Dec 2026)
+            orders_today = orders.filter(order_date=today).exclude(status__in=["cancelled", "rejected"])
+            data["orders"] = {"today": orders_today.count(), "inbox": orders.filter(status__in=["submitted", "under_review", "on_hold", "on_hold_credit", "on_hold_stock"]).count(), "confirmed": orders.filter(status="confirmed").count(), "dispatched": orders.filter(status__in=["dispatched", "partially_delivered"]).count(), "by_status": dict(orders.filter(order_date__gte=month_start).values_list("status").annotate(c=Count("id")).values_list("status", "c"))}
             # the sales reports' Total Sale: posted bills, after discount, with or without the tax as they count it (owner,
             # 24 Dec 2026: "all profit and margin and report sale … should match in all report and also on dashboard")
             from apps.reports.operational import SOLD, invoice_sale
@@ -224,6 +226,36 @@ class TenantDashboardView(APIView):
                              "delivered_in_month": str(came.aggregate(s=sale)["s"] or Decimal("0")), "month_name": f"{month_start:%B}",
                              "earlier_bills": earlier.count(), "earlier_month": f"{last_month_start:%B}" if months == {(last_month_start.year, last_month_start.month)} else "",
                              "change_pct": str(((this_m - last_m) / last_m * 100).quantize(Decimal("0.1")) if last_m else Decimal("0")), "today": str(inv.filter(date=today).aggregate(s=sale)["s"] or 0)}
+            # the MD's sales performance this month (owner, 29 Dec 2026: "want this info on the dashboard"), every bill of the month
+            # as Sales by Sale Person's All Sales view reads it, by quick sums instead of the report's 12 seconds:
+            #   Gross Sales − Discounts Allowed (bill discount + settlement discount) − Sales Returns = Net Sales
+            #   Cash Sales + Credit Sales = Total Sale, as the report's Cash and Credit columns
+            from django.db.models import CharField
+            from django.db.models.functions import Cast
+
+            from apps.accounting.models import PaymentAllocation
+            from apps.sales.models import CreditNote, CreditNoteLine, payment_mode_q
+
+            month_end = (month_start + timezone.timedelta(days=32)).replace(day=1) - timezone.timedelta(days=1)
+            bills = inv.filter(date__gte=month_start)
+            got = bills.aggregate(n=Count("id"), s=sale, d=Sum("discount"))
+            total, bill_discount, count = got["s"] or Decimal("0"), got["d"] or Decimal("0"), got["n"]
+            credit_sale = bills.filter(payment_mode_q("credit")).aggregate(s=sale)["s"] or Decimal("0")
+            returns = (CreditNote.objects.filter(status="posted", date__gte=month_start, date__lte=month_end, pk__in=CreditNoteLine.objects.values("credit_note_id"))
+                       .aggregate(s=Sum(invoice_sale()))["s"] or Decimal("0"))
+            sold_ids = SalesInvoice.objects.filter(status__in=SOLD).annotate(sid=Cast("id", CharField())).values("sid")
+            settlement = (PaymentAllocation.objects.filter(settlement__gt=0, document_type="sales_invoice", payment__date__gte=month_start, payment__date__lte=month_end, document_id__in=sold_ids)
+                          .exclude(payment__status="cancelled").aggregate(s=Sum("settlement"))["s"] or Decimal("0"))
+            gross = total + bill_discount
+            pct = lambda part, whole: str((part / whole * 100).quantize(Decimal("0.1")) if whole else Decimal("0"))  # noqa: E731
+            data["performance"] = {"month_name": f"{month_start:%B}", "date_from": month_start, "date_to": month_end,
+                                   "gross_sales": str(gross), "bill_discount": str(bill_discount), "settlement": str(settlement),
+                                   "discounts": str(bill_discount + settlement), "discounts_pct": pct(bill_discount + settlement, gross),
+                                   "returns": str(returns), "returns_pct": pct(returns, gross), "net_sales": str(total - returns - settlement),
+                                   "total_sale": str(total), "cash_sale": str(total - credit_sale), "credit_sale": str(credit_sale),
+                                   "cash_pct": pct(total - credit_sale, total), "credit_pct": pct(credit_sale, total),
+                                   "invoices": count, "average": str((total / count).quantize(Decimal("0.01")) if count else Decimal("0")),
+                                   "orders_today": data["orders"]["today"], "orders_today_value": str(orders_today.aggregate(s=Sum(invoice_sale()))["s"] or Decimal("0"))}
             data["sales_trend"] = [{"date": r["date"].isoformat(), "total": str(r["s"] or 0)} for r in inv.filter(date__gte=today - timezone.timedelta(days=29)).values("date").annotate(s=sale).order_by("date")]
         if can("delivery.view_all_trips"):
             data["trips"] = {"out": DeliveryTrip.objects.filter(status="out_for_delivery").count(), "planned": DeliveryTrip.objects.filter(status__in=["planned", "loading"], date__gte=today).count(), "to_close": DeliveryTrip.objects.filter(status="completed").count()}
@@ -235,9 +267,15 @@ class TenantDashboardView(APIView):
             data["stock"] = stock_position(today)
         if can("cash.view_cash"):
             cash = sum((ReportQueries.account_balance(c.account) for c in CashAccount.objects.select_related("account")), Decimal("0"))
+            from apps.accounting.models import BankAccount
+
+            bank = sum((ReportQueries.account_balance(b.account) for b in BankAccount.objects.select_related("account")), Decimal("0"))
+            month_in = Payment.objects.filter(direction="in", partner_type="customer", status="posted", date__gte=month_start, date__lte=today).aggregate(s=Sum("amount"), n=Count("id"))
             rec = SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).aggregate(t=Sum("total"), p=Sum("paid_amount"))
             pay = PurchaseBill.objects.filter(status__in=["posted", "partially_paid"]).aggregate(t=Sum("total"), p=Sum("paid_amount"))
-            data["cash"] = {"in_hand": str(cash), "with_reps": str(RepCollection.objects.filter(status="held_by_rep").aggregate(s=Sum("amount"))["s"] or 0), "receivables": str((rec["t"] or 0) - (rec["p"] or 0)), "receivables_overdue": str(sum((i.total - i.paid_amount for i in SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).filter(past_due_q(today))), Decimal("0"))), "payables": str((pay["t"] or 0) - (pay["p"] or 0)), "collected_today": str(Payment.objects.filter(direction="in", date=today, status="posted").aggregate(s=Sum("amount"))["s"] or 0)}
+            data["cash"] = {"in_hand": str(cash), "with_reps": str(RepCollection.objects.filter(status="held_by_rep").aggregate(s=Sum("amount"))["s"] or 0), "receivables": str((rec["t"] or 0) - (rec["p"] or 0)), "receivables_overdue": str(sum((i.total - i.paid_amount for i in SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).filter(past_due_q(today))), Decimal("0"))), "payables": str((pay["t"] or 0) - (pay["p"] or 0)), "collected_today": str(Payment.objects.filter(direction="in", date=today, status="posted").aggregate(s=Sum("amount"))["s"] or 0),
+                            # Sales Performance (owner, 29 Dec 2026): the month's customer receipts, and cash and bank together
+                            "bank": str(bank), "cash_and_bank": str(cash + bank), "collected_month": str(month_in["s"] or 0), "receipts_month": month_in["n"]}
         if can("sales.view_sales_order"):
             from apps.reports.operational import SOLD, invoice_sale
 

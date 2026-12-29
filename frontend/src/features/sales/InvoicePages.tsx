@@ -153,7 +153,7 @@ export function InvoiceDetailPage() {
         <i className="ti ti-arrow-back-up me-1 text-warning" />Settled by returns: {inv.credit_applications.map((a: any, k: number) => <span key={k} className="me-3"><Link to={`/app/sales/credit-notes/${a.credit_note}`}>{a.number}</Link> {money(a.amount)} <span className="text-muted">({date(a.date)})</span></span>)}
       </div></div>}
       <div className="card mb-3"><div className="card-body">
-        <div className="row g-3 mb-3"><InfoItem label="Order">{inv.order_number ? <Link to={`/app/sales/orders/${inv.order}`}>{inv.order_number}</Link> : "—"}</InfoItem><InfoItem label="Delivery note">{inv.delivery_note_number ? <Link to={`/app/delivery/notes/${inv.delivery_note}`}>{inv.delivery_note_number}</Link> : "—"}</InfoItem><InfoItem label="Load form / dispatch">{inv.picklist_number ? <Link to={`/app/delivery/pick-lists/${inv.picklist}`}>{inv.picklist_number}</Link> : "—"}{inv.trip_number ? <div className="fs-12"><Link to={`/app/delivery/trips/${inv.trip}`}>{inv.trip_number}</Link></div> : null}</InfoItem><InfoItem label="Rep">{inv.rep_name || "—"}</InfoItem><InfoItem label="Payment"><PaymentMode mode={inv.payment_mode} /></InfoItem><InfoItem label="Journal">{inv.journal_number ? <Link to={`/app/accounting/journals/${inv.journal}`}>{inv.journal_number}</Link> : "—"}</InfoItem>{inv.force_tax_type && <InfoItem label="Tax" col="col-md-2"><span className="badge bg-success-light text-success"><i className="ti ti-percentage me-1" />Tax invoice — FBR rates</span></InfoItem>}</div>
+        <div className="row g-3 mb-3"><InfoItem label="Order">{inv.order_number ? <Link to={`/app/sales/orders/${inv.order}`}>{inv.order_number}</Link> : "—"}</InfoItem><InfoItem label="Delivery note">{inv.delivery_note_number ? <Link to={`/app/delivery/notes/${inv.delivery_note}`}>{inv.delivery_note_number}</Link> : "—"}</InfoItem><InfoItem label="Load form / dispatch">{inv.picklist_number ? <Link to={`/app/delivery/pick-lists/${inv.picklist}`}>{inv.picklist_number}</Link> : "—"}{inv.trip_number ? <div className="fs-12"><Link to={`/app/delivery/trips/${inv.trip}`}>{inv.trip_number}</Link></div> : null}</InfoItem><InfoItem label="Rep">{inv.rep_name || "—"}</InfoItem><InfoItem label="Payment"><InvoicePaymentMode inv={inv} /></InfoItem><InfoItem label="Journal">{inv.journal_number ? <Link to={`/app/accounting/journals/${inv.journal}`}>{inv.journal_number}</Link> : "—"}</InfoItem>{inv.force_tax_type && <InfoItem label="Tax" col="col-md-2"><span className="badge bg-success-light text-success"><i className="ti ti-percentage me-1" />Tax invoice — FBR rates</span></InfoItem>}</div>
         {(() => {
           const taxed = Boolean(inv.force_tax_type) || Number(inv.tax1_total) > 0 || Number(inv.tax2_total) > 0;
           if (taxed) {
@@ -755,5 +755,35 @@ function FbrDataModal({ invoiceId, number, onClose }: { invoiceId: string; numbe
         </>}
       </>}
     </Modal>
+  );
+}
+
+/** Cash or Credit on the bill, which the owner may change, posted or not (owner, 29 Dec 2026: "owner can edit the invoice's
+ *  payment methord as well"); the due date follows it on the server. */
+function InvoicePaymentMode({ inv }: { inv: any }) {
+  const owner = Boolean(useAuth((s) => s.me)?.is_owner);
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState("");
+  const [saving, setSaving] = useState(false);
+  const save = async () => {
+    setSaving(true);
+    try {
+      await api.post(`/api/v1/invoices/${inv.id}/payment-mode`, { payment_mode: mode });
+      toast.success(`${labelCase("payment")}: ${mode === "cash" ? "Cash" : "Credit"}`);
+      setOpen(false);
+      qc.invalidateQueries({ queryKey: ["doc", "/api/v1/invoices", inv.id] });
+      qc.invalidateQueries({ queryKey: ["list", "/api/v1/invoices"] });
+    } catch (e: any) { toast.error(e.message); } finally { setSaving(false); }
+  };
+  return (
+    <>
+      <PaymentMode mode={inv.payment_mode} />
+      {owner && inv.status !== "cancelled" && <button type="button" className="btn btn-sm btn-link py-0 px-1" title={labelCase("change payment")} onClick={() => { setMode(inv.payment_mode || "cash"); setOpen(true); }}><i className="ti ti-pencil" /></button>}
+      <Modal open={open} size="sm" title={labelCase("change payment")} onClose={() => setOpen(false)}
+        footer={<><button className="btn btn-light" onClick={() => setOpen(false)}>Cancel</button><button className="btn btn-primary" disabled={saving || mode === inv.payment_mode} onClick={save}>Save</button></>}>
+        <Field label={labelCase("payment")}><select className="form-select" value={mode} onChange={(e) => setMode(e.target.value)}><option value="cash">Cash</option><option value="credit">Credit</option></select></Field>
+      </Modal>
+    </>
   );
 }

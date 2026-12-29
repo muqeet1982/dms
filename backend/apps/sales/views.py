@@ -431,6 +431,7 @@ class SalesInvoiceViewSet(ExportableMixin, mixins.UpdateModelMixin, viewsets.Rea
         "stats": "sales.view_invoice",
         "pdf": "sales.view_invoice",
         "settle_remaining": "cash.receive_payment",
+        "payment_mode": "sales.view_invoice",  # the real gate is inside: the owner alone
         "advance_tax_by_customer": "cash.receive_payment",
         "advance_tax_back": "cash.receive_payment",
     })
@@ -511,16 +512,24 @@ class SalesInvoiceViewSet(ExportableMixin, mixins.UpdateModelMixin, viewsets.Rea
             qs = qs.filter(Q(rep_id=r) | Q(rep__isnull=True, order__rep_id=r) | Q(rep__isnull=True, order__rep__isnull=True, order__trip__rep_id=r)
                            | Q(rep__isnull=True, order__rep__isnull=True, order__trip__rep__isnull=True, delivery_note__trip__rep_id=r))
         if p.get("payment_mode") in ("cash", "credit"):
-            # the Payment column's rule (SalesInvoiceSerializer.get_payment_mode): the order's choice, else the shop's credit days
-            unsaid = Q(order__isnull=True) | Q(order__payment_mode="")
-            shop = Q(customer__credit_days__gt=0)
-            said = Q(order__payment_mode=p["payment_mode"])
-            qs = qs.filter(said | (unsaid & (shop if p["payment_mode"] == "credit" else ~shop)))
+            # the Payment column's rule (SalesInvoice.payment_mode): the owner's choice on the invoice, else the order's, else the shop's credit days
+            from apps.sales.models import payment_mode_q
+
+            qs = qs.filter(payment_mode_q(p["payment_mode"]))
         return qs
 
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
         return Response(SalesInvoiceSerializer(InvoiceService.cancel(self.get_object(), request.data.get("reason", ""))).data)
+
+    @action(detail=True, methods=["post"], url_path="payment-mode")
+    def payment_mode(self, request, pk=None):
+        """The owner changes the bill's Cash or Credit (owner, 29 Dec 2026: "owner can edit the invoice's payment methord as well")."""
+        m = request.membership
+        if not (m and m.is_owner):
+            raise DomainError("Only the owner can change Cash or Credit on an invoice.", code="owner_only", status_code=403)
+        inv = InvoiceService.set_payment_mode(self.get_object(), request.data.get("payment_mode"))
+        return Response(SalesInvoiceSerializer(inv, context=self.get_serializer_context()).data)
 
     @action(detail=True, methods=["post"], url_path="settle-remaining")
     def settle_remaining(self, request, pk=None):

@@ -437,8 +437,7 @@ def sales_by_customer(date_from=None, date_to=None, customer=None, **_):
 
 def _sold_on_credit(invoice):
     """As its order was taken. An older order that never said goes by the customer's terms, the rule new orders default to."""
-    mode = invoice.order.payment_mode if invoice.order_id else ""
-    return mode == "credit" if mode else bool(invoice.customer.credit_days)
+    return invoice.payment_mode == "credit"   # the owner's choice on the invoice first (SalesInvoice.payment_mode)
 
 
 DELIVERED_SALES, AWAITING_SALES, ALL_SALES = SALES_TO_SHOW = ("Delivered Sales", "Awaiting Delivery", "All Sales")

@@ -156,12 +156,26 @@ def past_due_q(today, prefix=""):
     return models.Q(**{f"{prefix}due_date__lt": today}) & ~models.Q(**{f"{prefix}delivery_note__status__in": AWAITING_DELIVERY})
 
 
+def payment_mode_q(mode, prefix=""):
+    """Invoices that read `mode` ("cash" or "credit"), the rule of SalesInvoice.payment_mode as a database filter: the owner's
+    choice on the invoice, else its order's, else the shop's credit days."""
+    from django.db.models import Q
+
+    unsaid = Q(**{f"{prefix}payment_mode_set": ""}) & (Q(**{f"{prefix}order__isnull": True}) | Q(**{f"{prefix}order__payment_mode": ""}))
+    shop = Q(**{f"{prefix}customer__credit_days__gt": 0})
+    said = Q(**{f"{prefix}payment_mode_set": mode}) | (Q(**{f"{prefix}payment_mode_set": ""}) & Q(**{f"{prefix}order__payment_mode": mode}))
+    return said | (unsaid & (shop if mode == "credit" else ~shop))
+
+
 class SalesInvoice(OtherTaxTotalsMixin, DocumentModel):
     # "returned": settled by returns (credit notes) alone, no money received — never "paid" (owner, 30 Oct 2026)
     STATUS = [("draft", "Draft"), ("posted", "Posted"), ("partially_paid", "Partially paid"), ("paid", "Paid"), ("overdue", "Overdue"), ("returned", "Returned"), ("cancelled", "Cancelled")]
     customer = models.ForeignKey("partners.Customer", on_delete=models.PROTECT, related_name="invoices")
     order = models.ForeignKey(SalesOrder, null=True, blank=True, on_delete=models.SET_NULL, related_name="invoices")
     delivery_note = models.OneToOneField("delivery.DeliveryNote", null=True, blank=True, on_delete=models.SET_NULL, related_name="invoice")
+    # Cash or Credit as the owner set it on the invoice itself, beating its order's (owner, 29 Dec 2026: "owner can edit the
+    # invoice's payment methord as well"); blank = as its order was taken
+    payment_mode_set = models.CharField(max_length=6, choices=SalesOrder.PAYMENT_MODES, blank=True, default="")
     rep = models.ForeignKey("partners.SupplierRep", null=True, blank=True, on_delete=models.SET_NULL, related_name="invoices")
     date = models.DateField(default=timezone.localdate, db_index=True)
     due_date = models.DateField(null=True, blank=True)
@@ -227,7 +241,7 @@ class SalesInvoice(OtherTaxTotalsMixin, DocumentModel):
         "cash" or "credit", as its order was taken (owner, 3 Dec 2026: "same like sale order"); no order, or an older order
         that never said, goes by the shop's credit days — the rule a new order defaults to and the sales reports use.
         """
-        mode = self.order.payment_mode if self.order_id else ""
+        mode = self.payment_mode_set or (self.order.payment_mode if self.order_id else "")
         return mode or ("credit" if (self.customer.credit_days or 0) else "cash")
 
 

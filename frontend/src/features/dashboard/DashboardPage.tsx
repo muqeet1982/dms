@@ -39,6 +39,7 @@ export function DashboardPage() {
         </div></div>
         {d.stock && <div className="col-xl-4"><StockPanel s={d.stock} /></div>}
       </div>
+      {d.performance && <SalesPerformance p={d.performance} cash={d.cash} cur={cur} />}
       <div className="row g-3 mb-3">
         {d.sales && (
           <div className="col-xl-8">
@@ -85,6 +86,43 @@ export function DashboardPage() {
         )}
       </div>
     </>
+  );
+}
+
+/** The MD's sales performance this month (owner, 29 Dec 2026: "want this info on the dashboard"): every bill of the month,
+ *  the figures Sales by Sale Person's All Sales view reads. Gross − Discounts − Returns = Net Sales; Cash + Credit = Total Sale. */
+function SalesPerformance({ p, cash, cur }: { p: any; cash: any; cur: string }) {
+  const m = (v: any) => money(v, 0);
+  const report = `/app/reports/sales_by_rep?${new URLSearchParams({ date_from: p.date_from, date_to: p.date_to, delivery: "All Sales" }).toString()}`;
+  const tiles: { label: string; value: string; sub?: string; color: string; count?: boolean }[] = [
+    { label: "gross sales", value: m(p.gross_sales), color: "primary" },
+    { label: "discounts allowed", value: m(p.discounts), sub: `${p.discounts_pct}% · ${labelCase("bill discount")} ${m(p.bill_discount)} · ${labelCase("settlement")} ${m(p.settlement)}`, color: "warning" },
+    { label: "sales returns", value: m(p.returns), sub: `${p.returns_pct}%`, color: "danger" },
+    { label: "net sales", value: m(p.net_sales), sub: `${labelCase("gross sales")} − ${labelCase("discounts")} − ${labelCase("returns")}`, color: "success" },
+    { label: "cash sales", value: m(p.cash_sale), sub: `${p.cash_pct}% of ${labelCase("total sale")}`, color: "info" },
+    { label: "credit sales", value: m(p.credit_sale), sub: `${p.credit_pct}% of ${labelCase("total sale")}`, color: "purple" },
+    { label: "number of sales invoices", value: String(p.invoices), sub: `${labelCase("total sale")} ${m(p.total_sale)}`, color: "secondary", count: true },
+    { label: "average order value", value: m(p.average), sub: `${labelCase("total sale")} ÷ ${p.invoices} ${Number(p.invoices) === 1 ? "invoice" : "invoices"}`, color: "secondary" },
+    { label: "today's orders", value: m(p.orders_today_value), sub: `${p.orders_today} ${Number(p.orders_today) === 1 ? "order" : "orders"}`, color: "primary" },
+    ...(cash ? [
+      { label: "total collections", value: m(cash.collected_month), sub: `${cash.receipts_month} ${Number(cash.receipts_month) === 1 ? "receipt" : "receipts"} this month`, color: "success" },
+      { label: "cash & bank balance", value: m(cash.cash_and_bank), sub: `${labelCase("cash")} ${m(cash.in_hand)} · ${labelCase("bank")} ${m(cash.bank)}`, color: "info" },
+    ] : []),
+  ];
+  return (
+    <div className="card mb-3">
+      <div className="card-header d-flex align-items-center justify-content-between flex-wrap gap-2">
+        <h5 className="card-title mb-0">{labelCase("sales performance")} — {p.month_name}</h5>
+        <span className="fs-12 text-muted">{labelCase("all bills (total sale)")} · <Link to={report}>{labelCase("sales by sale person")}</Link></span>
+      </div>
+      <div className="card-body"><div className="row g-3">
+        {tiles.map((t) => <div key={t.label} className="col-6 col-md-4 col-xl-3"><div className={`border border-start border-3 border-${t.color} rounded p-3 h-100`}>
+          <div className="text-muted fs-12">{labelCase(t.label)}{t.count ? "" : ` (${cur})`}</div>
+          <div className="fs-20 fw-bold">{t.value}</div>
+          {t.sub && <div className="text-muted fs-12">{t.sub}</div>}
+        </div></div>)}
+      </div></div>
+    </div>
   );
 }
 

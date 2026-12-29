@@ -608,7 +608,11 @@ class TenantUserViewSet(ExportableMixin, viewsets.ModelViewSet):
     ordering_fields = ["joined_at", "user__full_name"]
 
     def get_queryset(self):
-        return TenantMembership.objects.filter(tenant=self.request.tenant).select_related("user").prefetch_related("groups__profile", "warehouse_access")
+        from django.db.models.functions import Lower
+
+        # A to Z by name, small and capital letters alike (owner, 29 Dec 2026: "user list page. show user alfabaticly")
+        return (TenantMembership.objects.filter(tenant=self.request.tenant).select_related("user").prefetch_related("groups__profile", "warehouse_access")
+                .order_by(Lower("user__full_name"), "user__email"))
 
     def _field_access(self, membership, roles, data):
         """

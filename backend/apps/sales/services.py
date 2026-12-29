@@ -1627,12 +1627,14 @@ class InvoiceService:
         return inv
 
     @staticmethod
-    def days_to_pay(order, customer):
+    def days_to_pay(order, customer, mode=None):
         """How long the customer has to pay: the customer's own credit days; an order sold on Credit to a customer with none
         takes the company's `credit_days_default` (Settings → Rules, 30) — almost every TDN customer had 0 days, so every
-        invoice fell due the day it was made (owner, 24 Nov 2026). Cash is due on the day."""
+        invoice fell due the day it was made (owner, 24 Nov 2026). Cash is due on the day. `mode`: the invoice's own Cash or
+        Credit where it has one (SalesInvoice.payment_mode), else the order's."""
         days = int(customer.credit_days or 0)
-        if days <= 0 and order is not None and order.payment_mode == "credit":
+        mode = mode or (order.payment_mode if order is not None else "")
+        if days <= 0 and mode == "credit":
             days = int(get_current_tenant().setting("credit_days_default") or 0)
         return days
 
@@ -1807,7 +1809,7 @@ class InvoiceService:
         if isinstance(dn.delivered_at, str):
             dn.refresh_from_db(fields=["delivered_at"])   # it may have been given as text
         on = timezone.localtime(dn.delivered_at).date() if dn.delivered_at else timezone.localdate()
-        due = on + timedelta(days=InvoiceService.days_to_pay(inv.order, inv.customer))
+        due = on + timedelta(days=InvoiceService.days_to_pay(inv.order, inv.customer, inv.payment_mode))
         if inv.due_date and inv.due_date >= due:
             return inv
         before = inv.due_date
@@ -1818,6 +1820,34 @@ class InvoiceService:
             fields.append("status")
         inv.save(update_fields=fields)
         AuditService.log("invoice.due_from_delivery", inv, before={"due_date": str(before) if before else None}, after={"due_date": str(due), "delivery_note": dn.number})
+        return inv
+
+    @staticmethod
+    @transaction.atomic
+    def set_payment_mode(inv, mode):
+        """
+        The owner changes a bill's Cash or Credit, posted or not (owner, 29 Dec 2026: "owner can edit the invoice's payment
+        methord as well"). Every sales report and the phone read it at once (SalesInvoice.payment_mode); the due date follows
+        it, its days to pay counted again from the delivery day, or from the bill's date while the goods are not delivered.
+        The journal does not change: cash or credit, the bill is owed until it is paid.
+        """
+        if mode not in ("cash", "credit"):
+            raise DomainError("Choose Cash or Credit.", code="bad_payment_mode", status_code=400)
+        inv = SalesInvoice.objects.select_for_update(of=("self",)).select_related("order", "customer", "delivery_note").get(pk=inv.pk)
+        if inv.status == "cancelled":
+            raise DomainError("This invoice is cancelled.", code="invoice_cancelled", status_code=409)
+        if inv.payment_mode == mode and inv.payment_mode_set == mode:
+            return inv
+        before = {"payment_mode": inv.payment_mode, "due_date": str(inv.due_date) if inv.due_date else None, "status": inv.status}
+        inv.payment_mode_set = mode
+        dn = inv.delivery_note if inv.delivery_note_id else None
+        start = timezone.localtime(dn.delivered_at).date() if dn is not None and dn.delivered_at and not inv.awaiting_delivery else inv.date
+        inv.due_date = start + timedelta(days=InvoiceService.days_to_pay(inv.order, inv.customer, mode))
+        if inv.status in ("posted", "overdue"):
+            inv.status = InvoiceService.settle_status(inv)
+        inv.bump_version()
+        inv.save(update_fields=["payment_mode_set", "due_date", "status", "version", "updated_at"])
+        AuditService.log("invoice.payment_mode", inv, before=before, after={"payment_mode": mode, "due_date": str(inv.due_date), "status": inv.status})
         return inv
 
     @staticmethod
