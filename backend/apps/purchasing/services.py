@@ -683,6 +683,7 @@ class PurchaseReturnService:
         if ret.is_debit_note_only:
             ret.journal = PostingService.post_supplier_debit_note(ret.supplier, ret.total, ret.reason or "Damaged goods claim", ret.date, source=ret)
         else:
+            PurchaseReturnService._fit_batches(ret)
             total = Decimal("0")
             for line in ret.lines.select_related("variant", "variant__product", "batch"):
                 mv = StockService.move(warehouse=ret.warehouse, variant=line.variant, qty=-line.qty, movement_type="purchase_return", batch=line.batch, reference=ret, note=line.reason or ret.reason,
@@ -696,3 +697,53 @@ class PurchaseReturnService:
         ret.save(update_fields=["status", "journal", "total", "updated_at"])
         AuditService.log("status.posted", ret, after={"total": str(ret.total)})
         return ret
+
+    @staticmethod
+    def _fit_batches(ret):
+        """
+        A line that names no batch goes back from the batches that hold the item (owner, 30 Dec 2026: a return to Keune
+        failed; most of TDN's stock sits under the batch numbers of its receipts and the return screen asks for none).
+        The stock with no batch first, then the batches earliest expiry first. Expired goods are the ones most often
+        sent back, so they are not skipped. A line spread over several batches becomes one line per batch; a line that
+        names its batch keeps it.
+        """
+        from datetime import date as Date
+
+        from apps.inventory.models import StockLevel
+
+        lines = list(ret.lines.filter(batch=None).select_related("variant", "variant__product").order_by("pk"))
+        held = {}   # variant -> [[batch, qty free], ...] in the order stock leaves
+        for line in lines:
+            v = line.variant
+            if v.pk not in held:
+                per = {}
+                for lv in StockLevel.objects.filter(warehouse=ret.warehouse, variant=v, qty_on_hand__gt=0).select_related("batch"):
+                    per.setdefault(lv.batch_id, [lv.batch, Decimal("0")])[1] += lv.qty_on_hand
+                held[v.pk] = sorted(per.values(), key=lambda p: (p[0] is not None, p[0] is not None and p[0].expiry_date is None,
+                                                                 p[0].expiry_date if p[0] is not None and p[0].expiry_date else Date.max, p[0].batch_no if p[0] is not None else ""))
+            need, pieces = Decimal(line.qty), []
+            for p in held[v.pk]:
+                take = min(p[1], need)
+                if take > 0:
+                    pieces.append([p[0], take])
+                    p[1] -= take
+                    need -= take
+                if need <= 0:
+                    break
+            if need > 0:
+                if not StockService._negative_allowed(ret.warehouse):
+                    have = Decimal(line.qty) - need
+                    raise DomainError(f"Only {have.normalize():f} of {v.name} in {ret.warehouse.name}. You are returning {Decimal(line.qty).normalize():f}.", code="insufficient_stock")
+                # allowed below zero: the rest comes off the stock with no batch (a batch-tracked item: off its last batch)
+                loose = next((p for p in pieces if p[0] is None), None) if not v.product.is_batch_tracked else (pieces[-1] if pieces else None)
+                if loose is not None:
+                    loose[1] += need
+                else:
+                    pieces.append([None, need])
+            if len(pieces) == 1 and pieces[0][0] is None:
+                continue
+            (batch, qty), rest = pieces[0], pieces[1:]
+            line.batch, line.qty = batch, qty
+            line.save(update_fields=["batch", "qty"])
+            for batch, qty in rest:
+                PurchaseReturnLine.objects.create(ret=ret, variant=v, batch=batch, qty=qty, unit_cost=line.unit_cost, reason_code=line.reason_code, reason=line.reason)

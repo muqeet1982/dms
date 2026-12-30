@@ -1171,14 +1171,31 @@ def scheme_cost(date_from=None, date_to=None, **_):
 
 
 # --------------------------------------------------------------------- purchasing
+def _supplier_returns(date_from=None, date_to=None, supplier=None):
+    """Goods sent back to suppliers in the window: posted stock returns (a claim-only debit note moves no goods)."""
+    from apps.purchasing.models import PurchaseReturn
+
+    qs = _window(PurchaseReturn.objects.filter(status="posted", is_debit_note_only=False), "date", date_from, date_to).select_related("supplier")
+    return qs.filter(supplier_id=supplier) if supplier else qs
+
+
 def purchase_register(date_from=None, date_to=None, supplier=None, **_):
+    """Bills, and the goods sent back (owner, 30 Dec 2026) as minus rows: the total is what was bought and kept."""
     from apps.purchasing.models import PurchaseBill
 
     qs = _window(PurchaseBill.objects.exclude(status="cancelled"), "bill_date", date_from, date_to).select_related("supplier")
     if supplier:
         qs = qs.filter(supplier_id=supplier)
-    rows = [{"number": b.number, "date": b.bill_date, "supplier": b.supplier.name, "supplier_invoice": b.supplier_invoice_no, "subtotal": str(b.subtotal), "tax1": str(b.tax1_total), "tax2": str(b.tax2_total), "total": str(b.total), "paid": str(b.paid_amount), "status": b.status} for b in qs]
-    return {"columns": ["number", "date", "supplier", "supplier_invoice", "subtotal", "tax1", "tax2", "total", "paid", "status"], "rows": rows, "totals": {"total": str(sum((Decimal(r["total"]) for r in rows), Z))}}
+    rows = [{"type": "Bill", "number": b.number, "date": b.bill_date, "supplier": b.supplier.name, "supplier_invoice": b.supplier_invoice_no, "subtotal": str(b.subtotal), "tax1": str(b.tax1_total), "tax2": str(b.tax2_total), "total": str(b.total), "paid": str(b.paid_amount), "status": b.status} for b in qs]
+    rows += [{"type": "Purchase Return", "number": r.number, "date": r.date, "supplier": r.supplier.name, "supplier_invoice": "", "subtotal": str(-r.total), "tax1": "0", "tax2": "0", "total": str(-r.total), "paid": "", "status": r.status}
+             for r in _supplier_returns(date_from, date_to, supplier)]
+    rows.sort(key=lambda r: (r["date"], r["number"]))
+    bills = sum((Decimal(r["total"]) for r in rows if r["type"] == "Bill"), Z)
+    returned = -sum((Decimal(r["total"]) for r in rows if r["type"] != "Bill"), Z)
+    return {"columns": ["type", "number", "date", "supplier", "supplier_invoice", "subtotal", "tax1", "tax2", "total", "paid", "status"], "rows": rows,
+            "totals": {"subtotal": str(sum((Decimal(r["subtotal"]) for r in rows), Z)), "total": str(bills - returned)},
+            "summary": [{"label": "Bills", "value": str(bills), "tone": "primary"}, {"label": "Purchase Returns", "value": str(returned), "tone": "danger"},
+                        {"label": "Net Purchases", "value": str(bills - returned), "tone": "success"}]}
 
 
 def grn_register(date_from=None, date_to=None, **_):
@@ -1250,8 +1267,16 @@ def purchases_by_supplier(date_from=None, date_to=None, **_):
     from apps.purchasing.models import PurchaseBill
 
     qs = _window(PurchaseBill.objects.filter(status__in=["posted", "partially_paid", "paid"]), "bill_date", date_from, date_to)
-    rows = [{"supplier": r["supplier__name"], "bills": r["n"], "total": str(r["t"] or 0), "paid": str(r["p"] or 0), "outstanding": str((r["t"] or 0) - (r["p"] or 0))} for r in qs.values("supplier__name").annotate(n=Count("id"), t=Sum("total"), p=Sum("paid_amount")).order_by("-t")]
-    return {"columns": ["supplier", "bills", "total", "paid", "outstanding"], "rows": rows, "totals": {"total": str(sum((Decimal(r["total"]) for r in rows), Z))}}
+    # goods sent back come off what was bought (owner, 30 Dec 2026); Outstanding is the bills', which the returns are already on
+    back = {r["supplier__name"]: r["t"] for r in _supplier_returns(date_from, date_to).values("supplier__name").annotate(t=Sum("total"))}
+    rows = []
+    for r in qs.values("supplier__name").annotate(n=Count("id"), t=Sum("total"), p=Sum("paid_amount")).order_by("-t"):
+        ret = back.pop(r["supplier__name"], None) or Z
+        rows.append({"supplier": r["supplier__name"], "bills": r["n"], "total": str(r["t"] or 0), "returns": str(ret), "net": str((r["t"] or 0) - ret), "paid": str(r["p"] or 0), "outstanding": str((r["t"] or 0) - (r["p"] or 0))})
+    rows += [{"supplier": name, "bills": 0, "total": "0", "returns": str(t), "net": str(-t), "paid": "0", "outstanding": "0"} for name, t in sorted(back.items())]
+    return {"columns": ["supplier", "bills", "total", "returns", "net", "paid", "outstanding"], "rows": rows,
+            "column_labels": {"total": "Bills Total", "returns": "Purchase Returns", "net": "Net Purchases"},
+            "totals": {k: str(sum((Decimal(r[k]) for r in rows), Z)) for k in ("total", "returns", "net", "paid", "outstanding")}}
 
 
 def pending_pos(**_):
@@ -1275,9 +1300,12 @@ def price_variance(date_from=None, date_to=None, **_):
 def returns_to_supplier(date_from=None, date_to=None, **_):
     from apps.purchasing.models import PurchaseReturn
 
-    qs = _window(PurchaseReturn.objects.filter(status="posted"), "date", date_from, date_to).select_related("supplier")
-    rows = [{"number": r.number, "date": r.date, "supplier": r.supplier.name, "reason": r.reason, "total": str(r.total), "debit_note_only": r.is_debit_note_only} for r in qs]
-    return {"columns": ["number", "date", "supplier", "reason", "total"], "rows": rows, "totals": {"total": str(sum((Decimal(r["total"]) for r in rows), Z))}}
+    qs = _window(PurchaseReturn.objects.filter(status="posted"), "date", date_from, date_to).select_related("supplier", "warehouse", "reason_code", "journal").annotate(pcs=Sum("lines__qty"))
+    rows = [{"number": r.number, "date": r.date, "supplier": r.supplier.name, "warehouse": r.warehouse.name, "kind": "Claim Only" if r.is_debit_note_only else "Stock Return",
+             "reason": " - ".join(x for x in (r.reason_code.name if r.reason_code_id else "", r.reason) if x), "qty": str(Z if r.is_debit_note_only else (r.pcs or Z)),
+             "total": str(r.total), "journal": r.journal.number if r.journal_id else ""} for r in qs]
+    return {"columns": ["number", "date", "supplier", "warehouse", "kind", "reason", "qty", "total", "journal"], "rows": rows, "column_labels": {"qty": "Pieces", "total": "Amount"},
+            "totals": {"qty": str(sum((Decimal(r["qty"]) for r in rows), Z)), "total": str(sum((Decimal(r["total"]) for r in rows), Z))}}
 
 
 # ---------------------------------------------------------------------- inventory
@@ -2330,7 +2358,8 @@ def stock_report(date_from=None, date_to=None, category=None, search=None, show_
     IN_BUCKETS = {"grn": "purchase", "transfer_in": "purchase"}
     OUT_BUCKETS = {"sale_dispatch": "issue", "transfer_out": "issue", "wastage": "wastage"}
     ADJUST_TYPES = {"adjustment", "count_variance", "grn_cancelled"}
-    RETURN_BUCKETS = {"sales_return": "return", "delivery_return": "return", "purchase_return": "return", "return_cancelled": "return"}
+    # goods sent back to the supplier have a column of their own (owner, 30 Dec 2026): under Return they netted off what customers gave back
+    RETURN_BUCKETS = {"sales_return": "return", "delivery_return": "return", "return_cancelled": "return"}
 
     if not show_zero or str(show_zero).strip().lower() in ("0", "false", "no", "off"):
         show_zero = False
@@ -2360,6 +2389,10 @@ def stock_report(date_from=None, date_to=None, category=None, search=None, show_
             per[key]["adjust_qty"] += m.qty          # signed: an increase adds, a decrease subtracts
             per[key]["adjust_value"] += value
             continue
+        if m.movement_type == "purchase_return":
+            per[key]["preturn_qty"] += -m.qty
+            per[key]["preturn_value"] += -value
+            continue
         bucket = IN_BUCKETS.get(m.movement_type) or OUT_BUCKETS.get(m.movement_type) or RETURN_BUCKETS.get(m.movement_type)
         if m.movement_type == "opening":
             per[key]["opening_qty"] += m.qty
@@ -2379,46 +2412,47 @@ def stock_report(date_from=None, date_to=None, category=None, search=None, show_
 
     rows = []
     for key, b in sorted(per.items(), key=lambda kv: names.get(kv[0], "")):
-        closing_qty = b["opening_qty"] + b["purchase_qty"] + b["return_qty"] + b["adjust_qty"] - b["issue_qty"] - b["wastage_qty"]
-        closing_value = b["opening_value"] + b["purchase_value"] + b["return_value"] + b["adjust_value"] - b["issue_value"] - b["wastage_value"]
-        if not show_zero and all(not b[f] for f in ("opening_qty", "purchase_qty", "issue_qty", "wastage_qty", "return_qty", "adjust_qty")):
+        closing_qty = b["opening_qty"] + b["purchase_qty"] - b["preturn_qty"] + b["return_qty"] + b["adjust_qty"] - b["issue_qty"] - b["wastage_qty"]
+        closing_value = b["opening_value"] + b["purchase_value"] - b["preturn_value"] + b["return_value"] + b["adjust_value"] - b["issue_value"] - b["wastage_value"]
+        if not show_zero and all(not b[f] for f in ("opening_qty", "purchase_qty", "preturn_qty", "issue_qty", "wastage_qty", "return_qty", "adjust_qty")):
             continue
         rows.append({
             "sr": str(len(rows) + 1),
             "item": names.get(key, ""), "price": str(prices.get(key) or 0),
             "opening_qty": str(b["opening_qty"]), "opening_value": str(q2(b["opening_value"])),
             "purchase_qty": str(b["purchase_qty"]), "purchase_value": str(q2(b["purchase_value"])),
+            "preturn_qty": str(b["preturn_qty"]), "preturn_value": str(q2(b["preturn_value"])),
             "issue_qty": str(b["issue_qty"]), "issue_value": str(q2(b["issue_value"])),
             "wastage_qty": str(b["wastage_qty"]), "wastage_value": str(q2(b["wastage_value"])),
             "return_qty": str(b["return_qty"]), "return_value": str(q2(b["return_value"])),
             "adjust_qty": str(b["adjust_qty"]), "adjust_value": str(q2(b["adjust_value"])),
             "closing_qty": str(closing_qty), "closing_value": str(q2(closing_value)),
         })
-    groups = ("opening", "purchase", "issue", "wastage", "return", "adjust", "closing")
+    groups = ("opening", "purchase", "preturn", "issue", "wastage", "return", "adjust", "closing")
     totals = {f"{g}_{k}": str(q2(sum(Decimal(r[f"{g}_{k}"]) for r in rows))) for g in groups for k in ("qty", "value")}
     qty_price = ["Stock Qty", "Stock Price"]
     # the cards (owner, 2 Dec 2026: "value in cards is wrong" — all seven read "Stock Price"): each named for its column
     # group, its value in rupees and its quantity under it
-    names = {"opening": "Opening", "purchase": "Purchase", "issue": "Issuance", "wastage": "Wastage", "return": "Return", "adjust": "Adjustment", "closing": "Closing"}
-    tones = {"purchase": "success", "issue": "info", "wastage": "danger", "return": "purple", "adjust": "secondary"}
+    names = {"opening": "Opening", "purchase": "Purchase", "preturn": "Purchase Return", "issue": "Issuance", "wastage": "Wastage", "return": "Return", "adjust": "Adjustment", "closing": "Closing"}
+    tones = {"purchase": "success", "preturn": "warning", "issue": "info", "wastage": "danger", "return": "purple", "adjust": "secondary"}
     summary = [{"label": names[g], "value": totals[f"{g}_value"], "sub": f"{Decimal(totals[f'{g}_qty']).normalize():,f} pcs", "tone": tones.get(g, "primary")} for g in groups]
     return {
         "summary": summary,
-        "columns": ["sr", "item", "price", "opening_qty", "opening_value", "purchase_qty", "purchase_value",
+        "columns": ["sr", "item", "price", "opening_qty", "opening_value", "purchase_qty", "purchase_value", "preturn_qty", "preturn_value",
                     "issue_qty", "issue_value", "wastage_qty", "wastage_value", "return_qty", "return_value",
                     "adjust_qty", "adjust_value", "closing_qty", "closing_value"],
         # the two-row heading the owner wants: group names over Stock Qty / Stock Price pairs
         "header_groups": [{"label": "", "span": 1}, {"label": "", "span": 1}, {"label": "", "span": 1},
-                          {"label": "Opening", "span": 2}, {"label": "Purchase", "span": 2},
+                          {"label": "Opening", "span": 2}, {"label": "Purchase", "span": 2}, {"label": "Purchase Return", "span": 2},
                           {"label": "Issuance", "span": 2}, {"label": "Wastage", "span": 2},
                           {"label": "Return", "span": 2}, {"label": "Adjustment", "span": 2},
                           {"label": "Closing", "span": 2}],
         "text_columns": ["sr"],
         "column_labels": {"sr": "Sr No", "item": "Items", "price": "Price",
-                          **{f"{g}_qty": qty_price[0] for g in ("opening", "purchase", "issue", "wastage", "return", "adjust", "closing")},
-                          **{f"{g}_value": qty_price[1] for g in ("opening", "purchase", "issue", "wastage", "return", "adjust", "closing")}},
+                          **{f"{g}_qty": qty_price[0] for g in groups},
+                          **{f"{g}_value": qty_price[1] for g in groups}},
         # the reference design tints movement quantities: in green, out red, closing bold
-        "column_styles": {"purchase_qty": "success", "issue_qty": "danger", "wastage_qty": "danger",
+        "column_styles": {"purchase_qty": "success", "preturn_qty": "danger", "issue_qty": "danger", "wastage_qty": "danger",
                           "return_qty": "danger", "closing_qty": "bold", "closing_value": "bold"},
         "rows": rows, "totals": totals,
     }

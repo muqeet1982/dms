@@ -25,7 +25,7 @@ def test_the_cards_are_named_and_carry_value_and_quantity(api, tenant):
     r = api.get("/api/v1/reports/stock_report", {"date_from": today, "date_to": today})
     assert r.status_code == 200, r.content
     cards = {c["label"]: c for c in r.data["summary"]}
-    assert list(cards) == ["Opening", "Purchase", "Issuance", "Wastage", "Return", "Adjustment", "Closing"]
+    assert list(cards) == ["Opening", "Purchase", "Purchase Return", "Issuance", "Wastage", "Return", "Adjustment", "Closing"]
     row = next(x for x in r.data["rows"] if D(x["purchase_qty"]) >= 10)
     assert D(cards["Purchase"]["value"]) >= D("500") and "pcs" in cards["Purchase"]["sub"]
     assert D(cards["Closing"]["value"]) == sum(D(x["closing_value"]) for x in r.data["rows"])
