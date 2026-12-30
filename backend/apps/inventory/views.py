@@ -453,6 +453,7 @@ class StockCountViewSet(DocumentViewSet):
         "finish": "inventory.change_count",
         "reopen": "inventory.change_count",
         "restart": "inventory.change_count",
+        "stock": "inventory.view_count",
     })
     filterset_fields = ["status", "warehouse", "type", "mode"]
     search_fields = ["number"]
@@ -472,7 +473,27 @@ class StockCountViewSet(DocumentViewSet):
 
     def perform_create(self, serializer):
         d = serializer.validated_data
-        serializer.instance = CountService.open(warehouse=d["warehouse"], type=d.get("type", "full"), scope=d.get("scope"), tolerance_pct=d.get("tolerance_pct"), notes=d.get("notes", ""), mode=d.get("mode", ""))
+        self._owner_only_qty(d)
+        serializer.instance = CountService.open(warehouse=d["warehouse"], type=d.get("type", "full"), scope=d.get("scope"), tolerance_pct=d.get("tolerance_pct"), notes=d.get("notes", ""), mode=d.get("mode", ""), show_qty=d.get("show_qty", False))
+
+    def _owner_only_qty(self, data):
+        """Show Qty While Counting: only the owner turns it on (owner, 30 Dec 2026)."""
+        m = getattr(self.request, "membership", None)
+        if data.get("show_qty") and not (m is not None and m.is_owner):
+            raise DomainError("Only the owner can turn on Show Qty While Counting.", code="owner_only", status_code=403)
+
+    def perform_update(self, serializer):
+        self._owner_only_qty(serializer.validated_data)
+        super().perform_update(serializer)
+
+    @action(detail=True, methods=["get"])
+    def stock(self, request, pk=None):
+        """The software's Qty of every item in the count's warehouse — only on a count with Show Qty While Counting on."""
+        c = self.get_object()
+        if not c.show_qty:
+            raise DomainError("This count does not show the Qty while counting.", code="qty_hidden", status_code=403)
+        rows = StockLevel.objects.filter(warehouse=c.warehouse).values("variant_id").annotate(q=Sum("qty_on_hand"))
+        return Response({str(r["variant_id"]): str(r["q"] or 0) for r in rows})
 
     @action(detail=True, methods=["post"])
     def entries(self, request, pk=None):

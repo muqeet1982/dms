@@ -211,7 +211,7 @@ class StockCountSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = StockCount
-        fields = ["id", "number", "warehouse", "warehouse_name", "type", "mode", "mode_label", "status", "scope", "started_by_name", "posted_by", "posted_at", "finished_at", "finished_by_name",
+        fields = ["id", "number", "warehouse", "warehouse_name", "type", "mode", "mode_label", "show_qty", "status", "scope", "started_by_name", "posted_by", "posted_at", "finished_at", "finished_by_name",
                   "tolerance_pct", "adjustment", "adjustment_number", "adjustment_increase", "adjustment_increase_number", "notes", "lines", "progress", "counted", "result", "created_at"]
         read_only_fields = ["id", "number", "status", "posted_by", "posted_at", "finished_at", "adjustment", "adjustment_increase", "created_at"]
 

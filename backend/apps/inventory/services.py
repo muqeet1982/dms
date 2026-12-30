@@ -636,15 +636,15 @@ class AdjustmentService:
 class CountService:
     @staticmethod
     @transaction.atomic
-    def open(*, warehouse, type="full", scope=None, tolerance_pct=None, notes="", mode=""):
+    def open(*, warehouse, type="full", scope=None, tolerance_pct=None, notes="", mode="", show_qty=False):
         tenant = get_current_tenant()
-        count = StockCount.objects.create(number=next_number("stock_count"), warehouse=warehouse, type=type, scope=scope or {}, started_by=get_current_user(), tolerance_pct=tolerance_pct if tolerance_pct is not None else Decimal(str(tenant.setting("count_tolerance_pct") or 2)), notes=notes, mode=mode or "")
+        count = StockCount.objects.create(number=next_number("stock_count"), warehouse=warehouse, type=type, scope=scope or {}, started_by=get_current_user(), tolerance_pct=tolerance_pct if tolerance_pct is not None else Decimal(str(tenant.setting("count_tolerance_pct") or 2)), notes=notes, mode=mode or "", show_qty=bool(show_qty))
         if count.mode:
             # a scanned count (30 Dec 2026) takes no copy of the stock at the start: each item's Qty is read when it
             # is counted, and the lines are made when the count is finished
             count.status = "counting"
             count.save(update_fields=["status"])
-            AuditService.log("count.opened", count, after={"mode": count.mode})
+            AuditService.log("count.opened", count, after={"mode": count.mode, "show_qty": count.show_qty})
             return count
         levels = StockLevel.objects.filter(warehouse=warehouse).select_related("variant", "variant__product")
         scope = scope or {}

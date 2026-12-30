@@ -131,3 +131,27 @@ def test_scan_and_type_qty(api, tenant):
     lst = api.get("/api/v1/inventory/counts").data
     row = next(x for x in (lst["results"] if isinstance(lst, dict) else lst) if x["id"] == cid)
     assert row["mode_label"] == "Scan And Type Qty" and D(row["pieces"]) == 100 and "lines" not in row
+
+
+def test_show_qty_while_counting_is_the_owners_switch(api, tenant):
+    """Owner, 30 Dec 2026: counting blind by default; the owner may start a count that shows the software's Qty."""
+    from .conftest import seed_basic
+    from .test_report_access import _client_with
+
+    wh, _sup, v, _c = seed_basic(tenant)
+    blind = api.post("/api/v1/inventory/counts", {"warehouse": str(wh.pk), "mode": "each"}, format="json").data
+    assert blind["show_qty"] is False
+    assert api.get(f"/api/v1/inventory/counts/{blind['id']}/stock").status_code == 403, "a blind count never sends the Qty"
+
+    shown = api.post("/api/v1/inventory/counts", {"warehouse": str(wh.pk), "mode": "each", "show_qty": True}, format="json")
+    assert shown.status_code == 201 and shown.data["show_qty"] is True
+    qtys = api.get(f"/api/v1/inventory/counts/{shown.data['id']}/stock").data
+    assert D(qtys[str(v.pk)]) == 100
+
+    counter = _client_with(api, tenant, "counter@probe.pk", ["inventory.view_count", "inventory.add_count", "inventory.change_count"])
+    refused = counter.post("/api/v1/inventory/counts", {"warehouse": str(wh.pk), "mode": "each", "show_qty": True}, format="json")
+    assert refused.status_code == 403 and refused.data["type"] == "owner_only"
+    mine = counter.post("/api/v1/inventory/counts", {"warehouse": str(wh.pk), "mode": "each"}, format="json")
+    assert mine.status_code == 201, mine.content
+    assert counter.patch(f"/api/v1/inventory/counts/{mine.data['id']}", {"show_qty": True}, format="json").status_code == 403
+    assert counter.get(f"/api/v1/inventory/counts/{mine.data['id']}/stock").status_code == 403

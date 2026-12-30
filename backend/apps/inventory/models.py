@@ -224,6 +224,9 @@ class StockCount(DocumentModel):
     warehouse = models.ForeignKey(Warehouse, on_delete=models.PROTECT, related_name="counts")
     type = models.CharField(max_length=10, choices=TYPES, default="full")
     mode = models.CharField(max_length=6, choices=MODES, blank=True, default="")
+    # the software's Qty beside each item while counting — off unless the owner turns it on (owner, 30 Dec 2026: counting
+    # blind is the honest count; he may want to see it when he counts himself)
+    show_qty = models.BooleanField(default=False)
     status = models.CharField(max_length=10, choices=STATUS, default="open", db_index=True)
     finished_at = models.DateTimeField(null=True, blank=True)
     finished_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
