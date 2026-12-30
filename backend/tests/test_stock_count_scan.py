@@ -106,6 +106,8 @@ def test_scans_are_saved_once_and_the_result_says_lower_extra_and_not_counted(ap
 
     # cancel, then delete
     assert api.post(f"/api/v1/inventory/counts/{cid}/cancel", {}, format="json").data["status"] == "cancelled"
+    # Reset brings a cancelled count back, from 0 (the list's Reset button)
+    assert api.post(f"/api/v1/inventory/counts/{cid}/restart", {}, format="json").data["status"] == "counting"
     assert api.delete(f"/api/v1/inventory/counts/{cid}").status_code == 204
     assert api.get(f"/api/v1/inventory/counts/{cid}").status_code == 404
     with tenant_context(tenant, tenant.owner):

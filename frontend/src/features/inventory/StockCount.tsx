@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { api } from "@/api/client";
-import { boxes, datetime, qty } from "@/lib/format";
+import { boxes, datetime, labelCase, qty } from "@/lib/format";
 import { useAction, useDoc, useWarehouses } from "@/lib/hooks";
 import { pageRights, usePage } from "@/lib/perms";
 import { useScanListener } from "@/lib/scan";
@@ -41,18 +41,56 @@ const resultLink = (id: string, show?: string) => `/app/reports/${RESULT}?${new 
 
 // ------------------------------------------------------------------------------------------------------------ list
 export function CountsPage() {
+  const page = usePage("counts");
+  const qc = useQueryClient();
+  const [del, setDel] = useState<any>(null);
+  const [reset, setReset] = useState<any>(null);
+  const [deleting, setDeleting] = useState(false);
+  const startAgain = async () => {
+    if (!reset || deleting) return;
+    setDeleting(true);
+    try {
+      await api.post(`${BASE}/${reset.id}/restart`, {});
+      try { localStorage.removeItem(`stock-count:${reset.id}`); } catch { /* nothing kept */ }
+      qc.invalidateQueries({ queryKey: ["list", BASE] });
+      qc.invalidateQueries({ queryKey: ["doc", BASE, reset.id] });
+      toast.success(`${reset.number} started again from 0`);
+      setReset(null);
+    } catch (e: any) { toast.error(e.message); } finally { setDeleting(false); }
+  };
+  const remove = async () => {
+    if (!del || deleting) return;
+    setDeleting(true);
+    try {
+      await api.delete(`${BASE}/${del.id}`);
+      try { localStorage.removeItem(`stock-count:${del.id}`); } catch { /* nothing kept */ }
+      qc.invalidateQueries({ queryKey: ["list", BASE] });
+      toast.success(`${del.number} deleted`);
+      setDel(null);
+    } catch (e: any) { toast.error(e.message); } finally { setDeleting(false); }
+  };
   const cols: Column<any>[] = [
     { key: "number", header: "Count #", render: (c) => <span className="fw-semibold text-dark">{c.number}</span> },
     { key: "warehouse_name", header: "Warehouse" },
     { key: "mode_label", header: "Way", render: (c) => c.mode_label || "—" },
-    { key: "products", header: "Products Counted", num: true, render: (c) => qty(c.products) },
-    { key: "pieces", header: "Pieces Counted", num: true, render: (c) => qty(c.pieces) },
-    { key: "started_by_name", header: "Started By" },
-    { key: "created_at", header: "Started", render: (c) => datetime(c.created_at) },
-    { key: "finished_at", header: "Finished", render: (c) => (c.finished_at ? datetime(c.finished_at) : "—") },
-    { key: "status", header: "Status", render: (c) => <StatusBadge status={c.status} /> },
+    { key: "products", header: "Products", num: true, render: (c) => qty(c.products) },
+    { key: "pieces", header: "Pieces", num: true, render: (c) => qty(c.pieces) },
+    { key: "created_at", header: "Started", fields: ["created_at", "started_by_name"], render: (c) => <>{datetime(c.created_at)}<div className="text-muted fs-11">{c.started_by_name}</div></> },
+    { key: "status", header: "Status", fields: ["status", "finished_at"], render: (c) => <><StatusBadge status={c.status} />{c.finished_at && <div className="text-muted fs-11 mt-1">{datetime(c.finished_at)}</div>}</> },
   ];
-  return <ListPage title="Stock Counts" crumbs={[{ label: "Stock", to: "/app/inventory/stock" }, { label: "Stock Counts" }]} endpoint={BASE} columns={cols} rowLink={(c) => `/app/inventory/counts/${c.id}`} page="counts" createTo="/app/inventory/counts/new" createLabel="Start Stock Count" defaultOrdering="-created_at" />;
+  // a delete button on each row (owner, 30 Dec 2026); a count posted to stock as an adjustment has none
+  // and Reset beside it: the count starts again from 0
+  if (page.delete || page.edit) cols.push({ key: "actions", header: "", className: "no-row-click text-end text-nowrap", render: (c) => (c.status === "posted" ? null : <div className="d-inline-flex gap-1">
+    {page.edit && <button className="btn btn-sm btn-outline-secondary py-0" title={`Reset ${c.number}`} onClick={(e) => { e.stopPropagation(); setReset(c); }}><i className="ti ti-refresh me-1" />Reset</button>}
+    {page.delete && <button className="btn btn-sm btn-outline-danger py-0" title={`Delete ${c.number}`} onClick={(e) => { e.stopPropagation(); setDel(c); }}><i className="ti ti-trash me-1" />Delete</button>}
+  </div>) });
+  return (
+    <>
+      <ListPage title="Stock Counts" crumbs={[{ label: "Stock", to: "/app/inventory/stock" }, { label: "Stock Counts" }]} endpoint={BASE} columns={cols} rowLink={(c) => `/app/inventory/counts/${c.id}`} page="counts" createTo="/app/inventory/counts/new" createLabel="Start Stock Count" defaultOrdering="-created_at" />
+      <ConfirmDialog open={!!reset} danger title={`Reset ${reset?.number || ""}?`} message={`Every scan on ${reset?.number || ""} is cleared and the count starts again from 0.`} confirmText="Reset" loading={deleting} onConfirm={startAgain} onClose={() => setReset(null)} />
+      <ConfirmDialog open={!!del} danger title={`Delete ${del?.number || ""}?`} message={`${del?.number || ""} and all its scans are deleted. Stock does not change.`} confirmText="Delete" loading={deleting} onConfirm={remove} onClose={() => setDel(null)} />
+    </>
+  );
 }
 
 // ----------------------------------------------------------------------------------------------------------- start
@@ -147,26 +185,29 @@ export function CountDetailPage() {
   return (
     <>
       <PageHeader title={c.number} badge={<StatusBadge status={c.status} />} crumbs={[{ label: "Stock Counts", to: "/app/inventory/counts" }, { label: c.number }]}
-        actions={<>
+        actions={<div className="d-flex flex-wrap gap-2 align-items-center">
           {finished && <Link className="btn btn-primary" to={resultLink(c.id)}><i className="ti ti-list-check me-1" />See Result</Link>}
-          {finished && mayExport && <><button className="btn btn-outline-secondary" onClick={print}><i className="ti ti-printer me-1" />Print</button><button className="btn btn-outline-secondary" onClick={() => file("pdf")}><i className="ti ti-file-type-pdf me-1" />PDF</button><button className="btn btn-outline-success" onClick={() => file("xlsx")}><i className="ti ti-file-type-xls me-1" />Excel</button></>}
-          {counting && c.mode && counts.edit && <button className="btn btn-success" disabled={!!busy} onClick={() => setAsk("finish")}><i className="ti ti-flag-check me-1" />Finish Count</button>}
+          {finished && mayExport && <div className="btn-group"><button className="btn btn-outline-secondary" onClick={print}><i className="ti ti-printer me-1" />Print</button><button className="btn btn-outline-secondary" onClick={() => file("pdf")}><i className="ti ti-file-type-pdf me-1" />PDF</button><button className="btn btn-outline-secondary" onClick={() => file("xlsx")}><i className="ti ti-file-type-xls me-1" />Excel</button></div>}
+          {counting && c.mode && counts.edit && <button className="btn btn-success btn-lg px-4" disabled={!!busy} onClick={() => setAsk("finish")}><i className="ti ti-flag-check me-1" />Finish Count</button>}
           {finished && counts.edit && <button className="btn btn-outline-primary" disabled={!!busy} onClick={() => setAsk("reopen")}><i className="ti ti-scan me-1" />Continue Counting</button>}
-          {(counting || finished) && c.mode && counts.edit && <button className="btn btn-outline-warning" disabled={!!busy} onClick={() => setAsk("restart")}><i className="ti ti-refresh me-1" />Start Again</button>}
-          {(counting || finished) && counts.delete && <button className="btn btn-outline-danger" disabled={!!busy} onClick={() => setAsk("cancel")}><i className="ti ti-x me-1" />Cancel Count</button>}
-          {c.status !== "posted" && counts.delete && <button className="btn btn-outline-danger" disabled={!!busy} onClick={() => setAsk("delete")}><i className="ti ti-trash me-1" />Delete</button>}
-        </>} />
+          {c.status !== "posted" && (counts.edit || counts.delete) && <div className="btn-group">
+            {c.status !== "posted" && counts.edit && <button className="btn btn-outline-secondary" disabled={!!busy} onClick={() => setAsk("restart")}><i className="ti ti-refresh me-1" />Start Again</button>}
+            {(counting || finished) && counts.delete && <button className="btn btn-outline-secondary" disabled={!!busy} onClick={() => setAsk("cancel")}><i className="ti ti-ban me-1" />Cancel Count</button>}
+            {c.status !== "posted" && counts.delete && <button className="btn btn-outline-danger" disabled={!!busy} onClick={() => setAsk("delete")}><i className="ti ti-trash me-1" />Delete</button>}
+          </div>}
+        </div>} />
 
-      <div className="row g-3 mb-3">
-        <div className="col-6 col-md-3"><StatCard label="Warehouse" value={c.warehouse_name} icon="ti-building-warehouse" color="primary" sub={c.notes || undefined} /></div>
-        <div className="col-6 col-md-3"><StatCard label="How To Count" value={c.mode_label || "—"} icon={c.mode === "each" ? "ti-scan" : "ti-keyboard"} color="info" /></div>
-        <div className="col-6 col-md-3"><StatCard label="Started" value={datetime(c.created_at)} icon="ti-clock" color="secondary" sub={c.started_by_name} /></div>
-        <div className="col-6 col-md-3"><StatCard label={finished ? "Finished" : "Status"} value={finished ? datetime(c.finished_at) : <StatusBadge status={c.status} />} icon="ti-flag" color="secondary" sub={finished ? c.finished_by_name : undefined} /></div>
-      </div>
+      <div className="card mb-3"><div className="card-body py-3"><div className="row g-3 align-items-center">
+        <Fact icon="ti-building-warehouse" tone="primary" label="Warehouse" value={c.warehouse_name} sub={c.notes} />
+        <Fact icon={c.mode === "each" ? "ti-scan" : "ti-keyboard"} tone="info" label="How To Count" value={c.mode_label || "—"} />
+        <Fact icon="ti-clock" tone="secondary" label="Started" value={datetime(c.created_at)} sub={c.started_by_name} />
+        {finished ? <Fact icon="ti-flag-check" tone="success" label="Finished" value={datetime(c.finished_at)} sub={c.finished_by_name} />
+          : <Fact icon="ti-progress" tone="success" label="Status" value={labelCase(String(c.status))} />}
+      </div></div></div>
 
       {finished && <div className="row g-3 mb-3">
         {(Object.keys(SHOW) as (keyof typeof SHOW)[]).map((k) => (
-          <div className="col-6 col-md-3" key={k}><StatCard to={resultLink(c.id, SHOW[k])} label={SHOW[k]} value={qty(res[k]?.qty || 0)} sub={`${res[k]?.products || 0} product${res[k]?.products === 1 ? "" : "s"}`}
+          <div className="col-6 col-lg-3" key={k}><StatCard compact to={resultLink(c.id, SHOW[k])} label={SHOW[k]} value={qty(res[k]?.qty || 0)} sub={`${res[k]?.products || 0} product${res[k]?.products === 1 ? "" : "s"}`}
             icon={k === "lower" ? "ti-arrow-down" : k === "extra" ? "ti-arrow-up" : k === "not_counted" ? "ti-question-mark" : "ti-check"} color={k === "lower" ? "danger" : k === "extra" ? "warning" : k === "not_counted" ? "secondary" : "success"} /></div>
         ))}
       </div>}
@@ -174,6 +215,7 @@ export function CountDetailPage() {
       {counting && !c.mode && counts.edit && <PickWay count={c} />}
       {counting && c.mode && <Counter count={c} canEdit={counts.edit} handle={counter} />}
       {!counting && c.mode && <CountedList rows={(c.counted || []).map((r: any) => ({ ...r, qty: Number(r.qty) }))} />}
+      {!counting && !c.mode && <div className="card"><div className="card-body text-muted text-center py-5">Nothing was counted on {c.number}.</div></div>}
 
       <ConfirmDialog open={ask === "finish"} title={`Finish ${c.number}?`} message="The count closes and the result opens: what is lower than Qty, what is extra and what was not counted. Stock does not change." confirmText="Finish Count" loading={busy === "finish"} onConfirm={finish} onClose={() => setAsk("")} />
       <ConfirmDialog open={ask === "restart"} danger title={`Start ${c.number} again?`} message={`Every scan on ${c.number} is cleared and the count starts from 0.`} confirmText="Start Again" loading={busy === "restart"} onConfirm={restart} onClose={() => setAsk("")} />
@@ -184,13 +226,25 @@ export function CountDetailPage() {
   );
 }
 
+/** One fact in the strip at the top of a count: an icon, a label, the value and a line under it. */
+function Fact({ icon, tone, label, value, sub }: { icon: string; tone: string; label: string; value: React.ReactNode; sub?: React.ReactNode }) {
+  return (
+    <div className="col-6 col-lg-3">
+      <div className="d-flex align-items-center gap-3">
+        <div className={`rounded bg-${tone} text-white d-flex align-items-center justify-content-center flex-shrink-0`} style={{ width: 40, height: 40 }}><i className={`ti ${icon} fs-20`} /></div>
+        <div className="min-w-0"><div className="fs-12 text-muted">{label}</div><div className="fw-semibold text-dark text-truncate">{value}</div>{sub ? <div className="fs-12 text-muted text-truncate">{sub}</div> : null}</div>
+      </div>
+    </div>
+  );
+}
+
 /** A count opened before 30 Dec 2026 has no way set: pick one to count on it. */
 function PickWay({ count }: { count: any }) {
   const qc = useQueryClient();
   const pick = async (mode: string) => {
     try { await api.patch(`${BASE}/${count.id}`, { mode }); qc.invalidateQueries({ queryKey: ["doc", BASE, count.id] }); } catch (e: any) { toast.error(e.message); }
   };
-  return <div className="card"><div className="card-body"><label className="form-label">How To Count</label><div className="row g-3">{WAYS.map((w) => <div className="col-md-6" key={w.key}><button type="button" className="btn btn-outline-primary w-100 py-4" onClick={() => pick(w.key)}><i className={`ti ${w.icon} d-block mb-2`} style={{ fontSize: 36 }} /><span className="fs-16 fw-semibold">{w.label}</span></button></div>)}</div></div></div>;
+  return <div className="card"><div className="card-body"><h5 className="mb-3">How To Count</h5><div className="row g-3">{WAYS.map((w) => <div className="col-md-6" key={w.key}><button type="button" className="btn btn-outline-primary border-2 w-100 py-4" onClick={() => pick(w.key)}><i className={`ti ${w.icon} d-block mb-2`} style={{ fontSize: 40 }} /><span className="fs-16 fw-semibold">{w.label}</span></button></div>)}</div></div></div>;
 }
 
 // --------------------------------------------------------------------------------------------------------- counter
@@ -232,6 +286,7 @@ function Counter({ count, canEdit, handle }: { count: any; canEdit: boolean; han
   const [form, setForm] = useState({ boxes: "", pieces: "" });
   const [unknown, setUnknown] = useState<string[]>([]);
   const [camera, setCamera] = useState(false);
+  const [focused, setFocused] = useState(true);
   const [fix, setFix] = useState<{ item: Item; now: number } | null>(null);
   const scanBox = useRef<HTMLInputElement>(null);
   const piecesBox = useRef<HTMLInputElement>(null);
@@ -432,80 +487,92 @@ function Counter({ count, canEdit, handle }: { count: any; canEdit: boolean; han
       if (ia !== -1 || ib !== -1) return (ia === -1 ? 1e9 : ia) - (ib === -1 ? 1e9 : ib);
       return String(b.at || "").localeCompare(String(a.at || ""));
     });
-  const pieces = rows.reduce((n, r) => n + r.qty, 0);
   const waiting = pending.current.length;
 
+  const ready = focused && canEdit && (each || !current);
   return (
-    <>
-      <div className="row g-3 mb-3">
-        <div className="col-md-7">
-          <div className="card h-100 mb-0"><div className="card-body">
-            <div className="d-flex align-items-center justify-content-between mb-2">
-              <label className="form-label mb-0 fw-semibold">{each ? "Scan Each Piece" : "Scan, Then Type Qty"}</label>
-              <span className={`badge ${sync === "offline" ? "bg-danger" : waiting ? "bg-info" : "bg-success"}`} title={syncError}>{sync === "offline" ? `Not Saved: ${waiting} — Retrying` : waiting ? `Saving ${waiting}…` : "All Saved"}</span>
-            </div>
-            <div className="input-group input-group-lg mb-2">
-              <span className="input-group-text"><i className="ti ti-barcode" /></span>
-              <input ref={scanBox} className="form-control" autoFocus disabled={!canEdit || (!each && !!current)} placeholder="Scan Barcode Or QR" autoComplete="off"
+    <div className="row g-3">
+      <div className="col-lg-5">
+        <div className="card mb-0 position-sticky" style={{ top: 76 }}>
+          <div className="card-header d-flex align-items-center justify-content-between py-2">
+            <span className="fw-semibold"><i className={`ti ${each ? "ti-scan" : "ti-keyboard"} me-2 text-primary`} />{each ? "Scan Each Piece" : "Scan And Type Qty"}</span>
+            <span className={`badge rounded-pill ${sync === "offline" ? "bg-danger" : waiting ? "bg-info" : "bg-success"}`} title={syncError}><i className={`ti ${sync === "offline" ? "ti-wifi-off" : waiting ? "ti-loader-2" : "ti-cloud-check"} me-1`} />{sync === "offline" ? `Not Saved: ${waiting} — Retrying` : waiting ? `Saving ${waiting}…` : "All Saved"}</span>
+          </div>
+          <div className="card-body">
+            <div className={`input-group input-group-lg mb-1 ${ready ? "shadow-sm" : ""}`}>
+              <span className={`input-group-text ${ready ? "bg-success text-white border-success" : ""}`}><i className="ti ti-barcode" /></span>
+              <input ref={scanBox} className={`form-control fw-semibold ${ready ? "border-success" : ""}`} autoFocus disabled={!canEdit || (!each && !!current)} placeholder="Scan Barcode Or QR" autoComplete="off"
+                onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
                 onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); const v = e.currentTarget.value; e.currentTarget.value = ""; onCode(v); } }} />
               <button className={`btn ${camera ? "btn-primary" : "btn-outline-primary"}`} type="button" title="Camera" onClick={() => setCamera(!camera)}><i className="ti ti-camera" /></button>
+            </div>
+            <div className={`fs-12 mb-3 ${ready ? "text-success" : "text-muted"}`} role={ready ? undefined : "button"} onClick={() => !ready && focusScan()}>
+              <i className={`ti ${ready ? "ti-circle-filled" : "ti-circle"} me-1`} style={{ fontSize: 9 }} />{ready ? "Ready To Scan" : !each && current ? "Type The Qty" : "Click Here To Scan"}
             </div>
             {camera && <Camera onRead={onCamera} onClose={() => setCamera(false)} />}
 
             {!each && current && (
-              <div className="border border-primary rounded p-3 mb-2 bg-primary-subtle">
-                <div className="fs-18 fw-bold">{current.name}</div>
-                <div className="text-muted fs-12 mb-2">{current.item_code && `Item Code: ${current.item_code}`}{current.packing > 1 && ` · Box of ${current.packing}`}{total(current.variant) > 0 && <span className="text-dark fw-semibold"> · Already Counted: {qty(total(current.variant))}</span>}</div>
+              <div className="rounded p-3 mb-3 border border-2 border-primary bg-white shadow-sm">
+                <div className="fs-18 fw-bold text-dark">{current.name}</div>
+                <div className="text-muted fs-12 mb-3">{[current.item_code && `Item Code: ${current.item_code}`, current.packing > 1 && `Box of ${current.packing}`].filter(Boolean).join(" · ")}{total(current.variant) > 0 && <span className="badge bg-warning-subtle text-dark ms-2">Already Counted: {qty(total(current.variant))}</span>}</div>
                 <div className="d-flex gap-2 align-items-end flex-wrap">
-                  {current.packing > 1 && <div><label className="form-label fs-12 mb-1">Boxes</label><input ref={boxesBox} className="form-control form-control-lg" style={{ width: 120 }} inputMode="numeric" value={form.boxes} onChange={(e) => setForm({ ...form, boxes: e.target.value })} onKeyDown={(e) => keyIn(e, piecesBox)} /></div>}
-                  <div><label className="form-label fs-12 mb-1">{current.packing > 1 ? "Loose Pieces" : "Qty"}</label><input ref={piecesBox} className="form-control form-control-lg" style={{ width: 120 }} inputMode="numeric" value={form.pieces} onChange={(e) => setForm({ ...form, pieces: e.target.value })} onKeyDown={(e) => keyIn(e)} /></div>
-                  <button className="btn btn-primary btn-lg" onClick={saveQty}>Save</button>
+                  {current.packing > 1 && <div><label className="form-label fs-12 mb-1">Boxes</label><input ref={boxesBox} className="form-control form-control-lg text-center fw-bold" style={{ width: 110 }} inputMode="numeric" value={form.boxes} onChange={(e) => setForm({ ...form, boxes: e.target.value })} onKeyDown={(e) => keyIn(e, piecesBox)} /></div>}
+                  <div><label className="form-label fs-12 mb-1">{current.packing > 1 ? "Loose Pieces" : "Qty"}</label><input ref={piecesBox} className="form-control form-control-lg text-center fw-bold" style={{ width: 110 }} inputMode="numeric" value={form.pieces} onChange={(e) => setForm({ ...form, pieces: e.target.value })} onKeyDown={(e) => keyIn(e)} /></div>
+                  <button className="btn btn-primary btn-lg" onClick={saveQty}><i className="ti ti-check me-1" />Save</button>
                   <button className="btn btn-light btn-lg" onClick={() => { setCurrent(null); focusScan(); }}>Skip</button>
                 </div>
                 {(form.boxes || form.pieces) && <div className="mt-2 fs-13">Total: <b>{qty(Number(form.boxes || 0) * (current.packing > 1 ? current.packing : 1) + Number(form.pieces || 0))}</b>{total(current.variant) > 0 && <> · After Save: <b>{qty(total(current.variant) + Number(form.boxes || 0) * (current.packing > 1 ? current.packing : 1) + Number(form.pieces || 0))}</b></>}</div>}
               </div>
             )}
 
-            {last && (
-              <div className={`rounded p-3 mb-2 ${last.tone === "ok" ? "bg-success-subtle border border-success" : last.tone === "error" ? "bg-danger-subtle border border-danger" : last.tone === "double" ? "bg-warning-subtle border border-warning" : "bg-secondary-subtle border"}`}>
+            {last ? (
+              <div className={`rounded p-3 mb-3 border-start border-4 ${last.tone === "ok" ? "bg-success-subtle border-success" : last.tone === "error" ? "bg-danger-subtle border-danger" : last.tone === "double" ? "bg-warning-subtle border-warning" : "bg-light border-secondary"}`}>
+                <div className="fs-11 text-uppercase text-muted mb-1">{last.tone === "ok" ? "Last Scan" : last.tone === "error" ? "Not Counted" : last.tone === "double" ? "Ignored" : "Changed"}</div>
                 <div className="d-flex justify-content-between align-items-center gap-3">
-                  <div className="min-w-0"><div className={`fs-18 fw-bold text-truncate ${last.tone === "error" ? "text-danger" : ""}`}>{last.title}</div>{last.unit && <div className="fs-12 text-muted">{last.unit}</div>}</div>
-                  {last.add !== undefined && <div className="text-end flex-shrink-0"><div className={`fw-bold ${last.add > 0 ? "text-success" : "text-danger"}`} style={{ fontSize: 30, lineHeight: 1 }}>{last.add > 0 ? "+" : ""}{qty(last.add)}</div><div className="fs-13">Total: <b>{qty(last.total)}</b></div></div>}
+                  <div className="min-w-0"><div className={`fs-18 fw-bold ${last.tone === "error" ? "text-danger" : "text-dark"}`} style={{ wordBreak: "break-word" }}>{last.title}</div>{last.unit && <div className="fs-12 text-muted">{last.unit}</div>}</div>
+                  {last.add !== undefined && <div className="text-end flex-shrink-0"><div className={`fw-bold ${last.add > 0 ? "text-success" : "text-danger"}`} style={{ fontSize: 34, lineHeight: 1 }}>{last.add > 0 ? "+" : ""}{qty(last.add)}</div><div className="fs-13 mt-1">Total <b className="fs-16">{qty(last.total)}</b></div></div>}
                 </div>
               </div>
-            )}
+            ) : !current && <div className="rounded p-4 mb-3 bg-light text-center text-muted"><i className="ti ti-scan d-block mb-1" style={{ fontSize: 34 }} />{rows.length ? "Scan The Next Item" : "Scan The First Item"}</div>}
 
-            <div className="d-flex gap-2 flex-wrap">
+            <div className="d-flex gap-2 flex-wrap align-items-center">
               {canEdit && <button className="btn btn-outline-secondary" disabled={!mine.current.length} onClick={undo}><i className="ti ti-arrow-back-up me-1" />Undo Last</button>}
-              {unknown.length > 0 && <div className="fs-12 text-danger align-self-center">Not Found: {unknown.join(", ")} <button className="btn btn-link btn-sm p-0 ms-1" onClick={() => setUnknown([])}>Clear</button></div>}
+              {unknown.length > 0 && <div className="fs-12"><span className="text-danger fw-semibold me-1">Not Found:</span>{unknown.map((u) => <span key={u} className="badge bg-danger-subtle text-danger me-1 font-monospace">{u}</span>)}<button className="btn btn-link btn-sm p-0" onClick={() => setUnknown([])}>Clear</button></div>}
             </div>
-          </div></div>
-        </div>
-        <div className="col-md-5">
-          <div className="row g-3">
-            <div className="col-6"><StatCard label="Products Counted" value={rows.length} icon="ti-packages" color="primary" /></div>
-            <div className="col-6"><StatCard label="Pieces Counted" value={qty(pieces)} icon="ti-box" color="success" /></div>
           </div>
         </div>
       </div>
-
-      <CountedList rows={rows} onFix={canEdit ? (r) => setFix({ item: r, now: r.qty }) : undefined} />
+      <div className="col-lg-7">
+        <CountedList rows={rows} highlight={touched.current[0]} onFix={canEdit ? (r) => setFix({ item: r, now: r.qty }) : undefined} />
+      </div>
       {fix && <FixQty item={fix.item} now={fix.now} onClose={() => { setFix(null); focusScan(); }} onSave={(n) => { const d = n - fix.now; if (d) { add(fix.item, d, "fix", "correction"); setLast({ tone: "undo", title: `Corrected: ${fix.item.name}`, add: d, total: n }); } setFix(null); focusScan(); }} />}
-    </>
+    </div>
   );
 }
 
-function CountedList({ rows, onFix }: { rows: (Item & { qty: number; at?: string; by?: string })[]; onFix?: (r: any) => void }) {
+function CountedList({ rows, onFix, highlight }: { rows: (Item & { qty: number; at?: string; by?: string })[]; onFix?: (r: any) => void; highlight?: string }) {
+  const [find, setFind] = useState("");
+  const f = find.trim().toLowerCase();
+  const shown = f ? rows.filter((r) => [r.name, r.item_code, r.upc].some((x) => String(x || "").toLowerCase().includes(f))) : rows;
+  const pieces = rows.reduce((n, r) => n + r.qty, 0);
   return (
-    <div className="card"><div className="card-body p-0"><div className="table-responsive"><table className="table table-sm align-middle mb-0 fs-13">
-      <thead className="table-light"><tr><th>Product Name</th><th className="num">Counted</th><th className="num">Boxes + Loose</th><th>Counted By</th>{onFix && <th />}</tr></thead>
-      <tbody>
-        {rows.map((r) => <tr key={r.variant}><td><span className="fw-semibold text-dark">{r.name}</span>{(r.item_code || r.upc) && <div className="text-muted fs-11">{[r.item_code && `Item Code: ${r.item_code}`, r.upc && `UPC: ${r.upc}`].filter(Boolean).join(" · ")}</div>}</td>
-          <td className="num fw-bold">{qty(r.qty)}</td><td className="num">{r.packing > 1 ? boxes(r.qty, r.packing) : "—"}</td><td className="fs-12 text-muted">{r.by || ""}</td>
-          {onFix && <td className="text-end"><button className="btn btn-sm btn-light" title="Correct Qty" onClick={() => onFix(r)}><i className="ti ti-pencil" /></button></td>}</tr>)}
-        {!rows.length && <tr><td colSpan={onFix ? 5 : 4} className="text-muted text-center py-4">Nothing counted yet</td></tr>}
-      </tbody>
-    </table></div></div></div>
+    <div className="card mb-0">
+      <div className="card-header d-flex flex-wrap gap-2 align-items-center justify-content-between py-2">
+        <div className="d-flex gap-2 align-items-center"><span className="fw-semibold me-1">Counted</span><span className="badge rounded-pill bg-primary-subtle text-primary">{rows.length} Product{rows.length === 1 ? "" : "s"}</span><span className="badge rounded-pill bg-success-subtle text-success">{qty(pieces)} Piece{pieces === 1 ? "" : "s"}</span></div>
+        {rows.length > 5 && <div className="input-group input-group-sm" style={{ maxWidth: 240 }}><span className="input-group-text"><i className="ti ti-search" /></span><input className="form-control" placeholder="Find Product" value={find} onChange={(e) => setFind(e.target.value)} /></div>}
+      </div>
+      <div style={{ maxHeight: "65vh", overflowY: "auto" }}>
+        <table className="table table-sm table-hover align-middle mb-0 fs-13">
+          <thead className="table-light" style={{ position: "sticky", top: 0, zIndex: 1 }}><tr><th className="ps-3">Product Name</th><th className="num">Counted</th><th className="num">Boxes + Loose</th><th>Counted By</th>{onFix && <th />}</tr></thead>
+          <tbody>
+            {shown.map((r) => <tr key={r.variant} className={r.variant === highlight ? "table-success" : ""}><td className="ps-3"><span className="fw-semibold text-dark">{r.name}</span>{(r.item_code || r.upc) && <div className="text-muted fs-11">{[r.item_code && `Item Code: ${r.item_code}`, r.upc && `UPC: ${r.upc}`].filter(Boolean).join(" · ")}</div>}</td>
+              <td className="num fw-bold fs-15">{qty(r.qty)}</td><td className="num text-muted">{r.packing > 1 ? boxes(r.qty, r.packing) : "—"}</td><td className="fs-12 text-muted">{r.by || ""}</td>
+              {onFix && <td className="text-end pe-3"><button className="btn btn-sm btn-light" title="Correct Qty" onClick={() => onFix(r)}><i className="ti ti-pencil" /></button></td>}</tr>)}
+            {!shown.length && <tr><td colSpan={onFix ? 5 : 4} className="text-muted text-center py-5"><i className="ti ti-list-search d-block mb-1" style={{ fontSize: 30 }} />{rows.length ? "No product matches" : "Nothing counted yet"}</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </div>
   );
 }
 

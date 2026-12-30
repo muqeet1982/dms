@@ -836,7 +836,8 @@ class ScanCountService:
     @transaction.atomic
     def restart(count):
         count = StockCount.objects.select_for_update().get(pk=count.pk)
-        if count.status not in ("counting", "finished") or not count.mode:
+        # any count not posted to stock starts again from 0, a cancelled one too (owner, 30 Dec 2026: "reset button")
+        if count.status not in ("counting", "finished", "cancelled", "open", "review"):
             raise DomainError(f"{count.number} cannot be started again.", status_code=409)
         cleared = count.entries.count()
         count.entries.all().delete()

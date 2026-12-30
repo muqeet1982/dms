@@ -456,6 +456,9 @@ class StockCountViewSet(DocumentViewSet):
     })
     filterset_fields = ["status", "warehouse", "type", "mode"]
     search_fields = ["number"]
+    # the list's files carry what the list shows (30 Dec 2026)
+    export_fields = ["number", "warehouse_name", "mode_label", "products", "pieces", "started_by_name", "created_at", "finished_at", "status"]
+    export_labels = {"number": "Count #", "warehouse_name": "Warehouse", "mode_label": "Way", "products": "Products", "pieces": "Pieces", "started_by_name": "Started By", "created_at": "Started", "finished_at": "Finished"}
     http_method_names = ["get", "post", "patch", "delete", "head", "options"]
 
     def perform_destroy(self, instance):
