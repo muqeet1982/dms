@@ -85,7 +85,7 @@ def test_scans_are_saved_once_and_the_result_says_lower_extra_and_not_counted(ap
     assert rows["Count Item 2"]["result"] == "Not Counted" and rows["Count Item 2"]["counted_qty"] == ""
     seven = rows["Colour 7.1"]
     assert seven["result"] == "Matched" and D(seven["system_qty"]) == 100 and "After counting: -5" in seven["note"] and "Qty now 95" in seven["note"]
-    assert [x["result"] for x in rep.data["rows"]] == ["Lower Than Qty", "Extra", "Not Counted", "Matched"]
+    assert [x["result"] for x in rep.data["rows"]] == ["Extra", "Lower Than Qty", "Not Counted", "Matched"], "extra, then less, then match"
     assert [c["label"] for c in rep.data["summary"]] == ["Lower Than Qty", "Extra", "Not Counted", "Matched"]
     only = api.get("/api/v1/reports/stock_count_result", {"count": cid, "show": "Extra"}).data["rows"]
     assert [x["name"] for x in only] == ["Count Item 1"]

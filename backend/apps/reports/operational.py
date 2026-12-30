@@ -1409,8 +1409,9 @@ def stock_count_result(count=None, show=None, **_):
                      "awaiting": str(l.awaiting_qty or Z), "value": str((diff * dp).quantize(Decimal("0.01"))),
                      "by": l.counted_by.full_name if l.counted_by_id else "", "counted_at": l.counted_at, "note": l.note,
                      "variant_id": str(l.variant_id), "warehouse_id": str(c.warehouse_id)})
-    order = list(COUNT_RESULT)
-    # the shortages first and the biggest of them on top, then the extras, then what nobody counted, then the matches
+    # the extras first, then the shortages, then what nobody counted (short too), then the matches (owner, 30 Dec 2026:
+    # "order by extra, then less, then match"); the biggest difference on top in each
+    order = ["extra", "lower", "not_counted", "matched"]
     rows.sort(key=lambda r: (order.index(r["_key"]), Decimal(r["difference_qty"]) if r["_key"] == "lower" else -abs(Decimal(r["difference_qty"])), r["name"].lower()))
     for r in rows:
         del r["_key"]
