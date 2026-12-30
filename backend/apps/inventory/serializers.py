@@ -208,12 +208,21 @@ class StockCountSerializer(serializers.ModelSerializer):
     progress = serializers.SerializerMethodField()
     counted = serializers.SerializerMethodField()
     result = serializers.SerializerMethodField()
+    # several counts joined into one (30 Dec 2026): the joined ones name the new count, the new one names them
+    joined_into_number = serializers.CharField(source="joined_into.number", read_only=True, default="")
+    joined_from = serializers.SerializerMethodField()
 
     class Meta:
         model = StockCount
         fields = ["id", "number", "warehouse", "warehouse_name", "type", "mode", "mode_label", "show_qty", "status", "scope", "started_by_name", "posted_by", "posted_at", "finished_at", "finished_by_name",
-                  "tolerance_pct", "adjustment", "adjustment_number", "adjustment_increase", "adjustment_increase_number", "notes", "lines", "progress", "counted", "result", "created_at"]
-        read_only_fields = ["id", "number", "status", "posted_by", "posted_at", "finished_at", "adjustment", "adjustment_increase", "created_at"]
+                  "tolerance_pct", "adjustment", "adjustment_number", "adjustment_increase", "adjustment_increase_number", "notes", "lines", "progress", "counted", "result", "created_at",
+                  "joined_into", "joined_into_number", "joined_from"]
+        read_only_fields = ["id", "number", "status", "posted_by", "posted_at", "finished_at", "adjustment", "adjustment_increase", "created_at", "joined_into"]
+
+    def get_joined_from(self, obj):
+        if not self._one():
+            return []
+        return [{"id": str(c.pk), "number": c.number} for c in obj.joined_from.order_by("created_at")]
 
     def _one(self):
         view = self.context.get("view")

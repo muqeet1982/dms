@@ -454,6 +454,7 @@ class StockCountViewSet(DocumentViewSet):
         "reopen": "inventory.change_count",
         "restart": "inventory.change_count",
         "stock": "inventory.view_count",
+        "join": "inventory.change_count",
     })
     filterset_fields = ["status", "warehouse", "type", "mode"]
     search_fields = ["number"]
@@ -466,10 +467,12 @@ class StockCountViewSet(DocumentViewSet):
         # a count changes no stock, so any can go — except an old one posted as stock adjustments (owner, 30 Dec 2026)
         if instance.status == "posted":
             raise DomainError(f"{instance.number} was posted to stock and cannot be deleted.", code="count_posted", status_code=409)
+        # a joined count gone: the counts it was made from can be joined again (a delete only hides the row)
+        StockCount.objects.filter(joined_into=instance).update(joined_into=None)
         super().perform_destroy(instance)
 
     def get_queryset(self):
-        return warehouse_scope(self.request, StockCount.objects.select_related("warehouse", "started_by", "finished_by", "adjustment", "adjustment_increase"))
+        return warehouse_scope(self.request, StockCount.objects.select_related("warehouse", "started_by", "finished_by", "adjustment", "adjustment_increase", "joined_into"))
 
     def perform_create(self, serializer):
         d = serializer.validated_data
@@ -513,6 +516,26 @@ class StockCountViewSet(DocumentViewSet):
     def restart(self, request, pk=None):
         """Start the same count again from nothing: every scan on it is cleared."""
         return Response(StockCountSerializer(ScanCountService.restart(self.get_object()), context=self.get_serializer_context()).data)
+
+    @action(detail=False, methods=["get", "post"])
+    def join(self, request):
+        """Several counts of one warehouse into one (30 Dec 2026). GET ?counts=a,b,c says what joining gives; POST {counts: [...]} joins them."""
+        raw = (request.query_params.get("counts") or "").split(",") if request.method == "GET" else request.data.get("counts")
+        ids = self._visible_ids(raw if isinstance(raw, list) else [])
+        if request.method == "GET":
+            return Response(ScanCountService.join_check(ids))
+        return Response(StockCountSerializer(ScanCountService.join(ids), context=self.get_serializer_context()).data, status=201)
+
+    def _visible_ids(self, raw):
+        """The ids asked for, when every one is a count this user sees; else none (the join then refuses)."""
+        import uuid
+
+        try:
+            asked = list(dict.fromkeys(str(uuid.UUID(str(i))) for i in raw if i))
+        except ValueError:
+            return []
+        seen = {str(i) for i in self.get_queryset().filter(pk__in=asked).values_list("pk", flat=True)}
+        return asked if len(seen) == len(asked) else []
 
     @action(detail=True, methods=["post"])
     def record(self, request, pk=None):

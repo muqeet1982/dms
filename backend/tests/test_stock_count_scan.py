@@ -155,3 +155,64 @@ def test_show_qty_while_counting_is_the_owners_switch(api, tenant):
     assert mine.status_code == 201, mine.content
     assert counter.patch(f"/api/v1/inventory/counts/{mine.data['id']}", {"show_qty": True}, format="json").status_code == 403
     assert counter.get(f"/api/v1/inventory/counts/{mine.data['id']}/stock").status_code == 403
+
+
+def test_several_counts_join_into_one(api, tenant):
+    """Owner, 30 Dec 2026: "counting done but they did it 6 Stock Counts. make it in one"."""
+    from apps.inventory.models import StockCount, StockCountEntry, Warehouse
+
+    from .conftest import seed_basic
+
+    wh, sup, v, _c = seed_basic(tenant)                 # 100 in stock
+    lower, extra, untouched = _products(tenant, wh, sup)  # 20 / 0 / 7
+
+    def count(mode, entries):
+        r = api.post("/api/v1/inventory/counts", {"warehouse": str(wh.pk), "mode": mode, "type": "full"}, format="json")
+        cid = r.data["id"]
+        assert api.post(f"/api/v1/inventory/counts/{cid}/entries", {"entries": entries}, format="json").status_code == 200
+        return cid
+
+    # two shelves of the same item in two counts, one finished and one still counting
+    a = count("qty", [{"client_id": "a1", "variant": str(v.pk), "qty": "60", "kind": "qty"}, {"client_id": "a2", "variant": str(lower.pk), "qty": "17", "kind": "qty"}])
+    assert api.post(f"/api/v1/inventory/counts/{a}/finish", {}, format="json").status_code == 200
+    b = count("each", [{"client_id": f"b{i}", "variant": str(v.pk), "qty": "1", "kind": "scan"} for i in range(40)]
+              + [{"client_id": "x", "variant": str(extra.pk), "qty": "2", "kind": "scan"}])
+
+    look = api.get("/api/v1/inventory/counts/join", {"counts": f"{a},{b}"})
+    assert look.status_code == 200, look.content
+    assert (look.data["products"], D(look.data["pieces"])) == (3, 119)
+    both = look.data["in_more_than_one"]
+    assert len(both) == 1 and both[0]["variant"] == str(v.pk) and D(both[0]["total"]) == 100 and [x["qty"] for x in both[0]["counts"]] == ["60.000", "40.000"]
+
+    r = api.post("/api/v1/inventory/counts/join", {"counts": [a, b]}, format="json")
+    assert r.status_code == 201, r.content
+    new = r.data
+    with tenant_context(tenant):
+        numbers = [StockCount.objects.get(pk=a).number, StockCount.objects.get(pk=b).number]
+    assert new["status"] == "finished" and new["mode"] == "qty" and [x["number"] for x in new["joined_from"]] == numbers
+    res = {k: D(str(x["qty"])) for k, x in new["result"].items()}
+    assert (res["matched"], res["lower"], res["extra"], res["not_counted"]) == (100, 3, 2, 7), "the two shelves add up to the 100 in stock"
+    counted = {x["variant"]: D(x["qty"]) for x in new["counted"]}
+    assert counted == {str(v.pk): 100, str(lower.pk): 17, str(extra.pk): 2}
+    with tenant_context(tenant):
+        olds = sorted(StockCountEntry.objects.filter(count_id__in=[a, b]).values_list("created_at", flat=True))
+        copies = StockCountEntry.objects.filter(count_id=new["id"])
+        assert copies.count() == 43 and sorted(c.created_at for c in copies) == olds, "each scan keeps the time it was counted"
+        for pk in (a, b):
+            old = StockCount.objects.get(pk=pk)
+            assert (old.status, str(old.joined_into_id)) == ("cancelled", new["id"]) and old.entries.exists()
+    assert api.get(f"/api/v1/inventory/counts/{a}").data["joined_into_number"] == new["number"]
+
+    # joined once only; deleting the new count lets them be joined again
+    again = api.post("/api/v1/inventory/counts/join", {"counts": [a, b]}, format="json")
+    assert again.status_code == 409 and again.data["type"] == "join_again"
+    assert api.delete(f"/api/v1/inventory/counts/{new['id']}").status_code == 204
+    assert api.get("/api/v1/inventory/counts/join", {"counts": f"{a},{b}"}).status_code == 200
+
+    # one count, or counts of two warehouses, are refused
+    assert api.post("/api/v1/inventory/counts/join", {"counts": [a]}, format="json").status_code == 400
+    with tenant_context(tenant, tenant.owner):
+        other = Warehouse.objects.create(code="W2", name="Other")
+    r = api.post("/api/v1/inventory/counts", {"warehouse": str(other.pk), "mode": "qty", "type": "full"}, format="json")
+    far = api.post("/api/v1/inventory/counts/join", {"counts": [a, r.data["id"]]}, format="json")
+    assert far.status_code == 400 and far.data["type"] == "join_warehouse"

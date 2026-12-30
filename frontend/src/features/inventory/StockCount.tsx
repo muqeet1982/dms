@@ -47,6 +47,7 @@ export function CountsPage() {
   const [del, setDel] = useState<any>(null);
   const [reset, setReset] = useState<any>(null);
   const [deleting, setDeleting] = useState(false);
+  const [joining, setJoining] = useState(false);
   const startAgain = async () => {
     if (!reset || deleting) return;
     setDeleting(true);
@@ -77,7 +78,7 @@ export function CountsPage() {
     { key: "products", header: "Products", num: true, render: (c) => qty(c.products) },
     { key: "pieces", header: "Pieces", num: true, render: (c) => qty(c.pieces) },
     { key: "created_at", header: "Started", fields: ["created_at", "started_by_name"], render: (c) => <>{datetime(c.created_at)}<div className="text-muted fs-11">{c.started_by_name}</div></> },
-    { key: "status", header: "Status", fields: ["status", "finished_at"], render: (c) => <><StatusBadge status={c.status} />{c.finished_at && <div className="text-muted fs-11 mt-1">{datetime(c.finished_at)}</div>}</> },
+    { key: "status", header: "Status", fields: ["status", "finished_at", "joined_into_number"], render: (c) => <><StatusBadge status={c.status} />{c.joined_into_number ? <div className="text-muted fs-11 mt-1">Joined Into {c.joined_into_number}</div> : c.finished_at && <div className="text-muted fs-11 mt-1">{datetime(c.finished_at)}</div>}</> },
   ];
   // a delete button on each row (owner, 30 Dec 2026); a count posted to stock as an adjustment has none
   // and Reset beside it: the count starts again from 0
@@ -87,10 +88,85 @@ export function CountsPage() {
   </div>) });
   return (
     <>
-      <ListPage title="Stock Counts" crumbs={[{ label: "Stock", to: "/app/inventory/stock" }, { label: "Stock Counts" }]} endpoint={BASE} columns={cols} rowLink={(c) => `/app/inventory/counts/${c.id}`} page="counts" createTo="/app/inventory/counts/new" createLabel="Start Stock Count" defaultOrdering="-created_at" />
+      <ListPage title="Stock Counts" crumbs={[{ label: "Stock", to: "/app/inventory/stock" }, { label: "Stock Counts" }]} endpoint={BASE} columns={cols} rowLink={(c) => `/app/inventory/counts/${c.id}`} page="counts" createTo="/app/inventory/counts/new" createLabel="Start Stock Count" defaultOrdering="-created_at"
+        actions={page.edit && <button className="btn btn-outline-primary" onClick={() => setJoining(true)}><i className="ti ti-arrows-join me-1" />Join Counts</button>} />
+      {joining && <JoinCounts onClose={() => setJoining(false)} />}
       <ConfirmDialog open={!!reset} danger title={`Reset ${reset?.number || ""}?`} message={`Every scan on ${reset?.number || ""} is cleared and the count starts again from 0.`} confirmText="Reset" loading={deleting} onConfirm={startAgain} onClose={() => setReset(null)} />
       <ConfirmDialog open={!!del} danger title={`Delete ${del?.number || ""}?`} message={`${del?.number || ""} and all its scans are deleted. Stock does not change.`} confirmText="Delete" loading={deleting} onConfirm={remove} onClose={() => setDel(null)} />
     </>
+  );
+}
+
+/**
+ * Several counts of one warehouse made into one (owner, 30 Dec 2026: "they did it 6 Stock Counts. make it in one"). Pick
+ * the counts; the products counted in more than one of them are listed with each count's qty and what they add up to.
+ */
+function JoinCounts({ onClose }: { onClose: () => void }) {
+  const nav = useNavigate();
+  const qc = useQueryClient();
+  const [picked, setPicked] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const list = useQuery({ queryKey: ["count-join-list"], queryFn: () => api.get(BASE, { page_size: 100, ordering: "-created_at" }) });
+  const rows: any[] = (((list.data as any)?.results ?? list.data ?? []) as any[]).filter((c) => c.mode && c.status !== "posted" && !c.joined_into);
+  const wh = rows.find((c) => c.id === picked[0])?.warehouse;
+  const check = useQuery({ queryKey: ["count-join-check", picked], enabled: picked.length > 1, retry: false, queryFn: () => api.get(`${BASE}/join`, { counts: picked.join(",") }) });
+  const ck = picked.length > 1 ? (check.data as any) : null;
+  const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  const join = async () => {
+    if (busy || picked.length < 2) return;
+    setBusy(true);
+    try {
+      const made: any = await api.post(`${BASE}/join`, { counts: picked });
+      qc.invalidateQueries({ queryKey: ["list", BASE] });
+      qc.invalidateQueries({ queryKey: ["count-join-list"] });
+      toast.success(`${made.number} made from ${picked.length} counts`);
+      nav(`/app/inventory/counts/${made.id}`);
+    } catch (e: any) { toast.error(e.message); } finally { setBusy(false); }
+  };
+  return (
+    <Modal open size="xl" title="Join Counts" onClose={onClose} footer={<>
+      <button className="btn btn-light" onClick={onClose}>Close</button>
+      <button className="btn btn-primary" disabled={picked.length < 2 || busy || !ck} onClick={join}>{busy ? <span className="spinner-border spinner-border-sm me-1" /> : <i className="ti ti-arrows-join me-1" />}Join {picked.length > 1 ? `${picked.length} Counts ` : ""}Into One</button>
+    </>}>
+      {list.isLoading ? <Spinner /> : !rows.length ? <div className="text-muted text-center py-4">No counts to join.</div> : (
+        <div className="table-responsive border rounded" style={{ maxHeight: "40vh" }}>
+          <table className="table table-sm table-hover align-middle mb-0">
+            <thead className="table-light" style={{ position: "sticky", top: 0 }}><tr><th style={{ width: 36 }} /><th>Count #</th><th>Warehouse</th><th>Way</th><th className="text-end">Products</th><th className="text-end">Pieces</th><th>Started</th><th>Status</th></tr></thead>
+            <tbody>{rows.map((c) => {
+              const off = !!wh && c.warehouse !== wh;
+              const on = picked.includes(c.id);
+              return (
+                <tr key={c.id} className={on ? "table-primary" : off ? "text-muted" : ""} style={{ cursor: off ? "not-allowed" : "pointer" }} onClick={() => !off && toggle(c.id)}>
+                  <td><input type="checkbox" className="form-check-input" checked={on} disabled={off} readOnly aria-label={`Pick ${c.number}`} /></td>
+                  <td className="fw-semibold">{c.number}</td><td>{c.warehouse_name}</td><td>{c.mode_label}</td>
+                  <td className="text-end">{qty(c.products)}</td><td className="text-end">{qty(c.pieces)}</td>
+                  <td className="text-nowrap">{datetime(c.created_at)}</td><td><StatusBadge status={c.status} /></td>
+                </tr>
+              );
+            })}</tbody>
+          </table>
+        </div>
+      )}
+      {picked.length > 1 && check.isFetching && !ck && <div className="mt-3"><Spinner /></div>}
+      {picked.length > 1 && check.error && <div className="alert alert-danger py-2 mt-3 mb-0">{(check.error as any).message}</div>}
+      {ck && <div className="mt-3">
+        <div className="d-flex flex-wrap gap-2 mb-2">
+          <span className="badge bg-primary-light text-primary fs-13 px-3 py-2">{qty(ck.products)} Products</span>
+          <span className="badge bg-primary-light text-primary fs-13 px-3 py-2">{qty(ck.pieces)} Pieces</span>
+          <span className={`badge fs-13 px-3 py-2 ${ck.in_more_than_one.length ? "bg-warning-light text-warning" : "bg-success-light text-success"}`}>{ck.in_more_than_one.length} In More Than One Count</span>
+        </div>
+        {ck.in_more_than_one.length > 0 && <div className="table-responsive border rounded" style={{ maxHeight: "30vh" }}>
+          <table className="table table-sm align-middle mb-0">
+            <thead className="table-light" style={{ position: "sticky", top: 0 }}><tr><th>Product</th><th>Counts</th><th className="text-end">Joined Qty</th></tr></thead>
+            <tbody>{ck.in_more_than_one.map((r: any) => (
+              <tr key={r.variant}><td>{r.name}{r.item_code && <div className="text-muted fs-11">{r.item_code}</div>}</td>
+                <td className="fs-12">{r.counts.map((x: any) => <span key={x.number} className="badge bg-light text-dark border me-1">{x.number}: {qty(x.qty)}</span>)}</td>
+                <td className="text-end fw-semibold">{qty(r.total)}</td></tr>
+            ))}</tbody>
+          </table>
+        </div>}
+      </div>}
+    </Modal>
   );
 }
 
@@ -206,7 +282,12 @@ export function CountDetailPage() {
         <Fact icon="ti-clock" tone="secondary" label="Started" value={datetime(c.created_at)} sub={c.started_by_name} />
         {finished ? <Fact icon="ti-flag-check" tone="success" label="Finished" value={datetime(c.finished_at)} sub={c.finished_by_name} />
           : <Fact icon="ti-progress" tone="success" label="Status" value={labelCase(String(c.status))} />}
-      </div></div></div>
+      </div>
+      {(c.joined_into || c.joined_from?.length > 0) && <div className="mt-3 pt-3 border-top d-flex flex-wrap gap-2 align-items-center fs-13">
+        <span className="text-muted"><i className="ti ti-arrows-join me-1" />{c.joined_into ? "Joined Into" : "Joined From"}</span>
+        {(c.joined_into ? [{ id: c.joined_into, number: c.joined_into_number }] : c.joined_from).map((x: any) => <Link key={x.id} to={`/app/inventory/counts/${x.id}`} className="badge bg-light text-dark border fs-12">{x.number}</Link>)}
+      </div>}
+      </div></div>
 
       {finished && <div className="row g-3 mb-3">
         {(Object.keys(SHOW) as (keyof typeof SHOW)[]).map((k) => (

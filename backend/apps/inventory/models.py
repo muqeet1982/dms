@@ -227,6 +227,8 @@ class StockCount(DocumentModel):
     # the software's Qty beside each item while counting — off unless the owner turns it on (owner, 30 Dec 2026: counting
     # blind is the honest count; he may want to see it when he counts himself)
     show_qty = models.BooleanField(default=False)
+    # several counts of one warehouse made into one (owner, 30 Dec 2026): each joined count points at the new one
+    joined_into = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL, related_name="joined_from")
     status = models.CharField(max_length=10, choices=STATUS, default="open", db_index=True)
     finished_at = models.DateTimeField(null=True, blank=True)
     finished_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")

@@ -842,10 +842,79 @@ class ScanCountService:
         cleared = count.entries.count()
         count.entries.all().delete()
         count.lines.all().delete()
-        count.status, count.finished_at, count.finished_by = "counting", None, None
-        count.save(update_fields=["status", "finished_at", "finished_by"])
+        count.status, count.finished_at, count.finished_by, count.joined_into = "counting", None, None, None
+        count.save(update_fields=["status", "finished_at", "finished_by", "joined_into"])
         AuditService.log("count.restarted", count, after={"entries_cleared": cleared})
         return count
+
+
+    @staticmethod
+    def _joinable(ids):
+        """The counts to join, oldest first, checked: two or more, one warehouse, none posted or cancelled."""
+        ids = [str(i) for i in dict.fromkeys(ids or []) if i]
+        counts = list(StockCount.objects.select_for_update(of=("self",)).filter(pk__in=ids).select_related("warehouse", "joined_into").order_by("created_at"))
+        if len(ids) < 2 or len(counts) != len(ids):
+            raise DomainError("Pick two or more counts to join.", code="join_two", status_code=400)
+        if len({c.warehouse_id for c in counts}) > 1:
+            raise DomainError("Only counts of one warehouse can be joined.", code="join_warehouse", status_code=400)
+        for c in counts:
+            if c.joined_into_id:
+                raise DomainError(f"{c.number} is already joined into {c.joined_into.number}.", code="join_again", status_code=409)
+            if c.status == "posted" or not c.mode:
+                raise DomainError(f"{c.number} cannot be joined: only scanned counts not posted to stock can.", code="join_status", status_code=409)
+        return counts
+
+    @staticmethod
+    def join_check(ids):
+        """What joining these counts gives: products and pieces, and every product counted in more than one of them."""
+        from django.db.models import Sum as S
+
+        with transaction.atomic():
+            counts = ScanCountService._joinable(ids)
+        per, names = {}, {}
+        for c in counts:
+            for r in c.entries.values("variant_id", "variant__name", "variant__product__item_code").annotate(q=S("qty")):
+                if r["q"]:
+                    per.setdefault(r["variant_id"], []).append({"number": c.number, "qty": str(r["q"])})
+                    names[r["variant_id"]] = (r["variant__name"], r["variant__product__item_code"] or "")
+        both = [{"variant": str(v), "name": names[v][0], "item_code": names[v][1], "counts": rows, "total": str(sum((Decimal(x["qty"]) for x in rows), Decimal("0")))}
+                for v, rows in per.items() if len(rows) > 1]
+        return {"warehouse": counts[0].warehouse.name, "counts": [c.number for c in counts], "products": len(per),
+                "pieces": str(sum((Decimal(x["qty"]) for rows in per.values() for x in rows), Decimal("0"))), "in_more_than_one": sorted(both, key=lambda r: r["name"])}
+
+    @staticmethod
+    @transaction.atomic
+    def join(ids):
+        """
+        Several counts of one warehouse made into one (owner, 30 Dec 2026: "they did it 6 Stock Counts. make it in one").
+        A new count gets a copy of every scan, kept with its own time and counter, so a product counted in two of them
+        adds up and is compared with the software's Qty at the time it was last counted. It is finished at once. The
+        joined counts are cancelled and point at the new one; their own scans stay on them, so deleting the new count
+        lets them be joined again.
+        """
+        from .models import StockCountEntry
+
+        counts = ScanCountService._joinable(ids)
+        if not StockCountEntry.objects.filter(count__in=counts).exists():
+            raise DomainError("Nothing has been counted on these counts.", code="nothing_counted", status_code=400)
+        mode = "qty" if any(c.mode == "qty" for c in counts) else "each"
+        new = CountService.open(warehouse=counts[0].warehouse, mode=mode, show_qty=any(c.show_qty for c in counts))
+        olds = list(StockCountEntry.objects.filter(count__in=counts).order_by("created_at"))
+        copies = [StockCountEntry(tenant_id=new.tenant_id, count=new, variant_id=e.variant_id, qty=e.qty, kind=e.kind, code=e.code, client_id=f"join:{e.pk}",
+                                  counted_by_id=e.counted_by_id, created_by_id=e.created_by_id) for e in olds]
+        StockCountEntry.objects.bulk_create(copies)
+        for copy, e in zip(copies, olds):
+            copy.created_at = e.created_at   # when it was counted, not when it was joined
+        StockCountEntry.objects.bulk_update(copies, ["created_at"], batch_size=500)
+        ScanCountService.finish(new)
+        for c in counts:
+            before = c.status
+            c.status, c.joined_into = "cancelled", new
+            c.save(update_fields=["status", "joined_into"])
+            AuditService.log("count.joined", c, before={"status": before}, after={"status": "cancelled", "joined_into": new.number})
+        AuditService.log("count.joined_from", new, after={"counts": [c.number for c in counts], "entries": len(copies)})
+        new.refresh_from_db()
+        return new
 
 
 class AlertService:
