@@ -1422,7 +1422,9 @@ def stock_count_result(count=None, show=None, **_):
                 "params": {"show": COUNT_RESULT[k]}} for k, g in groups.items()]
     when = timezone.localtime(c.finished_at).strftime("%d/%m/%Y %H:%M") if c.finished_at else ""
     return {"title_suffix": f"{c.number} · {c.warehouse.name} · {when}", "columns": cols, "export_columns": ["name", "item_code", "upc", *cols[1:]],
-            "rows": rows, "totals": totals, "summary": summary, "column_labels": labels, "notes": {"name": "codes"}, "column_styles": {"name": "bold"},
+            "rows": rows, "totals": totals, "summary": summary, "column_labels": labels, "notes": {"name": "codes"},
+            # the Difference in the PDF: bold red when short, yellow when extra, green when it matches (owner, 30 Dec 2026)
+            "column_styles": {"name": "bold", "difference_qty": "sign"},
             "text_columns": ["item_code", "upc", "note", "result"], "popups": {"awaiting": {"kind": "awaiting_delivery", "params": {"variant": "variant_id", "warehouse": "warehouse_id"}}},
             "action": {"label": f"Open {c.number}", "to": f"/app/inventory/counts/{c.pk}", "icon": "ti-scan"}}
 

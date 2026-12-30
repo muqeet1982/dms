@@ -50,6 +50,16 @@ def cell(value):
 
 
 @register.filter
+def sign(value):
+    """neg, pos or zero: a figure coloured by its sign (a count's Difference: red short, yellow extra, green matched)."""
+    try:
+        d = Decimal(str(value).replace(",", ""))
+    except (InvalidOperation, ValueError):
+        return ""
+    return "neg" if d < 0 else "pos" if d > 0 else "zero"
+
+
+@register.filter
 def iszero(value):
     """A figure that reads nothing, so a wide report can let it fade behind the ones that say something."""
     try:
