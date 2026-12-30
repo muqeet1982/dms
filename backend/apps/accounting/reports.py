@@ -481,21 +481,27 @@ def ar_ageing(as_of=None, customer=None, **_):
         qs = qs.filter(customer_id=customer)
     per = defaultdict(lambda: defaultdict(Decimal))
     names = {}
+    keys = ("current", "1-30", "31-60", "61-90", "90+", "total", "awaiting")
     for inv in qs:
         bal = inv.total - inv.paid_amount
-        # goods not delivered yet are Current: the days to pay start at delivery (owner, 6 Dec 2026)
-        days = 0 if inv.awaiting_delivery else (as_of - (inv.due_date or inv.date)).days
+        names[inv.customer_id] = inv.customer
+        # goods not delivered yet are not a receivable: their own column, outside the total (owner, 30 Dec 2026); the days
+        # to pay start at delivery (6 Dec 2026)
+        if inv.awaiting_delivery:
+            per[inv.customer_id]["awaiting"] += bal
+            continue
+        days = (as_of - (inv.due_date or inv.date)).days
         key = "current" if days <= 0 else "1-30" if days <= 30 else "31-60" if days <= 60 else "61-90" if days <= 90 else "90+"
         per[inv.customer_id][key] += bal
         per[inv.customer_id]["total"] += bal
-        names[inv.customer_id] = inv.customer
     for cid, b in per.items():
         c = names[cid]
-        rows.append({"customer_id": str(cid), "customer": c.name, "code": c.code, "phone": phone_shape(c.phone), "credit_limit": str(c.credit_limit), **{k: str(b[k]) for k in ("current", "1-30", "31-60", "61-90", "90+", "total")}})
-        for k in ("current", "1-30", "31-60", "61-90", "90+", "total"):
+        rows.append({"customer_id": str(cid), "customer": c.name, "code": c.code, "phone": phone_shape(c.phone), "credit_limit": str(c.credit_limit), **{k: str(b[k]) for k in keys}})
+        for k in keys:
             tot[k] += b[k]
-    rows.sort(key=lambda r: -Decimal(r["total"]))
-    return {"columns": ["code", "customer", "phone", "current", "1-30", "31-60", "61-90", "90+", "total"], "rows": rows, "totals": {k: str(v) for k, v in tot.items()}}
+    rows.sort(key=lambda r: (-Decimal(r["total"]), -Decimal(r["awaiting"])))
+    return {"columns": ["code", "customer", "phone", "current", "1-30", "31-60", "61-90", "90+", "total", "awaiting"], "rows": rows, "totals": {k: str(v) for k, v in tot.items()},
+            "column_labels": {"total": "Total Receivable", "awaiting": "Awaiting Delivery"}}
 
 
 def ap_ageing(as_of=None, supplier=None, **_):

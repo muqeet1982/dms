@@ -580,7 +580,7 @@ def test_a_sale_person_with_nothing_delivered_keeps_a_row(api, tenant, world):
     _billed(api, tenant, w, w["rep"], "2", "cash")
     on = timezone.localdate().isoformat()
     r = next(x for x in api.get("/api/v1/reports/sales_by_rep", {"date_from": on, "date_to": on}).data["rows"] if x["label"] == "Talha")
-    assert (D(r["total_sale"]), D(r["awaiting_delivery"]), D(r["net_sale"]), D(r["pending"]), r["invoices"], r["pending_note"]) == (200, 200, 0, 0, 0, "total pending 200.00")
+    assert (D(r["total_sale"]), D(r["awaiting_delivery"]), D(r["net_sale"]), D(r["pending"]), r["invoices"], r["pending_note"]) == (200, 200, 0, 0, 0, "total pending 0.00"), "nothing delivered: nothing to collect yet"
 
 
 def test_a_delivered_sale_counts_on_its_delivery_day(api, tenant, world):
@@ -611,20 +611,28 @@ def test_a_delivered_sale_counts_on_its_delivery_day(api, tenant, world):
 
 
 def test_the_total_pending_stays_whatever_the_dates(api, tenant, world):
-    """Owner, 17 Dec 2026: Pending goes by the dates; everything they still have to collect is under it, as Pending Payments counts it."""
+    """Owner, 17 Dec 2026: Pending goes by the dates; everything they still have to collect is under it, as Pending Payments counts it.
+    30 Dec 2026: only delivered bills are to collect; Delivered Sales ties to Total pending, Awaiting Delivery to its own card."""
     from datetime import timedelta
 
+    from apps.delivery.models import DeliveryNote
     from apps.sales.models import SalesInvoice
 
     w = world
     old, _new = _billed(api, tenant, w, w["rep"], "3", "credit"), _billed(api, tenant, w, w["rep"], "2", "cash")
     with tenant_context(tenant):
         SalesInvoice.objects.filter(order_id=old.pk).update(date=timezone.localdate() - timedelta(days=60))
+        DeliveryNote.objects.filter(order_id=old.pk).update(status="delivered", delivered_at=timezone.now() - timedelta(days=59))
     data = _summary(api)
     r = next(x for x in data["rows"] if x["label"] == "Talha")
     assert (D(r["pending"]), D(r["total_pending"])) == (200, 500) and r["pending_note"].splitlines()[0] == "total pending 500.00"
     cards = {c["label"]: D(c["value"]) for c in api.get("/api/v1/reports/pending_payments", {"due_within": "All pending"}).data["summary"]}
-    assert D(data["totals"]["total_pending"]) == cards["Total pending"] == 500
+    assert (cards["Total pending"], cards["Awaiting Delivery"]) == (300, 200)
+    assert D(data["totals"]["total_pending"]) == cards["Total pending"] + cards["Awaiting Delivery"] == 500
+    on = timezone.localdate().isoformat()
+    for view, card in (("Delivered Sales", "Total pending"), ("Awaiting Delivery", "Awaiting Delivery")):
+        t = api.get("/api/v1/reports/sales_by_rep", {"date_from": on, "date_to": on, "delivery": view}).data["totals"]
+        assert D(t["total_pending"]) == cards[card], view
 
 
 def test_the_dashboard_says_what_was_delivered_this_month_as_the_report_does(api, tenant, world):

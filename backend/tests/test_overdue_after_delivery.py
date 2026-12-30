@@ -61,8 +61,10 @@ def test_a_bill_on_the_road_is_not_overdue(api, tenant):
         cust.save(update_fields=["credit_days"])
         assert CustomerService.credit_check(cust) == (True, ""), "an undelivered bill never blocks the next order"
         assert inv["number"] not in [r["invoice"] for r in overdue_list()["rows"]]
-        rows = {r["invoice"]: r for r in pending_payments(due_within="All pending")["rows"]}
+        # not a receivable yet either: it is listed as Awaiting Delivery, not in All pending (owner, 30 Dec 2026)
+        rows = {r["invoice"]: r for r in pending_payments(due_within="Awaiting Delivery")["rows"]}
         assert rows[inv["number"]]["when"] == "Not delivered yet"
+        assert inv["number"] not in [r["invoice"] for r in pending_payments(due_within="All pending")["rows"]]
         assert inv["number"] not in [r["invoice"] for r in pending_payments(due_within="Overdue")["rows"]]
     assert api.get("/api/v1/invoices", {"overdue": "1"}).data["count"] == 0
     assert api.get("/api/v1/invoices/stats").data["overdue_count"] == 0

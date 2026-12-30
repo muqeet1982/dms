@@ -508,6 +508,11 @@ class SalesInvoiceViewSet(ExportableMixin, mixins.UpdateModelMixin, viewsets.Rea
             qs = qs.filter(force_tax_type__isnull=True)
         if p.get("open") == "1":
             qs = qs.filter(status__in=["posted", "partially_paid", "overdue"])
+        # delivered=1 the bills whose goods reached the shop (the dashboard's Receivables), delivered=0 those still on the way
+        if p.get("delivered") in ("0", "1"):
+            from apps.sales.models import awaiting_q
+
+            qs = qs.exclude(awaiting_q()) if p["delivered"] == "1" else qs.filter(awaiting_q())
         if p.get("returnable") == "1":
             # a credit note can be raised against any real invoice, PAID included — goods come back after
             # payment all the time; only drafts and cancelled ones are no basis for a return

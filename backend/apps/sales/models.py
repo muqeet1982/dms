@@ -156,6 +156,16 @@ def past_due_q(today, prefix=""):
     return models.Q(**{f"{prefix}due_date__lt": today}) & ~models.Q(**{f"{prefix}delivery_note__status__in": AWAITING_DELIVERY})
 
 
+def awaiting_q(prefix=""):
+    """
+    Invoices whose goods are not with the customer yet (AWAITING_DELIVERY). What they owe is not a receivable yet: the
+    receivables, Pending payments and every "pending" count delivered bills only and show these as Awaiting Delivery
+    (owner, 30 Dec 2026: "receivable ... should be showing receivable of those order which are delivered"). An invoice
+    with no delivery note counts as delivered.
+    """
+    return models.Q(**{f"{prefix}delivery_note__status__in": AWAITING_DELIVERY})
+
+
 def payment_mode_q(mode, prefix=""):
     """Invoices that read `mode` ("cash" or "credit"), the rule of SalesInvoice.payment_mode as a database filter: the owner's
     choice on the invoice, else its order's, else the shop's credit days."""

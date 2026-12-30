@@ -161,7 +161,7 @@ REPORTS = {
                          # the invoice date, as on the invoice lists (owner, 6 Dec 2026): All dates unless a day or a period is picked, and
                          # picking one shows all of that period's unpaid bills, not only those due in the next 7 days
                          "params": [{"name": "date_from", "type": "date", "default": ""}, {"name": "date_to", "type": "date", "default": ""},
-                                    {"name": "due_within", "type": "select", "label": "Show", "options": ["Next 7 days", "Next 14 days", "Next 30 days", "Overdue", "All pending"], "default": "Next 7 days"},
+                                    {"name": "due_within", "type": "select", "label": "Show", "options": ["Next 7 days", "Next 14 days", "Next 30 days", "Overdue", "All pending", ops.AWAITING_SALES], "default": "Next 7 days"},
                                     {"name": "pay_type", "type": "select", "label": "Cash / Credit", "options": ["", "Cash", "Credit"]},
                                     {"name": "rep", "type": "rep", "label": "Sale Person"}, {"name": "customer", "type": "customer"}],
                          "preset_sets": {"due_within": "All pending"}, "query": ops.pending_payments, "perm": OPS},

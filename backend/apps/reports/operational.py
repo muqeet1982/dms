@@ -588,7 +588,7 @@ def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
         if (date_to and on > _as_day(date_to)) or (date_from and on < _as_day(date_from)):
             later[counted[inv_id]] += total
     paisa = Decimal("0.01")
-    owing = _owed_to_date()
+    owing = _owed_to_date(delivery)
     whole = defaultdict(lambda: Z)   # the sales columns' totals to the books' last decimal, as Sales by Customer adds them
     for r in out["rows"]:
         k = r["key"]
@@ -648,12 +648,14 @@ def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
     return out
 
 
-def _owed_to_date():
+def _owed_to_date(delivery=None):
     """Sale person → what is still unpaid on all their bills, of any date, as the Pending payments report counts it."""
-    from apps.sales.models import SalesInvoice, SalesInvoiceLine
+    from apps.sales.models import SalesInvoice, SalesInvoiceLine, awaiting_q
 
-    bills = list(SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).filter(scope.invoice_q()).select_related(
-        "rep", "order__rep", "order__trip__rep", "delivery_note__trip__rep"))
+    # as the view: Delivered Sales owe on delivered bills (a receivable, owner 30 Dec 2026), Awaiting Delivery on the rest
+    open_bills = SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).filter(scope.invoice_q())
+    open_bills = {DELIVERED_SALES: open_bills.exclude(awaiting_q()), AWAITING_SALES: open_bills.filter(awaiting_q())}.get(delivery, open_bills)
+    bills = list(open_bills.select_related("rep", "order__rep", "order__trip__rep", "delivery_note__trip__rep"))
     part = _supplier_part(SalesInvoiceLine, "invoice_id", [i.pk for i in bills])
     owing = defaultdict(lambda: Z)
     for inv in bills:
@@ -914,7 +916,8 @@ def pending_payments(due_within="Next 7 days", pay_type=None, rep=None, customer
     are due in next 7 days with option to change to 14 or 30"). Cards on top: Total, Cash and Credit pending, Overdue, and
     Due in the chosen window — over everything pending for the chosen sale person / customer / cash-or-credit. The table
     lists the invoices in the window (Next 7, 14 or 30 days from today), the Overdue ones, or All pending. Cash or credit
-    is the order's own choice; a cash sale is due on its invoice day.
+    is the order's own choice; a cash sale is due on its invoice day. Bills whose goods are still on the way are not
+    pending yet: they have their own card and list, Awaiting Delivery (owner, 30 Dec 2026).
     """
     from apps.sales.models import SalesInvoice
 
@@ -929,7 +932,7 @@ def pending_payments(due_within="Next 7 days", pay_type=None, rep=None, customer
     if date_to:
         qs = qs.filter(date__lte=date_to)
     names = _rep_names()
-    pending = []
+    pending, waiting = [], []
     for inv in qs:
         due = inv.balance
         if due <= Decimal("0.005"):
@@ -944,9 +947,10 @@ def pending_payments(due_within="Next 7 days", pay_type=None, rep=None, customer
         days = (on - today).days
         when = "Due today" if days == 0 else (f"Due in {days} day{'' if days == 1 else 's'}" if days > 0 else f"{-days} day{'' if days == -1 else 's'} overdue")
         if inv.awaiting_delivery:
-            # not overdue while the goods are on the road: the days to pay start at delivery (owner, 6 Dec 2026)
+            # not overdue while the goods are on the road: the days to pay start at delivery (owner, 6 Dec 2026); and not
+            # pending yet either: a receivable is a delivered bill (30 Dec 2026), these are Awaiting Delivery
             days, when = max(days, 0), "Not delivered yet"
-        pending.append({"date": inv.date, "invoice": inv.number, "customer": inv.customer.name, "sale_person": names.get(str(rep_id), person),
+        (waiting if inv.awaiting_delivery else pending).append({"date": inv.date, "invoice": inv.number, "customer": inv.customer.name, "sale_person": names.get(str(rep_id), person),
                         "pay_type": kind, "due_date": on, "when": when, "cash_due": str(due) if kind == "Cash" else "", "credit_due": str(due) if kind == "Credit" else "",
                         "due": str(due), "view": "View", "invoice_id": str(inv.pk), "_days": days, "_due": due, "_kind": kind})
     window = DUE_WINDOWS.get(due_within)
@@ -954,6 +958,8 @@ def pending_payments(due_within="Next 7 days", pay_type=None, rep=None, customer
         rows = [r for r in pending if r["_days"] < 0]
     elif due_within == "All pending":
         rows = pending
+    elif due_within == AWAITING_SALES:
+        rows = waiting
     else:
         window = window or 7
         rows = [r for r in pending if 0 <= r["_days"] <= window]
@@ -969,6 +975,7 @@ def pending_payments(due_within="Next 7 days", pay_type=None, rep=None, customer
         {"label": "Credit pending", "value": str(total(pending, "Credit")), "count": sum(1 for r in pending if r["_kind"] == "Credit")},
         {"label": "Overdue", "value": str(total([r for r in pending if r["_days"] < 0])), "count": sum(1 for r in pending if r["_days"] < 0), "tone": "danger"},
         {"label": f"Due in next {soon} days", "value": str(total([r for r in pending if 0 <= r["_days"] <= soon])), "count": sum(1 for r in pending if 0 <= r["_days"] <= soon), "tone": "warning"},
+        {"label": AWAITING_SALES, "value": str(total(waiting)), "count": len(waiting), "tone": "secondary", "params": {"due_within": AWAITING_SALES}},
     ]
     for r in rows:
         for k in ("_days", "_due", "_kind"):

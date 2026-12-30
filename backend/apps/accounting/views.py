@@ -741,13 +741,15 @@ class AccountingDashboardView(APIView):
 
     def get(self, request):
         from apps.purchasing.models import PurchaseBill
-        from apps.sales.models import RepCollection, SalesInvoice, past_due_q
+        from apps.sales.models import RepCollection, SalesInvoice, awaiting_q, past_due_q
 
         today = timezone.localdate()
         week = today + timezone.timedelta(days=7)
         cash = [{"name": c.name, "balance": str(ReportQueries.account_balance(c.account))} for c in CashAccount.objects.select_related("account")]
         bank = [{"name": b.name, "balance": str(ReportQueries.account_balance(b.account))} for b in BankAccount.objects.select_related("account")]
-        rec = SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"])
+        # delivered bills only; the rest are Awaiting Delivery (owner, 30 Dec 2026)
+        open_bills = SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"])
+        rec = open_bills.exclude(awaiting_q())
         pay = PurchaseBill.objects.filter(status__in=["posted", "partially_paid"])
 
         def bal(qs):
@@ -756,7 +758,7 @@ class AccountingDashboardView(APIView):
 
         return Response({
             "cash": cash, "bank": bank,
-            "receivables": {"total": bal(rec), "due_today": bal(rec.filter(due_date=today)), "due_week": bal(rec.filter(due_date__lte=week, due_date__gte=today)), "overdue": bal(rec.filter(past_due_q(today)))},
+            "receivables": {"total": bal(rec), "due_today": bal(rec.filter(due_date=today)), "due_week": bal(rec.filter(due_date__lte=week, due_date__gte=today)), "overdue": bal(rec.filter(past_due_q(today))), "awaiting": bal(open_bills.filter(awaiting_q()))},
             "payables": {"total": bal(pay), "due_today": bal(pay.filter(due_date=today)), "due_week": bal(pay.filter(due_date__lte=week, due_date__gte=today)), "overdue": bal(pay.filter(due_date__lt=today))},
             "cash_with_reps": str(RepCollection.objects.filter(status="held_by_rep").aggregate(s=Sum("amount"))["s"] or 0),
             "unreconciled_bank_lines": BankStatementLine.objects.filter(reconciled=False).count(),

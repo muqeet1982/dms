@@ -273,9 +273,14 @@ class TenantDashboardView(APIView):
             bank = sum((ReportQueries.account_balance(b.account) for b in BankAccount.objects.select_related("account")), Decimal("0"))
             month_in = Payment.objects.filter(direction="in", partner_type="customer", status="posted", date__gte=month_start, date__lte=today).aggregate(
                 s=Sum("amount"), n=Count("id"), to_supplier=Sum("amount", filter=Q(method="to_supplier")))   # paid to Keune for us, shown under it (29 Dec 2026)
-            rec = SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).aggregate(t=Sum("total"), p=Sum("paid_amount"))
+            # receivable = delivered bills only; bills whose goods are still on the way are Awaiting Delivery (owner, 30 Dec 2026)
+            from apps.sales.models import awaiting_q
+
+            open_bills = SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"])
+            rec = open_bills.exclude(awaiting_q()).aggregate(t=Sum("total"), p=Sum("paid_amount"), n=Count("id"))
+            rec_wait = open_bills.filter(awaiting_q()).aggregate(t=Sum("total"), p=Sum("paid_amount"), n=Count("id"))
             pay = PurchaseBill.objects.filter(status__in=["posted", "partially_paid"]).aggregate(t=Sum("total"), p=Sum("paid_amount"))
-            data["cash"] = {"in_hand": str(cash), "with_reps": str(RepCollection.objects.filter(status="held_by_rep").aggregate(s=Sum("amount"))["s"] or 0), "receivables": str((rec["t"] or 0) - (rec["p"] or 0)), "receivables_overdue": str(sum((i.total - i.paid_amount for i in SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).filter(past_due_q(today))), Decimal("0"))), "payables": str((pay["t"] or 0) - (pay["p"] or 0)), "collected_today": str(Payment.objects.filter(direction="in", date=today, status="posted").exclude(method="to_supplier").aggregate(s=Sum("amount"))["s"] or 0),
+            data["cash"] = {"in_hand": str(cash), "with_reps": str(RepCollection.objects.filter(status="held_by_rep").aggregate(s=Sum("amount"))["s"] or 0), "receivables": str((rec["t"] or 0) - (rec["p"] or 0)), "receivables_count": rec["n"], "receivables_awaiting": str((rec_wait["t"] or 0) - (rec_wait["p"] or 0)), "receivables_awaiting_count": rec_wait["n"], "receivables_overdue": str(sum((i.total - i.paid_amount for i in SalesInvoice.objects.filter(status__in=["posted", "partially_paid", "overdue"]).filter(past_due_q(today))), Decimal("0"))), "payables": str((pay["t"] or 0) - (pay["p"] or 0)), "collected_today": str(Payment.objects.filter(direction="in", date=today, status="posted").exclude(method="to_supplier").aggregate(s=Sum("amount"))["s"] or 0),
                             # Sales Performance (owner, 29 Dec 2026): the month's customer receipts, and cash and bank together
                             "bank": str(bank), "cash_and_bank": str(cash + bank), "collected_month": str(month_in["s"] or 0), "receipts_month": month_in["n"], "paid_to_supplier_month": str(month_in["to_supplier"] or 0)}
         if can("sales.view_sales_order"):
