@@ -20,7 +20,7 @@ from .serializers import (
     BatchSerializer, BinSerializer, InventoryAlertSerializer, ReasonCodeSerializer, StockAdjustmentSerializer, StockCountSerializer, StockLevelSerializer,
     StockMovementSerializer, StockTransferSerializer, WarehouseSerializer,
 )
-from .services import AdjustmentService, AlertService, CountService, StockService, TransferService
+from .services import AdjustmentService, AlertService, CountService, ScanCountService, StockService, TransferService
 
 
 
@@ -449,17 +449,46 @@ class StockCountViewSet(DocumentViewSet):
         "post": extra_perm("counts", "post"),
         "cancel": "inventory.delete_count",
         "variances": "inventory.view_count",
+        "entries": "inventory.change_count",
+        "finish": "inventory.change_count",
+        "reopen": "inventory.change_count",
+        "restart": "inventory.change_count",
     })
-    filterset_fields = ["status", "warehouse", "type"]
+    filterset_fields = ["status", "warehouse", "type", "mode"]
     search_fields = ["number"]
-    http_method_names = ["get", "post", "patch", "head", "options"]
+    http_method_names = ["get", "post", "patch", "delete", "head", "options"]
+
+    def perform_destroy(self, instance):
+        # a count changes no stock, so any can go — except an old one posted as stock adjustments (owner, 30 Dec 2026)
+        if instance.status == "posted":
+            raise DomainError(f"{instance.number} was posted to stock and cannot be deleted.", code="count_posted", status_code=409)
+        super().perform_destroy(instance)
 
     def get_queryset(self):
-        return warehouse_scope(self.request, StockCount.objects.select_related("warehouse", "started_by", "adjustment", "adjustment_increase"))
+        return warehouse_scope(self.request, StockCount.objects.select_related("warehouse", "started_by", "finished_by", "adjustment", "adjustment_increase"))
 
     def perform_create(self, serializer):
         d = serializer.validated_data
-        serializer.instance = CountService.open(warehouse=d["warehouse"], type=d.get("type", "full"), scope=d.get("scope"), tolerance_pct=d.get("tolerance_pct"), notes=d.get("notes", ""))
+        serializer.instance = CountService.open(warehouse=d["warehouse"], type=d.get("type", "full"), scope=d.get("scope"), tolerance_pct=d.get("tolerance_pct"), notes=d.get("notes", ""), mode=d.get("mode", ""))
+
+    @action(detail=True, methods=["post"])
+    def entries(self, request, pk=None):
+        """A batch of scans or typed quantities: [{client_id, variant, qty, kind, code}] — one already saved is skipped."""
+        rows = request.data if isinstance(request.data, list) else request.data.get("entries", [])
+        return Response(ScanCountService.add(self.get_object(), rows))
+
+    @action(detail=True, methods=["post"])
+    def finish(self, request, pk=None):
+        return Response(StockCountSerializer(ScanCountService.finish(self.get_object()), context=self.get_serializer_context()).data)
+
+    @action(detail=True, methods=["post"])
+    def reopen(self, request, pk=None):
+        return Response(StockCountSerializer(ScanCountService.reopen(self.get_object()), context=self.get_serializer_context()).data)
+
+    @action(detail=True, methods=["post"])
+    def restart(self, request, pk=None):
+        """Start the same count again from nothing: every scan on it is cleared."""
+        return Response(StockCountSerializer(ScanCountService.restart(self.get_object()), context=self.get_serializer_context()).data)
 
     @action(detail=True, methods=["post"])
     def record(self, request, pk=None):
@@ -482,9 +511,11 @@ class StockCountViewSet(DocumentViewSet):
         c = self.get_object()
         if c.status == "posted":
             raise DomainError("Posted counts cannot be cancelled.")
+        before = c.status
         c.status = "cancelled"
         c.save(update_fields=["status"])
-        return Response(StockCountSerializer(c).data)
+        AuditService.log("status.cancelled", c, before={"status": before}, after={"status": "cancelled"}, request=request)
+        return Response(StockCountSerializer(c, context=self.get_serializer_context()).data)
 
     @action(detail=True, methods=["get"])
     def variances(self, request, pk=None):

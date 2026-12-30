@@ -211,11 +211,22 @@ class StockAdjustmentLine(TenantModel):
 
 
 class StockCount(DocumentModel):
+    """
+    A count of what is on the shelves (owner, 30 Dec 2026: "scan qr or bar code and add qty. once stock count is done it
+    should tell me what is lower than qty and which items are extra"). Two ways, picked at the start: scan an item and
+    type how many (`qty`), or scan every piece one by one (`each`). Every scan is an entry; when the count is finished
+    each product's line says the software's Qty when it was counted, what was counted, and the difference. A finished
+    count changes no stock.
+    """
     TYPES = [("full", "Full"), ("cycle", "Cycle")]
-    STATUS = [("open", "Open"), ("counting", "Counting"), ("review", "Review"), ("posted", "Posted"), ("cancelled", "Cancelled")]
+    MODES = [("qty", "Scan And Type Qty"), ("each", "Scan Each Piece")]
+    STATUS = [("open", "Open"), ("counting", "Counting"), ("review", "Review"), ("finished", "Finished"), ("posted", "Posted"), ("cancelled", "Cancelled")]
     warehouse = models.ForeignKey(Warehouse, on_delete=models.PROTECT, related_name="counts")
     type = models.CharField(max_length=10, choices=TYPES, default="full")
+    mode = models.CharField(max_length=6, choices=MODES, blank=True, default="")
     status = models.CharField(max_length=10, choices=STATUS, default="open", db_index=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    finished_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     scope = models.JSONField(default=dict, blank=True)  # {"categories": [...], "bins": [...]}
     started_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+")
     posted_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
@@ -242,10 +253,32 @@ class StockCountLine(TenantModel):
     counted_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     counted_at = models.DateTimeField(null=True, blank=True)
     scanned = models.BooleanField(default=False)
+    # set when a count is finished: issued and not delivered yet at that time, and what moved after the item was counted
+    awaiting_qty = models.DecimalField(max_digits=18, decimal_places=3, null=True, blank=True)
+    note = models.CharField(max_length=300, blank=True)
 
     @property
     def variance(self):
         return (self.counted_qty - self.system_qty) if self.counted_qty is not None else None
+
+
+class StockCountEntry(TenantModel):
+    """
+    One scan, or one typed quantity, on a count. `client_id` is made by the screen, so sending the same scan twice (a
+    retry after a lost connection) saves it once. An undo or a correction is an entry of its own (a minus figure).
+    """
+    KINDS = [("scan", "Scan"), ("qty", "Typed Qty"), ("undo", "Undo"), ("fix", "Correction")]
+    count = models.ForeignKey(StockCount, on_delete=models.CASCADE, related_name="entries")
+    variant = models.ForeignKey("catalog.ProductVariant", on_delete=models.PROTECT, related_name="+")
+    qty = models.DecimalField(max_digits=18, decimal_places=3)
+    kind = models.CharField(max_length=5, choices=KINDS, default="scan")
+    code = models.CharField(max_length=120, blank=True)
+    client_id = models.CharField(max_length=64)
+    counted_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+
+    class Meta:
+        ordering = ["created_at"]
+        constraints = [models.UniqueConstraint(fields=["count", "client_id"], name="count_entry_once")]
 
 
 class InventoryAlert(TenantModel):

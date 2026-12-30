@@ -1,3 +1,4 @@
+from decimal import Decimal
 from rest_framework import serializers
 
 from .models import Batch, Bin, InventoryAlert, ReasonCode, StockAdjustment, StockAdjustmentLine, StockCount, StockCountLine, StockLevel, StockMovement, StockTransfer, StockTransferLine, Warehouse
@@ -200,19 +201,74 @@ class StockCountSerializer(serializers.ModelSerializer):
     lines = StockCountLineSerializer(many=True, read_only=True)
     warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
     started_by_name = serializers.CharField(source="started_by.full_name", read_only=True, default="")
+    finished_by_name = serializers.CharField(source="finished_by.full_name", read_only=True, default="")
+    mode_label = serializers.CharField(source="get_mode_display", read_only=True)
     adjustment_number = serializers.CharField(source="adjustment.number", read_only=True, default="")
     adjustment_increase_number = serializers.CharField(source="adjustment_increase.number", read_only=True, default="")
     progress = serializers.SerializerMethodField()
+    counted = serializers.SerializerMethodField()
+    result = serializers.SerializerMethodField()
 
     class Meta:
         model = StockCount
-        fields = ["id", "number", "warehouse", "warehouse_name", "type", "status", "scope", "started_by_name", "posted_by", "posted_at", "tolerance_pct", "adjustment", "adjustment_number", "adjustment_increase", "adjustment_increase_number", "notes", "lines", "progress", "created_at"]
-        read_only_fields = ["id", "number", "status", "posted_by", "posted_at", "adjustment", "adjustment_increase", "created_at"]
+        fields = ["id", "number", "warehouse", "warehouse_name", "type", "mode", "mode_label", "status", "scope", "started_by_name", "posted_by", "posted_at", "finished_at", "finished_by_name",
+                  "tolerance_pct", "adjustment", "adjustment_number", "adjustment_increase", "adjustment_increase_number", "notes", "lines", "progress", "counted", "result", "created_at"]
+        read_only_fields = ["id", "number", "status", "posted_by", "posted_at", "finished_at", "adjustment", "adjustment_increase", "created_at"]
+
+    def _one(self):
+        view = self.context.get("view")
+        return getattr(view, "action", None) not in ("list", "export")
+
+    def to_representation(self, obj):
+        data = super().to_representation(obj)
+        if not self._one():
+            data.pop("lines", None)  # a list row needs the figures, not every line
+        data["products"] = data["progress"].get("products", data["progress"].get("counted"))
+        data["pieces"] = data["progress"].get("pieces", "")
+        return data
 
     def get_progress(self, obj):
+        if obj.mode:
+            from django.db.models import Q, Sum
+
+            agg = obj.entries.aggregate(pieces=Sum("qty"))
+            products = obj.entries.values("variant_id").annotate(q=Sum("qty")).filter(~Q(q=0)).count()
+            return {"total": products, "counted": products, "products": products, "pieces": str(agg["pieces"] or 0)}
         total = obj.lines.count()
         done = obj.lines.filter(counted_qty__isnull=False).count()
         return {"total": total, "counted": done}
+
+    def get_counted(self, obj):
+        """The scanned count's items so far, the last one counted first (the counting screen's list)."""
+        if not obj.mode or not self._one():
+            return None
+        from django.db.models import Max, Sum
+
+        rows = list(obj.entries.values("variant_id", "variant__name", "variant__sku", "variant__product__item_code", "variant__product__upc", "variant__product__packing")
+                    .annotate(q=Sum("qty"), at=Max("created_at")).order_by("-at"))
+        last_by = {}
+        for vid, name in obj.entries.order_by("created_at").values_list("variant_id", "counted_by__full_name"):
+            last_by[vid] = name or ""
+        return [{"variant": str(r["variant_id"]), "name": r["variant__name"], "sku": r["variant__sku"], "item_code": r["variant__product__item_code"] or "", "upc": r["variant__product__upc"] or "",
+                 "packing": r["variant__product__packing"] or 1, "qty": str(r["q"]), "last_at": r["at"], "by": last_by.get(r["variant_id"], "")} for r in rows if r["q"]]
+
+    def get_result(self, obj):
+        """A finished count in four figures: lower than Qty, extra, not counted, matched (products and pieces)."""
+        if obj.status != "finished":
+            return None
+        out = {k: {"products": 0, "qty": Decimal("0")} for k in ("lower", "extra", "not_counted", "matched")}
+        for system, counted in obj.lines.values_list("system_qty", "counted_qty"):
+            if counted is None:
+                k, d = "not_counted", system
+            elif counted < system:
+                k, d = "lower", system - counted
+            elif counted > system:
+                k, d = "extra", counted - system
+            else:
+                k, d = "matched", counted
+            out[k]["products"] += 1
+            out[k]["qty"] += d
+        return {k: {"products": v["products"], "qty": str(v["qty"])} for k, v in out.items()}
 
 
 class InventoryAlertSerializer(serializers.ModelSerializer):

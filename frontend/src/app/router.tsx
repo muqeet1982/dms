@@ -20,7 +20,8 @@ import { DeliveryNoteDetailPage, DeliveryNotesPage, DriversPage, PickListDetailP
 import { DeliveryRoutePage } from "@/features/delivery/DeliveryRoutePage";
 import { FuelPricesPage } from "@/features/delivery/FuelPricesPage";
 import { BrandsPage, CategoriesPage, DatedDiscountsPage, DeletedProductsPage, LabelsPage, PriceListsPage, ProductDetailPage, ProductFormPage, ProductsPage, SchemesPage, UomsPage, LocationsPage } from "@/features/catalog/CatalogPages";
-import { AdjustmentDetailPage, AdjustmentFormPage, AdjustmentsPage, AlertsPage, BatchesPage, CountDetailPage, CountFormPage, CountsPage, StockLookupPage, StockPage, TransferDetailPage, TransferFormPage, TransfersPage } from "@/features/inventory/InventoryPages";
+import { AdjustmentDetailPage, AdjustmentFormPage, AdjustmentsPage, AlertsPage, BatchesPage, StockLookupPage, StockPage, TransferDetailPage, TransferFormPage, TransfersPage } from "@/features/inventory/InventoryPages";
+import { CountDetailPage, CountFormPage, CountsPage } from "@/features/inventory/StockCount";
 import { BillDetailPage, BillFormPage, BillsPage, GrnDetailPage, GrnFormPage, GrnsPage, PurchaseOrderDetailPage, PurchaseOrderFormPage, PurchaseOrdersPage, PurchaseReturnDetailPage, PurchaseReturnFormPage, PurchaseReturnsPage } from "@/features/purchasing/PurchasingPages";
 import { AccountLedgerPage, AccountingDashboardPage, AccountsPage, BankCashPage, ChequeBooksPage, ChequesPage, ExpenseDetailPage, ExpenseFormPage, ExpensesPage, JournalDetailPage, JournalFormPage, JournalsPage, OpeningBalancesPage, PaymentDetailPage, PaymentFormPage, PaymentsPage, PeriodsPage, ReconciliationPage } from "@/features/accounting/AccountingPages";
 import { ReportViewPage, ReportsPage } from "@/features/reports/ReportsPages";

@@ -1359,6 +1359,67 @@ def stock_ledger(variant=None, warehouse=None, date_from=None, date_to=None, typ
             "text_columns": ["item_code", "upc", "batch"], "rows": rows, "totals": totals, **more}
 
 
+COUNT_SHOW = {"Lower Than Qty": "lower", "Extra": "extra", "Not Counted": "not_counted", "Matched": "matched"}
+COUNT_RESULT = {"lower": "Lower Than Qty", "extra": "Extra", "not_counted": "Not Counted", "matched": "Matched"}
+
+
+def stock_count_result(count=None, show=None, **_):
+    """
+    A finished stock count, item by item (owner, 30 Dec 2026: "once stock count is done, it should tell me what is
+    lower than qty and which items are extra"): the software's Qty when the item was counted, what was counted, the
+    difference and its worth at D.P. Not Counted is an item the software holds there that nobody scanned. Issued,
+    Awaiting Delivery is beside it: goods issued but still waiting for the van are counted on the shelf and read as Extra.
+    With no count picked, the last one finished.
+    """
+    from apps.inventory.models import StockCount
+
+    counts = StockCount.objects.filter(status="finished").select_related("warehouse")
+    c = counts.filter(pk=count).first() if count else counts.order_by("-finished_at").first()
+    cols = ["name", "result", "system_qty", "counted_qty", "difference_qty", "awaiting", "value", "by", "counted_at", "note"]
+    labels = {"name": "Product Name", "result": "Result", "system_qty": "Qty (Software)", "counted_qty": "Counted", "difference_qty": "Difference",
+              "awaiting": "Issued, Awaiting Delivery", "value": "Difference Value (D.P)", "by": "Counted By", "counted_at": "Counted At", "note": "Note",
+              "item_code": "Item Code", "upc": "UPC"}
+    if c is None:
+        return {"title": "Stock count result", "columns": cols, "rows": [], "totals": {}, "column_labels": labels}
+    want = COUNT_SHOW.get(str(show or "").strip())
+    groups = {k: {"products": 0, "qty": Z} for k in COUNT_RESULT}
+    rows = []
+    for l in c.lines.select_related("variant__product", "counted_by"):
+        system = l.system_qty
+        if l.counted_qty is None:
+            key, diff = "not_counted", -system
+        else:
+            diff = l.counted_qty - system
+            key = "lower" if diff < 0 else "extra" if diff > 0 else "matched"
+        groups[key]["products"] += 1
+        groups[key]["qty"] += abs(diff) if key != "matched" else l.counted_qty
+        if want and key != want:
+            continue
+        code = _product_cell(l.variant)
+        dp = l.variant.cost_price or Z
+        rows.append({"name": code["product"], "item_code": code["item_code"], "upc": code["upc"], "codes": code["codes"], "result": COUNT_RESULT[key], "_key": key,
+                     "system_qty": str(system), "counted_qty": "" if l.counted_qty is None else str(l.counted_qty), "difference_qty": str(diff),
+                     "awaiting": str(l.awaiting_qty or Z), "value": str((diff * dp).quantize(Decimal("0.01"))),
+                     "by": l.counted_by.full_name if l.counted_by_id else "", "counted_at": l.counted_at, "note": l.note,
+                     "variant_id": str(l.variant_id), "warehouse_id": str(c.warehouse_id)})
+    order = list(COUNT_RESULT)
+    # the shortages first and the biggest of them on top, then the extras, then what nobody counted, then the matches
+    rows.sort(key=lambda r: (order.index(r["_key"]), Decimal(r["difference_qty"]) if r["_key"] == "lower" else -abs(Decimal(r["difference_qty"])), r["name"].lower()))
+    for r in rows:
+        del r["_key"]
+    totals = {"system_qty": str(sum((Decimal(r["system_qty"]) for r in rows), Z)), "counted_qty": str(sum((Decimal(r["counted_qty"] or 0) for r in rows), Z)),
+              "difference_qty": str(sum((Decimal(r["difference_qty"]) for r in rows), Z)), "value": str(sum((Decimal(r["value"]) for r in rows), Z))}
+    tone = {"lower": "danger", "extra": "warning", "not_counted": "secondary", "matched": "success"}
+    icon = {"lower": "ti-arrow-down", "extra": "ti-arrow-up", "not_counted": "ti-question-mark", "matched": "ti-check"}
+    summary = [{"label": COUNT_RESULT[k], "value": str(g["qty"]), "qty": True, "sub": f"{g['products']} product{'' if g['products'] == 1 else 's'}", "tone": tone[k], "icon": icon[k],
+                "params": {"show": COUNT_RESULT[k]}} for k, g in groups.items()]
+    when = timezone.localtime(c.finished_at).strftime("%d/%m/%Y %H:%M") if c.finished_at else ""
+    return {"title_suffix": f"{c.number} · {c.warehouse.name} · {when}", "columns": cols, "export_columns": ["name", "item_code", "upc", *cols[1:]],
+            "rows": rows, "totals": totals, "summary": summary, "column_labels": labels, "notes": {"name": "codes"}, "column_styles": {"name": "bold"},
+            "text_columns": ["item_code", "upc", "note", "result"], "popups": {"awaiting": {"kind": "awaiting_delivery", "params": {"variant": "variant_id", "warehouse": "warehouse_id"}}},
+            "action": {"label": f"Open {c.number}", "to": f"/app/inventory/counts/{c.pk}", "icon": "ti-scan"}}
+
+
 def movement_summary(date_from=None, date_to=None, warehouse=None, **_):
     from apps.inventory.models import StockMovement
 

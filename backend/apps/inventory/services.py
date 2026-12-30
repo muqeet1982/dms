@@ -636,9 +636,16 @@ class AdjustmentService:
 class CountService:
     @staticmethod
     @transaction.atomic
-    def open(*, warehouse, type="full", scope=None, tolerance_pct=None, notes=""):
+    def open(*, warehouse, type="full", scope=None, tolerance_pct=None, notes="", mode=""):
         tenant = get_current_tenant()
-        count = StockCount.objects.create(number=next_number("stock_count"), warehouse=warehouse, type=type, scope=scope or {}, started_by=get_current_user(), tolerance_pct=tolerance_pct if tolerance_pct is not None else Decimal(str(tenant.setting("count_tolerance_pct") or 2)), notes=notes)
+        count = StockCount.objects.create(number=next_number("stock_count"), warehouse=warehouse, type=type, scope=scope or {}, started_by=get_current_user(), tolerance_pct=tolerance_pct if tolerance_pct is not None else Decimal(str(tenant.setting("count_tolerance_pct") or 2)), notes=notes, mode=mode or "")
+        if count.mode:
+            # a scanned count (30 Dec 2026) takes no copy of the stock at the start: each item's Qty is read when it
+            # is counted, and the lines are made when the count is finished
+            count.status = "counting"
+            count.save(update_fields=["status"])
+            AuditService.log("count.opened", count, after={"mode": count.mode})
+            return count
         levels = StockLevel.objects.filter(warehouse=warehouse).select_related("variant", "variant__product")
         scope = scope or {}
         if scope.get("categories"):
@@ -707,6 +714,136 @@ class CountService:
         count.posted_at = timezone.now()
         count.save()
         AuditService.log("status.posted", count, after={"decrease": count.adjustment.number if count.adjustment else None, "increase": count.adjustment_increase.number if count.adjustment_increase else None})
+        return count
+
+
+class ScanCountService:
+    """
+    The scanned stock count (owner, 30 Dec 2026). Entries come in batches from the screen, each with its own id so a
+    retry never counts twice; the count of an item is the sum of its entries. Finishing compares each item with the
+    software's Qty at the time it was last counted: what moved after that (a delivery note issued while the shelf was
+    being counted) is taken off the Qty and named in the note, so it is not read as a shortage.
+    """
+
+    MAX_QTY = Decimal("99999")
+
+    @staticmethod
+    def totals(count):
+        """{variant id: counted} — every item with entries, even one that came back to 0."""
+        from django.db.models import Sum as S
+
+        return {str(r["variant_id"]): r["q"] or Decimal("0") for r in count.entries.values("variant_id").annotate(q=S("qty"))}
+
+    @staticmethod
+    @transaction.atomic
+    def add(count, entries):
+        from apps.catalog.models import ProductVariant
+        from .models import StockCountEntry
+
+        count = StockCount.objects.select_for_update().get(pk=count.pk)
+        if count.status != "counting":
+            raise DomainError(f"{count.number} is not open for counting.", code="count_closed", status_code=409)
+        if not isinstance(entries, list):
+            raise DomainError("Send a list of entries.", status_code=400)
+        known = set(count.entries.filter(client_id__in=[str(e.get("client_id") or "") for e in entries]).values_list("client_id", flat=True))
+        variants = {str(v.pk): v for v in ProductVariant.objects.filter(pk__in={str(e.get("variant") or "") for e in entries if e.get("variant")})}
+        user, new = get_current_user(), []
+        for e in entries:
+            cid = str(e.get("client_id") or "").strip()[:64]
+            if not cid:
+                raise DomainError("Every entry needs its id.", status_code=400)
+            if cid in known:
+                continue
+            v = variants.get(str(e.get("variant") or ""))
+            if v is None:
+                raise DomainError("That item is not in the catalogue.", status_code=400)
+            try:
+                q = Decimal(str(e.get("qty")))
+            except Exception:
+                raise DomainError("Qty must be a number.", status_code=400)
+            kind = e.get("kind") if e.get("kind") in ("scan", "qty", "undo", "fix") else "scan"
+            if q == 0 or abs(q) > ScanCountService.MAX_QTY or (kind in ("scan", "qty") and q < 0):
+                raise DomainError(f"{v.name}: {q} is not a qty that can be counted.", status_code=400)
+            known.add(cid)
+            new.append(StockCountEntry(tenant_id=count.tenant_id, count=count, variant=v, qty=q, kind=kind, code=str(e.get("code") or "")[:120], client_id=cid, counted_by=user, created_by=user))
+        StockCountEntry.objects.bulk_create(new)
+        totals = ScanCountService.totals(count)
+        below = [variants[k].name if k in variants else k for k, q in totals.items() if q < 0]
+        if below:
+            raise DomainError(f"{below[0]} would be counted below 0.", status_code=400)
+        return {"saved": len(new), "totals": {k: str(q) for k, q in totals.items()}}
+
+    @staticmethod
+    @transaction.atomic
+    def finish(count):
+        from django.db.models import Max
+        from django.db.models import Sum as S
+
+        from apps.delivery.awaiting import by_variant
+
+        count = StockCount.objects.select_for_update().get(pk=count.pk)
+        if count.status != "counting":
+            raise DomainError(f"{count.number} is not open for counting.", code="count_closed", status_code=409)
+        if not count.entries.exists():
+            raise DomainError("Nothing has been counted yet.", code="nothing_counted", status_code=400)
+        counted = {r["variant_id"]: r for r in count.entries.values("variant_id").annotate(q=S("qty"), at=Max("created_at"))}
+        last_by = {}
+        for vid, uid in count.entries.order_by("created_at").values_list("variant_id", "counted_by_id"):
+            last_by[vid] = uid
+        on_hand = {r["variant_id"]: r["q"] or Decimal("0") for r in StockLevel.objects.filter(warehouse=count.warehouse).values("variant_id").annotate(q=S("qty_on_hand"))}
+        waiting = by_variant(warehouse=count.warehouse_id)
+        count.lines.all().delete()
+        lines = []
+        for vid in set(counted) | {v for v, q in on_hand.items() if q != 0}:
+            now = on_hand.get(vid, Decimal("0"))
+            c = counted.get(vid)
+            if c is not None and not c["q"]:
+                c = None  # scanned and all taken back: as if never counted
+                if not now:
+                    continue
+            system, note = now, ""
+            if c is not None:
+                # what the software did with this item after it was counted is not on the shelf the counter saw
+                after = list(StockMovement.objects.filter(warehouse=count.warehouse, variant_id=vid, created_at__gt=c["at"]).values_list("qty", "reference_number"))
+                moved = sum((q for q, _ in after), Decimal("0"))
+                if moved:
+                    system = now - moved
+                    refs = list(dict.fromkeys(r for _, r in after if r))
+                    named = f" ({', '.join(refs[:4])}{', …' if len(refs) > 4 else ''})" if refs else ""
+                    note = f"After counting: {'+' if moved > 0 else ''}{moved.normalize():f}{named}, Qty now {now.normalize():f}"[:300]
+            lines.append(StockCountLine(tenant_id=count.tenant_id, count=count, variant_id=vid, system_qty=system, counted_qty=c["q"] if c else None, counted_at=c["at"] if c else None,
+                                        counted_by_id=last_by.get(vid) if c else None, scanned=count.mode == "each", awaiting_qty=waiting.get(vid, Decimal("0")), note=note))
+        StockCountLine.objects.bulk_create(lines)
+        count.status, count.finished_at, count.finished_by = "finished", timezone.now(), get_current_user()
+        count.save(update_fields=["status", "finished_at", "finished_by"])
+        short = sum(1 for l in lines if l.counted_qty is not None and l.counted_qty < l.system_qty)
+        extra = sum(1 for l in lines if l.counted_qty is not None and l.counted_qty > l.system_qty)
+        AuditService.log("count.finished", count, after={"products": len(lines), "lower": short, "extra": extra, "not_counted": sum(1 for l in lines if l.counted_qty is None)})
+        return count
+
+    @staticmethod
+    @transaction.atomic
+    def reopen(count):
+        count = StockCount.objects.select_for_update().get(pk=count.pk)
+        if count.status != "finished":
+            raise DomainError(f"{count.number} is not finished.", status_code=409)
+        count.status, count.finished_at, count.finished_by = "counting", None, None
+        count.save(update_fields=["status", "finished_at", "finished_by"])
+        AuditService.log("count.reopened", count)
+        return count
+
+    @staticmethod
+    @transaction.atomic
+    def restart(count):
+        count = StockCount.objects.select_for_update().get(pk=count.pk)
+        if count.status not in ("counting", "finished") or not count.mode:
+            raise DomainError(f"{count.number} cannot be started again.", status_code=409)
+        cleared = count.entries.count()
+        count.entries.all().delete()
+        count.lines.all().delete()
+        count.status, count.finished_at, count.finished_by = "counting", None, None
+        count.save(update_fields=["status", "finished_at", "finished_by"])
+        AuditService.log("count.restarted", count, after={"entries_cleared": cleared})
         return count
 
 
