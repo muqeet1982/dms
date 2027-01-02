@@ -31,6 +31,9 @@ def test_the_supplier_invoice_number_is_kept_listed_searched_and_goes_on_the_bil
 
     flow = api.get(f"/api/v1/purchase-orders/{po['id']}/receiving").data
     assert any(d.get("invoice") == "KEU-101672" for d in flow["deliveries"]), flow
+    # and on the Stock ledger's Invoice No (owner, 2 Jan 2027)
+    led = api.get("/api/v1/reports/stock_ledger", {"variant": po["lines"][0]["variant"]}).data["rows"]
+    assert [r["invoice"] for r in led if r["reference"] == g["number"]] == ["KEU-101672"], led
 
     # a bill made from the receipt with no number of its own takes the receipt's
     bill = api.post("/api/v1/purchase-bills", {"supplier": str(ready["supplier"].id), "grns": [g["id"]]}, format="json")

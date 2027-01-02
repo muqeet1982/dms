@@ -1346,6 +1346,62 @@ def stock_summary(warehouse=None, **_):
             "popups": {"dispatched": {"kind": "awaiting_delivery", "params": {"variant": "variant_id", "warehouse": "warehouse_id", "batch": "batch_key"}}}}
 
 
+def _movement_invoices(moves):
+    """The invoice behind each stock movement (owner, 2 Jan 2027: "Stock ledger give column for invoice number as well"): a sale,
+    its return at the door or an issue reversed, the delivery note's bill; a sales return, the bill it came back on; a goods
+    receipt or a return to the supplier, the supplier's invoice number. Old trip-level moves find their note by the order or
+    note number they name."""
+    import re
+
+    from apps.delivery.models import DeliveryNote
+    from apps.purchasing.models import GoodsReceipt, PurchaseBill, PurchaseReturn
+    from apps.sales.models import CreditNote, SalesInvoice
+
+    ids = defaultdict(set)
+    for m in moves:
+        if m.reference_id:
+            ids[m.reference_type].add(m.reference_id)
+    bill = {}   # delivery note id → its bill's number, a live bill before a cancelled one
+    def bills_of(notes):
+        for dn_id, number, status in SalesInvoice.objects.filter(delivery_note_id__in=list(notes)).values_list("delivery_note_id", "number", "status"):
+            if str(dn_id) not in bill or status != "cancelled":
+                bill[str(dn_id)] = number
+    notes = set(ids["DeliveryNote"])
+    trip_dn, by_number = {}, {}
+    if ids["DeliveryTrip"]:
+        for dn_id, trip_id, order_no, dn_no in DeliveryNote.objects.filter(trip_id__in=list(ids["DeliveryTrip"])).values_list("pk", "trip_id", "order__number", "number"):
+            trip_dn[(str(trip_id), order_no)] = str(dn_id)
+            by_number[dn_no] = str(dn_id)
+            notes.add(str(dn_id))
+    bills_of(notes)
+    cn_bill = dict((str(k), v) for k, v in CreditNote.objects.filter(pk__in=list(ids["CreditNote"])).exclude(invoice=None).values_list("pk", "invoice__number"))
+    # a receipt saved before it kept the supplier's invoice number (2 Jan 2027) has it on its bill
+    grn_ids = set(ids["GoodsReceipt"]) | {str(g) for g in PurchaseReturn.objects.filter(pk__in=list(ids["PurchaseReturn"])).values_list("grn_id", flat=True) if g}
+    on_bill = {}
+    for g, no in PurchaseBill.grns.through.objects.filter(goodsreceipt_id__in=list(grn_ids)).exclude(purchasebill__status="cancelled").values_list("goodsreceipt_id", "purchasebill__supplier_invoice_no"):
+        if no:
+            on_bill.setdefault(str(g), no)
+    grn_inv = {str(k): v or on_bill.get(str(k), "") for k, v in GoodsReceipt.objects.filter(pk__in=list(grn_ids)).values_list("pk", "supplier_invoice_no")}
+    pr_inv = {str(k): grn_inv.get(str(g), "") for k, g in PurchaseReturn.objects.filter(pk__in=list(ids["PurchaseReturn"])).values_list("pk", "grn_id")}
+    out = {}
+    for m in moves:
+        ref, kind = m.reference_id, m.reference_type
+        if kind == "DeliveryNote":
+            out[m.pk] = bill.get(ref, "")
+        elif kind == "CreditNote":
+            out[m.pk] = cn_bill.get(ref, "")
+        elif kind == "GoodsReceipt":
+            out[m.pk] = grn_inv.get(ref, "")
+        elif kind == "PurchaseReturn":
+            out[m.pk] = pr_inv.get(ref, "")
+        elif kind == "DeliveryTrip":
+            order = re.search(r"Order (\S+)", m.note or "")
+            named = re.search(r"from (\S+)", m.note or "")
+            dn = trip_dn.get((ref, order.group(1))) if order else by_number.get(named.group(1)) if named else None
+            out[m.pk] = bill.get(dn, "") if dn else ""
+    return out
+
+
 def stock_ledger(variant=None, warehouse=None, date_from=None, date_to=None, type=None, **_):
     """
     Every stock movement, oldest first, with the item's running balance (owner, 7 Dec 2026: "Stock Ledger report hid. show
@@ -1377,6 +1433,8 @@ def stock_ledger(variant=None, warehouse=None, date_from=None, date_to=None, typ
         qs = qs.filter(occurred_at__date__lte=date_to)
     opening = sum(bal.values(), Z)
     rows, qty_in, qty_out, value = [], Z, Z, Z
+    qs = list(qs)
+    invoice_of = _movement_invoices([m for m in qs if not want or m.movement_type == want])
     for m in qs:
         bal[m.variant_id] += m.qty
         if want and m.movement_type != want:
@@ -1388,19 +1446,19 @@ def stock_ledger(variant=None, warehouse=None, date_from=None, date_to=None, typ
         code = _product_cell(m.variant)
         rows.append({"date": m.occurred_at, "warehouse": m.warehouse.name, "name": code["product"], "item_code": code["item_code"], "upc": code["upc"], "codes": code["codes"],
                      "batch": m.batch.batch_no if m.batch else "", "type": names.get(m.movement_type, m.movement_type), "reference": m.reference_number,
-                     "qty_in": str(m.qty if m.qty > 0 else Z), "qty_out": str(-m.qty if m.qty < 0 else Z), "unit_cost": str(m.unit_cost), "value": str(worth),
+                     "invoice": invoice_of.get(m.pk, ""), "qty_in": str(m.qty if m.qty > 0 else Z), "qty_out": str(-m.qty if m.qty < 0 else Z), "unit_cost": str(m.unit_cost), "value": str(worth),
                      "balance": str(bal[m.variant_id]), "by": m.performed_by.full_name if m.performed_by else ""})
     # no SKU (the item code is the same), and the Item Code and UPC under the product's name (owner, 13 Dec 2026); a file
     # keeps them as columns of their own, as Stock ageing does
-    cols = ["date", "warehouse", "name", "batch", "type", "reference", "qty_in", "qty_out", "unit_cost", "value", "balance", "by"]
+    cols = ["date", "warehouse", "name", "batch", "type", "reference", "invoice", "qty_in", "qty_out", "unit_cost", "value", "balance", "by"]
     totals = {"opening": str(opening), "qty_in": str(qty_in), "qty_out": str(qty_out), "value": str(value), "closing": str(sum(bal.values(), Z))}
     more = {}
     if variant and not warehouse and not want:
         more["out_vs_sold"] = tie = explain(variant, date_from, date_to)
         totals.update({"qty_sold": tie["sold"], "out_not_sold": tie["difference"]})
     return {"columns": cols, "export_columns": [*cols[:3], "item_code", "upc", *cols[3:]], "notes": {"name": "codes"}, "column_styles": {"name": "bold"},
-            "column_labels": {"name": "Product Name", "item_code": "Item Code", "upc": "UPC", "qty_sold": "Sold (Sales By Product)", "out_not_sold": "Out, Not Sold"},
-            "text_columns": ["item_code", "upc", "batch"], "rows": rows, "totals": totals, **more}
+            "column_labels": {"name": "Product Name", "item_code": "Item Code", "upc": "UPC", "invoice": "Invoice No", "qty_sold": "Sold (Sales By Product)", "out_not_sold": "Out, Not Sold"},
+            "text_columns": ["item_code", "upc", "batch", "invoice"], "rows": rows, "totals": totals, **more}
 
 
 COUNT_SHOW = {"Lower Than Qty": "lower", "Extra": "extra", "Not Counted": "not_counted", "Matched": "matched"}

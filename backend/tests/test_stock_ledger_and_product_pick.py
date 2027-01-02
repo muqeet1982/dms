@@ -35,7 +35,7 @@ def two(api, tenant):
     r = api.post("/api/v1/credit-notes", {"customer": str(cust.id), "invoice": inv["id"], "warehouse": str(wh.id), "reason": "returned", "post": True,
                                           "lines": [{"variant": str(w.id), "qty": "2", "restock": True, "condition": "good"}]}, format="json")
     assert r.status_code == 201, r.content
-    return {"v": v, "w": w, "wh": wh}
+    return {"v": v, "w": w, "wh": wh, "invoice": inv["number"]}
 
 
 def test_sales_by_product_takes_several_products(api, two):
@@ -105,3 +105,18 @@ def test_the_product_search_box_loads_every_product(api, two):
 
     assert VariantViewSet.pagination_class.max_page_size >= 2000
     assert len(api.get("/api/v1/variants", {"is_active": "true", "page_size": 2000}).data["results"]) == 2
+
+
+def test_stock_ledger_shows_the_invoice_number(api, tenant, two):
+    """Owner, 2 Jan 2027: "Stock ledger give column for invoice number as well" — the sale's bill, the bill a return came back on,
+    and the supplier's invoice number on a receipt."""
+    from apps.inventory.services import StockService
+
+    with tenant_context(tenant, tenant.owner):
+        StockService.move(warehouse=two["wh"], variant=two["w"], qty=D("1"), movement_type="adjustment", unit_cost=D("40"))
+    data = api.get("/api/v1/reports/stock_ledger", {"variant": str(two["w"].id)}).data
+    assert data["columns"][data["columns"].index("reference") + 1] == "invoice" and data["column_labels"]["invoice"] == "Invoice No"
+    by = {r["type"]: r for r in data["rows"]}
+    assert by["Sale dispatch"]["invoice"] == two["invoice"]
+    assert by["Sales return"]["invoice"] == two["invoice"] and by["Sales return"]["reference"] != two["invoice"]
+    assert by["Adjustment"]["invoice"] == "" and by["Opening"]["invoice"] == ""
