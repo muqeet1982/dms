@@ -205,6 +205,7 @@ class GoodsReceiptViewSet(DocumentViewSet):
         "cancel": "purchasing.delete_grn",
         "scans": "purchasing.change_grn",
         "pdf": "purchasing.view_grn",
+        "supplier_invoice": "purchasing.change_grn",
     })
     filterset_fields = ["status", "supplier", "warehouse", "po", "billed"]
     search_fields = ["number", "supplier__name", "supplier_challan_no", "supplier_invoice_no", "po__number"]
@@ -221,7 +222,12 @@ class GoodsReceiptViewSet(DocumentViewSet):
         instance.delete()
 
     def get_queryset(self):
-        return warehouse_scope(self.request, GoodsReceipt.objects.select_related("supplier", "warehouse", "po", "received_by", "journal").prefetch_related("lines__variant__product", "lines__packaging", "landed_costs"))
+        qs = warehouse_scope(self.request, GoodsReceipt.objects.select_related("supplier", "warehouse", "po", "received_by", "journal").prefetch_related("lines__variant__product", "lines__packaging", "landed_costs", "returns__lines"))
+        # the receipts that brought in one product (owner, 2 Jan 2027: "in GRN also give Product search")
+        variant = self.request.query_params.get("variant")
+        if variant:
+            qs = qs.filter(lines__variant_id=variant).distinct()
+        return qs
 
     def perform_create(self, serializer):
         """
@@ -256,6 +262,14 @@ class GoodsReceiptViewSet(DocumentViewSet):
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):
         return Response(GoodsReceiptSerializer(GoodsReceiptService.post(self.get_object())).data)
+
+    @action(detail=True, methods=["post"], url_path="supplier-invoice")
+    def supplier_invoice(self, request, pk=None):
+        """`POST /goods-receipts/{id}/supplier-invoice {supplier_invoice_no}` — the supplier's invoice number on any receipt,
+        posted and billed ones too (owner, 2 Jan 2027: "Edit Supplier Invoice option for old GRNs"): a reference only, no
+        stock or money moves."""
+        grn = self.get_object()
+        return Response(GoodsReceiptSerializer(GoodsReceiptService.set_supplier_invoice(grn, request.data.get("supplier_invoice_no"))).data)
 
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):

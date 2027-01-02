@@ -129,6 +129,23 @@ class GoodsReceiptSerializer(serializers.ModelSerializer):
     bills = serializers.SerializerMethodField()
     line_items = serializers.SerializerMethodField()
     total_qty = serializers.SerializerMethodField()
+    returns = serializers.SerializerMethodField()
+    returned_by_item = serializers.SerializerMethodField()
+
+    def get_returns(self, obj):
+        """The purchase returns and claims linked to this receipt."""
+        return [{"id": str(r.pk), "number": r.number, "date": r.date, "status": r.status, "total": str(r.total), "is_debit_note_only": r.is_debit_note_only}
+                for r in obj.returns.all() if r.status != "cancelled"]
+
+    def get_returned_by_item(self, obj):
+        """{variant id: pieces} already sent back or claimed against this receipt."""
+        out = {}
+        for r in obj.returns.all():
+            if r.status == "cancelled":
+                continue
+            for l in r.lines.all():
+                out[str(l.variant_id)] = str(Decimal(out.get(str(l.variant_id), "0")) + l.qty)
+        return out
 
     def get_line_items(self, obj):
         """How many items the receipt has (owner, 2 Jan 2027: 3 items of 5 each = 3), one item on two batch lines once."""
@@ -177,7 +194,7 @@ class GoodsReceiptSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = GoodsReceipt
-        fields = ["id", "number", "version", "po", "po_number", "supplier", "supplier_name", "warehouse", "warehouse_name", "date", "status", "supplier_challan_no", "supplier_invoice_no", "received_by", "received_by_name", "posted_at", "journal", "journal_number", "total_value", "line_items", "total_qty", "billed", "reused", "notes", "lines", "landed_costs", "created_at", "updated_at", "bills"]
+        fields = ["id", "number", "version", "po", "po_number", "supplier", "supplier_name", "warehouse", "warehouse_name", "date", "status", "supplier_challan_no", "supplier_invoice_no", "received_by", "received_by_name", "posted_at", "journal", "journal_number", "total_value", "line_items", "total_qty", "returns", "returned_by_item", "billed", "reused", "notes", "lines", "landed_costs", "created_at", "updated_at", "bills"]
         read_only_fields = ["id", "number", "version", "status", "received_by", "posted_at", "journal", "total_value", "billed", "created_at", "updated_at"]
         # goods are received against a purchase order, which says who they came from
         extra_kwargs = {"supplier": {"required": False}}
@@ -218,7 +235,7 @@ class PurchaseReturnLineSerializer(serializers.ModelSerializer):
         model = PurchaseReturnLine
         fields = ["id", "variant", "variant_name", "variant_sku", "batch", "batch_no", "qty", "unit_cost", "reason_code", "reason_name", "reason"]
         read_only_fields = ["id"]
-        extra_kwargs = {"unit_cost": {"required": False}}
+        extra_kwargs = {"unit_cost": {"required": False, "allow_null": True}}   # none: the GRN's cost, else the average
 
 
 class PurchaseReturnSerializer(serializers.ModelSerializer):

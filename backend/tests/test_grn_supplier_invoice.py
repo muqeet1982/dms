@@ -35,3 +35,27 @@ def test_the_supplier_invoice_number_is_kept_listed_searched_and_goes_on_the_bil
     # a bill made from the receipt with no number of its own takes the receipt's
     bill = api.post("/api/v1/purchase-bills", {"supplier": str(ready["supplier"].id), "grns": [g["id"]]}, format="json")
     assert bill.status_code == 201 and bill.data["supplier_invoice_no"] == "KEU-101672", bill.content
+
+
+def test_an_old_posted_billed_grn_takes_its_supplier_invoice_number_later(api, ready):  # noqa: F811
+    """Owner, 2 Jan 2027: "Edit Supplier Invoice option for old GRNs" — a reference only: no stock or money moves."""
+    po = _approved_order(api, ready)
+    body = {"warehouse": str(ready["wh"].id), "po": po["id"], "post": True,
+            "lines": [{"po_line": po["lines"][0]["id"], "variant": po["lines"][0]["variant"], "qty_accepted": "6"}]}
+    g = api.post("/api/v1/goods-receipts", body, format="json").data
+    bill = api.post("/api/v1/purchase-bills", {"supplier": str(ready["supplier"].id), "grns": [g["id"]], "post": True}, format="json")
+    assert bill.status_code == 201 and bill.data["supplier_invoice_no"] == "", bill.content
+    r = api.post(f"/api/v1/goods-receipts/{g['id']}/supplier-invoice", {"supplier_invoice_no": " KEU-7 "}, format="json")
+    assert r.status_code == 200 and r.data["supplier_invoice_no"] == "KEU-7" and r.data["status"] == "posted", r.content
+    assert api.get(f"/api/v1/purchase-bills/{bill.data['id']}").data["supplier_invoice_no"] == "KEU-7", "its bill had none, so it takes it"
+    assert api.post(f"/api/v1/goods-receipts/{g['id']}/supplier-invoice", {"supplier_invoice_no": "X" * 61}, format="json").status_code == 400
+
+
+def test_the_grn_list_finds_the_receipts_of_one_product(api, ready):  # noqa: F811
+    po = _approved_order(api, ready)
+    one = api.post("/api/v1/goods-receipts", {"warehouse": str(ready["wh"].id), "po": po["id"], "post": True,
+                                              "lines": [{"po_line": po["lines"][0]["id"], "variant": po["lines"][0]["variant"], "qty_accepted": "6"}]}, format="json").data
+    two = api.post("/api/v1/goods-receipts", {"warehouse": str(ready["wh"].id), "po": po["id"], "post": True,
+                                              "lines": [{"po_line": po["lines"][1]["id"], "variant": po["lines"][1]["variant"], "qty_accepted": "4"}]}, format="json").data
+    found = [x["number"] for x in api.get("/api/v1/goods-receipts", {"variant": str(ready["second"].id)}).data["results"]]
+    assert two["number"] in found and one["number"] not in found, found

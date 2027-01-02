@@ -250,6 +250,26 @@ class GoodsReceiptService:
             )
 
     @staticmethod
+    def set_supplier_invoice(grn, number):
+        number = (number or "").strip()
+        if len(number) > 60:
+            raise DomainError("The supplier invoice number can be at most 60 characters.", code="too_long", status_code=400)
+        if grn.status == "cancelled":
+            raise DomainError(f"{grn.number} is cancelled.", code="grn_cancelled", status_code=400)
+        before = grn.supplier_invoice_no
+        grn.supplier_invoice_no = number
+        grn.save(update_fields=["supplier_invoice_no", "updated_at"])
+        # its bill with no number of its own takes it, as a bill made from the receipt now would
+        filled = []
+        for bill in grn.bills.exclude(status="cancelled").filter(supplier_invoice_no=""):
+            if number:
+                bill.supplier_invoice_no = number[:60]
+                bill.save(update_fields=["supplier_invoice_no", "updated_at"])
+                filled.append(bill.number)
+        AuditService.log("supplier_invoice_no.changed", grn, before={"supplier_invoice_no": before}, after={"supplier_invoice_no": number, "bills": filled})
+        return grn
+
+    @staticmethod
     def check_editable(grn):
         """
         A receipt can only be corrected while it is still a draft.
@@ -663,6 +683,8 @@ class PurchaseReturnService:
     @staticmethod
     @transaction.atomic
     def create(*, supplier, warehouse, lines, grn=None, date=None, reason="", reason_code=None, notes="", is_debit_note_only=False):
+        if grn is not None:
+            PurchaseReturnService.check_against_grn(grn, supplier, lines)
         ret = PurchaseReturn.objects.create(number=derived_number(grn.po.number if grn and grn.po_id else None, "purchase_return", PurchaseReturn), supplier=supplier, warehouse=warehouse, grn=grn, date=date or timezone.localdate(), reason=reason, reason_code=reason_code, notes=notes, is_debit_note_only=is_debit_note_only)
         total = Decimal("0")
         for l in lines:
@@ -676,6 +698,44 @@ class PurchaseReturnService:
         ret.save(update_fields=["total"])
         AuditService.log("created", ret, after={"supplier": supplier.name, "total": str(total)})
         return ret
+
+    @staticmethod
+    def returned_from(grn, exclude=None):
+        """{variant id: pieces} already sent back or claimed against this receipt, and the returns that did it."""
+        qty, numbers = {}, {}
+        lines = PurchaseReturnLine.objects.filter(ret__grn=grn).exclude(ret__status="cancelled").select_related("ret")
+        if exclude is not None:
+            lines = lines.exclude(ret=exclude)
+        for l in lines:
+            qty[l.variant_id] = qty.get(l.variant_id, Decimal("0")) + l.qty
+            numbers.setdefault(l.variant_id, []).append(l.ret.number)
+        return qty, numbers
+
+    @staticmethod
+    def check_against_grn(grn, supplier, lines):
+        """A return linked to a GRN (owner, 2 Jan 2027: "give option to select GRN to link return with that GRN") sends back
+        only what that GRN received, less what earlier returns on it took back."""
+        if grn.supplier_id != supplier.pk:
+            raise DomainError(f"{grn.number} is from {grn.supplier.name}, not {supplier.name}.", code="grn_other_supplier", status_code=400)
+        if grn.status != "posted":
+            raise DomainError(f"{grn.number} is not posted, so nothing can go back from it.", code="grn_not_posted", status_code=400)
+        got, names = {}, {}
+        for gl in grn.lines.select_related("variant"):
+            got[gl.variant_id] = got.get(gl.variant_id, Decimal("0")) + gl.qty_accepted
+            names[gl.variant_id] = gl.variant.name
+        back, numbers = PurchaseReturnService.returned_from(grn)
+        asked = {}
+        for l in lines:
+            v = l["variant"]
+            if v.pk not in got:
+                raise DomainError(f"{v.name} is not on {grn.number}.", code="not_on_grn", status_code=400)
+            asked[v.pk] = asked.get(v.pk, Decimal("0")) + Decimal(str(l["qty"]))
+        for vid, q in asked.items():
+            left = got[vid] - back.get(vid, Decimal("0"))
+            if q > left:
+                fmt = lambda x: format(x.normalize(), "f")  # noqa: E731
+                before = f", and {fmt(back[vid])} went back already on {', '.join(sorted(set(numbers[vid])))}" if back.get(vid) else ""
+                raise DomainError(f"{grn.number} received {fmt(got[vid])} of {names[vid]}{before}. You are returning {fmt(q)}.", code="more_than_received", status_code=400)
 
     @staticmethod
     @transaction.atomic

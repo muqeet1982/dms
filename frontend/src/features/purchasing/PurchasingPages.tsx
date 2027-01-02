@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/api/client";
-import { boxes, date, datetime, money, qty } from "@/lib/format";
+import { boxes, date, datetime, labelCase, money, qty } from "@/lib/format";
 import { forgetDoc, useAction, useDoc, useOptions, useWarehouses } from "@/lib/hooks";
 import { pageRights, usePerms } from "@/lib/perms";
 import { toast } from "@/lib/toast";
@@ -315,7 +315,7 @@ function ReceivingPanel({ po }: { po: any }) {
 export function GrnsPage() {
   const { can } = usePerms();
   const cols: Column<any>[] = [{ key: "number", header: "GRN #", render: (g) => <span className="fw-semibold text-dark">{g.number}</span> }, { key: "date", header: "Date", render: (g) => date(g.date) }, { key: "supplier_name", header: "Supplier" }, { key: "po_number", header: "PO" }, { key: "warehouse_name", header: "Warehouse" }, { key: "supplier_challan_no", header: "Challan" }, { key: "supplier_invoice_no", header: "Supplier Invoice No" }, { key: "line_items", header: "Line Items", num: true }, { key: "total_qty", header: "Total Qty", num: true, render: (g) => qty(g.total_qty) }, { key: "total_value", header: "Value", num: true, render: (g) => money(g.total_value) }, { key: "billed", header: "Billed", render: (g) => (g.billed ? <span className="text-success">yes</span> : <span className="text-muted">no</span>) }, { key: "status", header: "Status", render: (g) => <StatusBadge status={g.status} /> }];
-  return <ListPage page="grns" title="Goods receipts (GRN)" endpoint="/api/v1/goods-receipts" columns={cols} rowLink={(g) => `/app/purchasing/grns/${g.id}`} createTo="/app/purchasing/grns/new" createLabel="New GRN" defaultOrdering="-date" filters={[{ name: "status", label: "Status", type: "select", options: ["draft", "posted", "cancelled"].map((s) => ({ value: s, label: s })) }, supFilter, { name: "billed", label: "Billed", type: "select", options: [{ value: "true", label: "Billed" }, { value: "false", label: "Unbilled" }] }]} />;
+  return <ListPage page="grns" title="Goods receipts (GRN)" endpoint="/api/v1/goods-receipts" columns={cols} rowLink={(g) => `/app/purchasing/grns/${g.id}`} createTo="/app/purchasing/grns/new" createLabel="New GRN" defaultOrdering="-date" filters={[{ name: "status", label: "Status", type: "select", options: ["draft", "posted", "cancelled"].map((s) => ({ value: s, label: s })) }, supFilter, { name: "variant", label: "Product", type: "entity", endpoint: "/api/v1/variants", query: { include_inactive: 1 }, mapOption: (v: any) => ({ id: v.id, label: v.name, sub: v.item_code || v.sku }) }, { name: "billed", label: "Billed", type: "select", options: [{ value: "true", label: "Billed" }, { value: "false", label: "Unbilled" }] }]} />;
 }
 
 export function GrnFormPage() {
@@ -1008,6 +1008,8 @@ export function GrnDetailPage() {
   const [del, setDel] = useState(false);
   /** Posting is irreversible except by cancelling the whole receipt, so it is never one click. */
   const [posting, setPosting] = useState(false);
+  // the supplier's invoice number is a reference only, so it can be changed on any receipt, posted ones too (owner, 2 Jan 2027)
+  const [invNo, setInvNo] = useState<string | null>(null);
   const nav = useNavigate();
   const g = q.data;
   // The receipt says it is billed but not by which bill, and the bills cannot be filtered by receipt. The
@@ -1018,6 +1020,10 @@ export function GrnDetailPage() {
   if (!g) return null;
   return (
     <>
+      <Modal open={invNo !== null} onClose={() => setInvNo(null)} title={labelCase("supplier invoice no")} size="sm"
+        footer={<><button className="btn btn-light" onClick={() => setInvNo(null)}>Cancel</button><button className="btn btn-primary" disabled={!!busy} onClick={async () => { await run("supplier-invoice", { supplier_invoice_no: invNo }, { success: "Saved" }); setInvNo(null); }}>Save</button></>}>
+        <input className="form-control" autoFocus maxLength={60} value={invNo || ""} onChange={(e) => setInvNo(e.target.value)} />
+      </Modal>
       <PageHeader title={g.number} badge={<StatusBadge status={g.status} />} crumbs={[{ label: "GRNs", to: "/app/purchasing/grns" }, { label: g.number }]}
         actions={<><button className="btn btn-outline-secondary" onClick={() => api.printDoc(`/api/v1/goods-receipts/${g.id}/pdf`)}><i className="ti ti-printer me-1" />Print</button><button className="btn btn-outline-secondary" onClick={() => api.download(`/api/v1/goods-receipts/${g.id}/pdf`, `${g.number}.pdf`)}><i className="ti ti-file-type-pdf me-1" />PDF</button>{g.status === "draft" && pageRights("grns").edit && <Link to={`/app/purchasing/grns/${g.id}/edit`} className="btn btn-outline-primary"><i className="ti ti-pencil me-1" />Edit</Link>}{g.status === "draft" && pageRights("grns").add && <button className="btn btn-success" disabled={!!busy} onClick={() => setPosting(true)}><i className="ti ti-check me-1" />Post</button>}{g.status === "posted" && !g.billed && pageRights("bills").extras.post && <Link to={`/app/purchasing/bills/new?grn=${g.id}&supplier=${g.supplier}`} className="btn btn-primary"><i className="ti ti-file-invoice me-1" />Create bill</Link>}{g.status !== "cancelled" && !g.billed && pageRights("grns").add && <button className="btn btn-outline-danger" onClick={() => setCancel(true)}>Cancel</button>}{g.status === "draft" && pageRights("grns").delete && <button className="btn btn-outline-danger" onClick={() => setDel(true)}><i className="ti ti-trash me-1" />Delete</button>}<button className="btn btn-outline-secondary" onClick={() => api.download(`/api/v1/goods-receipts/${g.id}/pdf`)}><i className="ti ti-printer me-1" />PDF</button></>} />
       <div className="card mb-3"><div className="card-body">
@@ -1029,7 +1035,8 @@ export function GrnDetailPage() {
           <InfoItem label="Warehouse">{g.warehouse_name}</InfoItem>
           <InfoItem label="Received on">{date(g.date)}</InfoItem>
           <InfoItem label="Supplier challan #">{g.supplier_challan_no || <span className="text-muted">none on the delivery note</span>}</InfoItem>
-          <InfoItem label="Supplier Invoice No">{g.supplier_invoice_no || <span className="text-muted">—</span>}</InfoItem>
+          <InfoItem label="Supplier Invoice No">{g.supplier_invoice_no || <span className="text-muted">—</span>}{g.status !== "cancelled" && pageRights("grns").edit && <button className="btn btn-sm btn-link p-0 ms-2 align-baseline" title={labelCase("edit supplier invoice no")} onClick={() => setInvNo(g.supplier_invoice_no || "")}><i className="ti ti-pencil" /></button>}</InfoItem>
+          {g.returns?.length > 0 && <InfoItem label="Returns">{g.returns.map((x: any) => <div key={x.id}><Link to={`/app/purchasing/returns/${x.id}`}>{x.number}</Link> <span className="text-muted fs-12">{date(x.date)} · {money(x.total)}{x.is_debit_note_only ? ` · ${labelCase("claim")}` : ""}</span></div>)}</InfoItem>}
           <InfoItem label="Received by">{g.received_by_name || <span className="text-muted">—</span>}</InfoItem>
           <InfoItem label="Posted">{g.status === "posted" ? <>{datetime(g.posted_at)}{g.journal_number && <div className="fs-11 text-muted">journal {g.journal_number}</div>}</> : g.status === "cancelled" ? <span className="text-muted">cancelled — the stock was reversed</span> : <span className="text-warning">not posted — this stock is not in yet</span>}</InfoItem>
           <InfoItem label="Bill">{bill.data ? <><Link to={`/app/purchasing/bills/${bill.data.id}`}>{bill.data.number}</Link><div className="fs-11 text-muted">{date(bill.data.bill_date)} · {money(bill.data.total)} · {String(bill.data.status).replace(/_/g, " ")}</div></> : g.billed ? <span className="text-muted">{bill.isLoading ? "looking it up…" : "billed"}</span> : <span className="text-muted">not billed yet</span>}</InfoItem>
@@ -1140,7 +1147,7 @@ export function BillDetailPage() {
 
 export function PurchaseReturnsPage() {
   const { can } = usePerms();
-  const cols: Column<any>[] = [{ key: "number", header: "Return #", render: (r) => <span className="fw-semibold text-dark">{r.number}</span> }, { key: "date", header: "Date", render: (r) => date(r.date) }, { key: "supplier_name", header: "Supplier" }, { key: "warehouse_name", header: "Warehouse" }, { key: "reason", header: "Reason", render: (r) => <ShortText text={r.reason} /> }, { key: "is_debit_note_only", header: "Kind", render: (r) => (r.is_debit_note_only ? "Debit note (claim)" : "Stock return") }, { key: "total", header: "Total", num: true, render: (r) => money(r.total) }, { key: "status", header: "Status", render: (r) => <StatusBadge status={r.status} /> }];
+  const cols: Column<any>[] = [{ key: "number", header: "Return #", render: (r) => <span className="fw-semibold text-dark">{r.number}</span> }, { key: "date", header: "Date", render: (r) => date(r.date) }, { key: "supplier_name", header: "Supplier" }, { key: "grn_number", header: "GRN" }, { key: "warehouse_name", header: "Warehouse" }, { key: "reason", header: "Reason", render: (r) => <ShortText text={r.reason} /> }, { key: "is_debit_note_only", header: "Kind", render: (r) => (r.is_debit_note_only ? "Debit note (claim)" : "Stock return") }, { key: "total", header: "Total", num: true, render: (r) => money(r.total) }, { key: "status", header: "Status", render: (r) => <StatusBadge status={r.status} /> }];
   return <ListPage page="purchase_returns" title="Purchase returns & claims" endpoint="/api/v1/purchase-returns" columns={cols} rowLink={(r) => `/app/purchasing/returns/${r.id}`} createTo="/app/purchasing/returns/new" createLabel="New return" defaultOrdering="-date" filters={[supFilter, { name: "status", label: "Status", type: "select", options: ["draft", "posted"].map((s) => ({ value: s, label: s })) }]} />;
 }
 
@@ -1148,8 +1155,26 @@ export function PurchaseReturnFormPage() {
   const [err, setErr] = useState<string | null>(null);
   const nav = useNavigate();
   const warehouses = useWarehouses();
-  const [form, setForm] = useState<any>({ supplier: null, warehouse: "", date: new Date().toISOString().slice(0, 10), reason_code: "", reason: "", is_debit_note_only: false, notes: "" });
+  const [form, setForm] = useState<any>({ supplier: null, grn: null, warehouse: "", date: new Date().toISOString().slice(0, 10), reason_code: "", reason: "", is_debit_note_only: false, notes: "" });
   const [lines, setLines] = useState<EditLine[]>([]);
+  // linked to a GRN (owner, 2 Jan 2027): its items, what it received, what went back already, at the GRN's D.P
+  const [grnRows, setGrnRows] = useState<any[]>([]);
+  const pickGrn = async (id: string | null) => {
+    if (!id) { setForm((f: any) => ({ ...f, grn: null })); setGrnRows([]); return; }
+    const g: any = await api.get(`/api/v1/goods-receipts/${id}`);
+    const back = g.returned_by_item || {};
+    const rows: Record<string, any> = {};
+    for (const l of g.lines || []) {
+      if (Number(l.qty_accepted) <= 0) continue;
+      const key = l.is_batch_tracked ? `${l.variant}:${l.batch || ""}` : l.variant;
+      const dp = Number(l.unit_cost) + Number(l.landed_cost_share || 0) / Number(l.qty_accepted);
+      const r = rows[key] || (rows[key] = { key, variant: l.variant, name: l.variant_name, code: l.item_code || l.variant_sku, batch: l.is_batch_tracked ? l.batch : null, batch_no: l.is_batch_tracked ? l.batch_no : "", received: 0, returned: Number(back[l.variant] || 0), qty: "", dp });
+      r.received += Number(l.qty_accepted);
+    }
+    setForm((f: any) => ({ ...f, grn: id, warehouse: g.warehouse || f.warehouse }));
+    setGrnRows(Object.values(rows));
+  };
+  const grnTotal = grnRows.reduce((n, r) => n + Number(r.qty || 0) * r.dp, 0);
   const reasons = useOptions("/api/v1/settings/reason-codes", { used_for: "purchase_return", is_active: true });
   // the box shows the default warehouse before one is picked: that is the one saved (30 Dec 2026: with one warehouse nothing could be picked)
   const wh = form.warehouse || warehouses.defaultId || "";
@@ -1158,15 +1183,27 @@ export function PurchaseReturnFormPage() {
       <PageHeader title="New purchase return" crumbs={[{ label: "Returns", to: "/app/purchasing/returns" }, { label: "New" }]} />
       <SaveError error={err} what="purchase return" />
       <div className="card mb-3"><div className="card-body"><div className="row">
-        <Field label="Supplier *" col="col-md-4"><EntitySelect endpoint="/api/v1/suppliers" value={form.supplier} onChange={(v) => setForm({ ...form, supplier: v })} mapOption={(s) => ({ id: s.id, label: s.name })} /></Field>
+        <Field label="Supplier *" col="col-md-4"><EntitySelect endpoint="/api/v1/suppliers" value={form.supplier} onChange={(v) => { setForm({ ...form, supplier: v, grn: null }); setGrnRows([]); }} mapOption={(s) => ({ id: s.id, label: s.name })} /></Field>
+        <Field label="GRN" col="col-md-3"><EntitySelect key={form.supplier || "none"} endpoint="/api/v1/goods-receipts" query={{ supplier: form.supplier || undefined, status: "posted", ordering: "-date" }} value={form.grn} onChange={(v) => pickGrn(v)} disabled={!form.supplier} mapOption={(g) => ({ id: g.id, label: g.number, sub: [date(g.date), g.supplier_invoice_no, g.po_number].filter(Boolean).join(" · ") })} /></Field>
         <Field label="From warehouse *" col="col-md-3"><select className="form-select" value={wh} onChange={(e) => setForm({ ...form, warehouse: e.target.value })}>{warehouses.rows.map((w: any) => <option key={w.id} value={w.id}>{w.name}{w.is_default ? " (default)" : ""}</option>)}</select></Field>
         <Field label="Date" col="col-md-2"><DateInput className="form-control" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} /></Field>
         <Field label=" " col="col-md-3"><div className="form-check form-check-md mt-2"><input className="form-check-input" type="checkbox" id="dn" checked={form.is_debit_note_only} onChange={(e) => setForm({ ...form, is_debit_note_only: e.target.checked })} /><label htmlFor="dn" className="form-check-label">Claim only (no stock leaves)</label></div></Field>
         <Field label="Reason *" col="col-md-4"><select className="form-select" value={form.reason_code} onChange={(e) => setForm({ ...form, reason_code: e.target.value })}><option value="">Select a reason…</option>{reasons.data?.map((r: any) => <option key={r.id} value={r.id}>{r.name}</option>)}</select></Field>
         <Field label="Details" col="col-md-8"><input className="form-control" value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} placeholder="e.g. expired stock from June batch, damaged cartons on arrival…" /></Field></div>
-        <LinesEditor lines={lines} onChange={setLines} priceFor="cost" showDiscount={false} variantQuery={{ with_stock: 1, include_inactive: 1 }} reasons={(reasons.data || []).map((r: any) => ({ id: r.id, name: r.name }))} />
+        {form.grn ? (
+          <table className="table table-sm fs-13 mb-0"><thead className="table-light"><tr><th>Item</th><th className="num">{labelCase("received")}</th><th className="num">{labelCase("returned before")}</th><th className="num" style={{ width: 130 }}>{labelCase("return qty")}</th><th className="num">D.P</th><th className="num">{labelCase("value")}</th></tr></thead>
+            <tbody>{grnRows.map((r, i) => {
+              const over = Number(r.qty || 0) > r.received - r.returned;
+              return (
+                <tr key={r.key}><td>{r.name}<div className="text-muted fs-11 font-monospace">{r.code}{r.batch_no ? ` · ${r.batch_no}` : ""}</div></td><td className="num">{qty(r.received)}</td><td className="num">{r.returned ? qty(r.returned) : "—"}</td>
+                  <td><input type="number" min="0" step="any" className={`form-control form-control-sm text-end ${over ? "is-invalid" : ""}`} value={r.qty} onChange={(e) => setGrnRows(grnRows.map((x, j) => (j === i ? { ...x, qty: e.target.value } : x)))} /></td>
+                  <td className="num">{money(r.dp)}</td><td className="num">{money(Number(r.qty || 0) * r.dp)}</td></tr>
+              );
+            })}</tbody>
+            <tfoot><tr className="fw-bold"><td colSpan={5} className="text-end">Total</td><td className="num">{money(grnTotal)}</td></tr></tfoot></table>
+        ) : <LinesEditor lines={lines} onChange={setLines} priceFor="cost" showDiscount={false} variantQuery={{ with_stock: 1, include_inactive: 1 }} reasons={(reasons.data || []).map((r: any) => ({ id: r.id, name: r.name }))} />}
       </div></div>
-      <div className="d-flex gap-2 justify-content-end"><button className="btn btn-light" onClick={() => nav(-1)}>Cancel</button><button className="btn btn-primary" onClick={async () => { const valid = lines.filter((l) => l.variant && Number(l.qty) > 0); const missing = [!form.supplier && "Supplier", !wh && "Warehouse", !form.reason_code && "Reason", !valid.length && "At Least One Item"].filter(Boolean); if (missing.length) { const m = `Please fill in: ${missing.join(", ")}.`; setErr(m); return toast.error(m); } setErr(null); try { const r = await api.post("/api/v1/purchase-returns", { ...form, warehouse: wh, post: true, lines: valid.map((l) => ({ variant: l.variant, batch: l.batch || null, qty: l.qty, unit_cost: l.unit_price || null, reason_code: l.extra?.reason_code || form.reason_code, reason: "" })) }, true); toast.success("Return posted"); nav(`/app/purchasing/returns/${r.id}`); } catch (e: any) { setErr(e.message); toast.error(e.message); } }}>Save & post</button></div>
+      <div className="d-flex gap-2 justify-content-end"><button className="btn btn-light" onClick={() => nav(-1)}>Cancel</button><button className="btn btn-primary" onClick={async () => { const valid = form.grn ? grnRows.filter((r) => Number(r.qty) > 0).map((r) => ({ variant: r.variant, batch: r.batch || null, qty: r.qty, unit_cost: null, reason_code: form.reason_code, reason: "" })) : lines.filter((l) => l.variant && Number(l.qty) > 0).map((l) => ({ variant: l.variant, batch: l.batch || null, qty: l.qty, unit_cost: l.unit_price || null, reason_code: l.extra?.reason_code || form.reason_code, reason: "" })); const missing = [!form.supplier && "Supplier", !wh && "Warehouse", !form.reason_code && "Reason", !valid.length && "At Least One Item"].filter(Boolean); if (missing.length) { const m = `Please fill in: ${missing.join(", ")}.`; setErr(m); return toast.error(m); } setErr(null); try { const r = await api.post("/api/v1/purchase-returns", { ...form, warehouse: wh, post: true, lines: valid }, true); toast.success("Return posted"); nav(`/app/purchasing/returns/${r.id}`); } catch (e: any) { setErr(e.message); toast.error(e.message); } }}>Save & post</button></div>
     </>
   );
 }
@@ -1182,7 +1219,7 @@ export function PurchaseReturnDetailPage() {
   return (
     <>
       <PageHeader title={r.number} badge={<StatusBadge status={r.status} />} crumbs={[{ label: "Returns", to: "/app/purchasing/returns" }, { label: r.number }]} actions={r.status === "draft" && pageRights("purchase_returns").add && <button className="btn btn-success" disabled={!!busy} onClick={() => run("post")}>Post</button>} />
-      <div className="card mb-3"><div className="card-body"><div className="row g-3 mb-3"><InfoItem label="Supplier"><Link to={`/app/suppliers/${r.supplier}`}>{r.supplier_name}</Link></InfoItem><InfoItem label="Warehouse">{r.warehouse_name}</InfoItem><InfoItem label="Reason">{r.reason_name || "—"}{r.reason && <div className="fs-12 text-muted">{r.reason}</div>}</InfoItem><InfoItem label="Date">{date(r.date)}</InfoItem><InfoItem label="Kind">{r.is_debit_note_only ? "Claim Only (No Stock Leaves)" : "Stock Return"}</InfoItem>{r.journal && <InfoItem label="Journal"><Link to={`/app/accounting/journals/${r.journal}`}>{r.journal_number}</Link></InfoItem>}</div>
+      <div className="card mb-3"><div className="card-body"><div className="row g-3 mb-3"><InfoItem label="Supplier"><Link to={`/app/suppliers/${r.supplier}`}>{r.supplier_name}</Link></InfoItem>{r.grn && <InfoItem label="GRN"><Link to={`/app/purchasing/grns/${r.grn}`}>{r.grn_number}</Link></InfoItem>}<InfoItem label="Warehouse">{r.warehouse_name}</InfoItem><InfoItem label="Reason">{r.reason_name || "—"}{r.reason && <div className="fs-12 text-muted">{r.reason}</div>}</InfoItem><InfoItem label="Date">{date(r.date)}</InfoItem><InfoItem label="Kind">{r.is_debit_note_only ? "Claim Only (No Stock Leaves)" : "Stock Return"}</InfoItem>{r.journal && <InfoItem label="Journal"><Link to={`/app/accounting/journals/${r.journal}`}>{r.journal_number}</Link></InfoItem>}</div>
         <table className="table table-sm fs-12 mb-0"><thead className="table-light"><tr><th>Item</th><th>Batch</th><th className="num">Qty</th><th className="num">D.P (unit)</th><th className="num">Value</th></tr></thead><tbody>{r.lines.map((l: any) => <tr key={l.id}><td>{l.variant_name}<div className="text-muted fs-11">{l.variant_sku}</div></td><td>{l.batch_no}</td><td className="num">{qty(l.qty)}</td><td className="num">{money(l.unit_cost)}</td><td className="num">{money(Number(l.qty) * Number(l.unit_cost))}</td></tr>)}</tbody><tfoot><tr className="fw-bold"><td colSpan={4} className="text-end">Total</td><td className="num">{money(r.total)}</td></tr></tfoot></table></div></div>
       <DocTabs model="PurchaseReturn" id={r.id} showMovements />
     </>

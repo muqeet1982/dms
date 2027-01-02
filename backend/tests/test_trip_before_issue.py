@@ -277,8 +277,9 @@ def test_mark_delivered_delivers_the_stop_on_a_trip(api, tenant, world):
         assert SalesInvoice.objects.filter(order_id=o["id"]).count() == 1
 
 
-def test_a_balance_goes_out_on_a_load_form_of_its_own(api, tenant, world):
-    """TDN-SO-00034 was issued short and TDN-SO-00149 had a unit come back. Mark Delivered was their only way out, with no load form."""
+def test_issued_short_the_rest_comes_off_the_order_and_no_second_form_is_made(api, tenant, world):
+    """TDN-SO-00034 was issued short. Owner, 2 Jan 2027: "no need for -2 order. only order what in stock": what the warehouse
+    did not hand over comes off the order, Mark Delivered finishes it, and no "-2" load form is offered or made."""
     from apps.inventory.services import StockService
 
     wh, v, cust, driver, vehicle, o = world
@@ -290,30 +291,13 @@ def test_a_balance_goes_out_on_a_load_form_of_its_own(api, tenant, world):
 
     first = api.post("/api/v1/pick-lists", {"warehouse": str(wh.id), "orders": [o["id"]]}, format="json").data
     assert api.post(f"/api/v1/pick-lists/{first['id']}/issue", {"issues": [{"line_id": first["lines"][0]["id"], "qty_issued": "3"}]}, format="json").status_code == 200
-    assert offered() == [], "issued, not delivered yet: not partly delivered, so nothing to offer"
-    assert mark().status_code == 200
-    assert api.get(f"/api/v1/sales-orders/{o['id']}").data["status"] == "partially_delivered"
-    assert offered() == [o["id"]], "3 of 5 delivered: the balance needs a form"
-
-    r = mark()
-    assert r.status_code == 422 and r.data["type"] == "not_issued", "the balance has not been issued"
-    with tenant_context(tenant, tenant.owner):
-        assert StockService.on_hand(v, wh)[0] == before - 3
-
-    second = api.post("/api/v1/pick-lists", {"warehouse": str(wh.id), "orders": [o["id"]]}, format="json")
-    assert second.status_code == 201, second.content
-    assert second.data["number"] == first["number"] + "-2" and sum(D(l["qty_to_pick"]) for l in second.data["lines"]) == 2
-    assert offered() == [], "its form is open"
-    again = api.post("/api/v1/pick-lists", {"warehouse": str(wh.id), "orders": [o["id"]]}, format="json")
-    assert again.status_code == 422 and again.data["type"] == "duplicate", "one live form at a time still holds"
-
-    assert api.post(f"/api/v1/pick-lists/{second.data['id']}/issue", {"issues": [{"line_id": l["id"], "qty_issued": l["qty_to_pick"]} for l in second.data["lines"]]}, format="json").status_code == 200
+    assert offered() == []
     assert mark().status_code == 200
     final = api.get(f"/api/v1/sales-orders/{o['id']}").data
-    assert final["status"] != "partially_delivered", final["status"]
-    assert offered() == []
+    assert final["status"] == "delivered" and D(final["lines"][0]["qty_closed"]) == 2, final["status"]
+    assert offered() == [], "nothing is owed: no balance to put on a form"
     with tenant_context(tenant, tenant.owner):
-        assert StockService.on_hand(v, wh)[0] == before - 5, "5 in all, nothing twice"
+        assert StockService.on_hand(v, wh)[0] == before - 3
     assert api.post("/api/v1/pick-lists", {"warehouse": str(wh.id), "orders": [o["id"]]}, format="json").status_code == 422
 
 
