@@ -104,7 +104,7 @@ def test_short_in_every_batch_still_says_so(api, tenant, world):
         StockService.move(warehouse=wh, variant=v, qty=D("-6"), movement_type="adjustment", batch=b)
     r = _issue(api, first)
     assert r.status_code == 422, r.content
-    assert r.data["detail"] == "Not enough stock in Main. 6.13 Dark Ash: 2 in stock, 5 entered. Enter what the warehouse can hand over (0 leaves the item for later) and confirm again.", r.data
+    assert r.data["detail"] == "Not enough stock in Main. 6.13 Dark Ash: 2 in stock, 5 entered. Enter what the warehouse can hand over (0 takes the item off the order) and confirm again.", r.data
     assert _on_hand(tenant, wh, a) == D("2"), "nothing went out"
 
 
@@ -129,6 +129,16 @@ def test_an_item_out_of_stock_entered_as_0_lets_the_rest_go(api, tenant, world):
     issues = [{"line_id": l["id"], "qty_issued": "0" if l["variant_sku"] == "ASH-613" else l["qty_to_pick"]} for l in form["lines"]]
     done = api.post(f"/api/v1/pick-lists/{form['id']}/issue", {"issues": issues}, format="json")
     assert done.status_code == 200 and done.data["status"] == "partially_issued", done.content
+    # owner, 2 Jan 2027: "no need for -2 order" — the item not issued is off the order, nothing waits for a second form
+    o = api.get(f"/api/v1/sales-orders/{r.data['id']}").data
+    line = next(l for l in o["lines"] if str(l["variant"]) == str(v.id))
+    assert D(line["qty_closed"]) == 2 and D(line["qty_pending"]) == 0, line
+    from apps.delivery.models import DeliveryNote
+
+    with tenant_context(tenant):
+        dn = DeliveryNote.objects.get(order_id=r.data["id"])
+    assert api.post(f"/api/v1/delivery-notes/{dn.pk}/deliver", {"receiver_name": "Shop"}, format="json").status_code == 200
+    assert api.get(f"/api/v1/sales-orders/{r.data['id']}").data["status"] == "delivered", "nothing is owed: no second load form"
 
 
 def test_a_confirmed_order_keeps_its_hold_until_cancelled(api, tenant, world):

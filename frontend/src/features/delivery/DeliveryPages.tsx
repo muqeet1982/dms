@@ -544,7 +544,7 @@ function IssueModal({ open, onClose, picklist, onIssued }: { open: boolean; onCl
           </tr>
         ))}</tbody>
       </table>
-      {short.length > 0 && <div className="alert alert-warning py-2 fs-12 mb-0"><i className="ti ti-alert-triangle me-1" />{short.length} item(s) short of the request — the load form will be marked <strong>partially issued</strong> and the rest stays on the order.</div>}
+      {short.length > 0 && <div className="alert alert-warning py-2 fs-12 mb-0"><i className="ti ti-alert-triangle me-1" />{short.length} item(s) short of the request — what is not issued comes off the order.</div>}
     </Modal>
   );
 }

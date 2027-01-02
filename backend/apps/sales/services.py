@@ -326,15 +326,22 @@ class OrderService:
         default_pct = OrderService.effective_discount_pct(order)
         from apps.inventory.services import StockService
 
+        asked = {}
         for i, l in enumerate(lines):
             packaging = l.get("packaging")
             qty = _base_qty(l["qty"], packaging)
             if qty <= 0:
                 continue
             # the owner's rule (21 Oct 2026): a product with nothing available cannot be put on an order at
-            # all — a PARTIAL shortage still goes to on_hold_stock at confirmation, where the office decides
-            if order.warehouse_id and StockService.available(l["variant"], order.warehouse) <= 0:
-                raise DomainError(f"{l['variant'].name} is out of stock — it cannot be added to an order.", code="out_of_stock", status_code=400)
+            # all; and no more than is in stock (2 Jan 2027: "only order what in stock"), two lines of one item together
+            if order.warehouse_id:
+                avail = StockService.available(l["variant"], order.warehouse)
+                asked[l["variant"].pk] = asked.get(l["variant"].pk, Decimal("0")) + qty
+                if avail <= 0:
+                    raise DomainError(f"{l['variant'].name} is out of stock — it cannot be added to an order.", code="out_of_stock", status_code=400)
+                if asked[l["variant"].pk] > avail:
+                    raise DomainError(f"Only {format(avail.normalize(), 'f')} of {l['variant'].name} in stock. You ordered {format(asked[l['variant'].pk].normalize(), 'f')}.",
+                                      code="out_of_stock", status_code=400)
             req = l.get("unit_price")
             if req is not None and l.get("price_per_packaging") and packaging:
                 req = Decimal(req) / packaging.qty_in_base
@@ -482,7 +489,7 @@ class OrderService:
             # stock this order already reserved for itself (qty_allocated) is not a shortfall —
             # without adding it back, a confirmed order reads short against its own hold
             avail = StockService.available(line.variant, order.warehouse) + line.qty_allocated
-            short = max(line.qty_ordered + line.free_qty - avail, Decimal("0"))
+            short = max(line.qty_ordered + line.free_qty - line.qty_closed - avail, Decimal("0"))
             if short > 0:
                 ok = False
             rows.append({"line_id": str(line.id), "sku": line.variant.sku, "name": line.variant.name, "ordered": str(line.qty_ordered + line.free_qty), "available": str(avail), "short": str(short)})
@@ -514,6 +521,8 @@ class OrderService:
             order.save(update_fields=["hold_reason"])
             OrderService._set(order, "on_hold_stock", "on_hold_stock", {"rows": rows})
             return order
+        if not stock_ok:
+            OrderService.cut_to_stock(order, rows)
         if tenant.setting("reserve_stock_on_confirm"):
             OrderService.reserve(order)
         order.hold_reason = ""
@@ -529,7 +538,7 @@ class OrderService:
         # a confirmed order holds its stock until it is cancelled or the warehouse issues it, with no clock (owner,
         # 11 Nov 2026: "if order confirm then do not unhold it until sale order cancelled")
         for line in order.lines.select_related("variant"):
-            need = line.qty_ordered + line.free_qty - line.qty_allocated
+            need = line.qty_ordered + line.free_qty - line.qty_closed - line.qty_allocated
             if need <= 0:
                 continue
             avail = StockService.available(line.variant, order.warehouse)
@@ -1039,6 +1048,39 @@ class OrderService:
         order.save(update_fields=["delivered_at"])
         OrderService._set(order, "delivered", "balance_closed", {"reason": reason, "closed": closed})
         return order
+
+    @staticmethod
+    def cut_to_stock(order, rows):
+        """Confirm With Available Stock (owner, 2 Jan 2027: "no need for -2 order. only order what in stock"): what the
+        warehouse does not have comes off the order (qty_closed), so nothing waits for stock on a second load form."""
+        closed = []
+        for r in rows:
+            short = Decimal(r["short"])
+            if short <= 0:
+                continue
+            line = order.lines.select_related("variant").get(pk=r["line_id"])
+            line.qty_closed += short
+            line.save(update_fields=["qty_closed"])
+            closed.append({"item": line.variant.name, "qty": format(short.normalize(), "f")})
+        if not any(l.qty_ordered + l.free_qty - l.qty_closed > 0 for l in order.lines.all()):
+            raise DomainError(f"Nothing on {order.number} is in stock. Cancel the order instead.", code="no_stock")
+        AuditService.log("cut_to_stock", order, after={"closed": closed})
+        return closed
+
+    @staticmethod
+    def close_unissued(order, why):
+        """What a load form did not issue comes off the order (owner, 2 Jan 2027): an order never keeps a balance for a
+        "-2" load form."""
+        closed = []
+        for line in order.lines.select_related("variant"):
+            left = line.qty_ordered + line.free_qty - line.qty_dispatched - line.qty_closed
+            if left > 0:
+                line.qty_closed += left
+                line.save(update_fields=["qty_closed"])
+                closed.append({"item": line.variant.name, "qty": format(left.normalize(), "f")})
+        if closed:
+            AuditService.log("not_issued_closed", order, after={"why": why, "closed": closed})
+        return closed
 
     OVERLAP_OPEN = ("submitted", "under_review", "on_hold", "confirmed", "on_hold_credit", "on_hold_stock", "issued", "dispatched", "partially_delivered")
 

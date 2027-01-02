@@ -49,15 +49,22 @@ def test_the_rules_tab_saves_its_rules(api, tenant):
 
 
 def test_a_stock_hold_is_confirmed_with_the_stock_there_is(api, tenant):
+    """Owner, 2 Jan 2027: "no need for -2 order. only order what in stock" — the short part comes off the order."""
+    from apps.inventory.services import StockService
+
     from .conftest import seed_basic
 
     wh, _sup, v, cust = seed_basic(tenant)
     with tenant_context(tenant, tenant.owner):
         have = sum((s.qty_on_hand for s in v.stock_levels.all()), Decimal("0"))
-    o = api.post("/api/v1/sales-orders", {"customer": str(cust.id), "warehouse": str(wh.id), "confirm": True, "lines": [{"variant": str(v.id), "qty": str(have + 5)}]}, format="json").data
+    o = api.post("/api/v1/sales-orders", {"customer": str(cust.id), "warehouse": str(wh.id), "lines": [{"variant": str(v.id), "qty": str(have)}]}, format="json").data
+    with tenant_context(tenant, tenant.owner):
+        StockService.move(warehouse=wh, variant=v, qty=Decimal("-5"), movement_type="adjustment")   # 5 went before the office confirmed
+    o = api.post(f"/api/v1/sales-orders/{o['id']}/confirm", {}, format="json").data
     assert o["status"] == "on_hold_stock" and "short 5" in o["hold_reason"]
     again = api.post(f"/api/v1/sales-orders/{o['id']}/confirm", {}, format="json").data
     assert again["status"] == "on_hold_stock", "plain Confirm puts it back on hold"
     ok = api.post(f"/api/v1/sales-orders/{o['id']}/confirm", {"allow_partial": True}, format="json")
     assert ok.status_code == 200 and ok.data["status"] == "confirmed"
-    assert ok.data["lines"][0]["qty_allocated"] == f"{have:.3f}", "what is there is held for it; the 5 short stay on the order"
+    assert ok.data["lines"][0]["qty_allocated"] == f"{have - 5:.3f}", "what is there is held for it"
+    assert Decimal(ok.data["lines"][0]["qty_closed"]) == 5, "the 5 short are off the order"

@@ -294,6 +294,12 @@ class PickListService:
                 )
             DeliveryService._stock_out(dn)
             notes.append(dn)
+        # what the warehouse did not hand over comes off the order (owner, 2 Jan 2027: "no need for -2 order. only order
+        # what in stock"): no balance is left waiting for a second load form
+        from apps.sales.services import OrderService
+
+        for order in pl.orders.all():
+            OrderService.close_unissued(order, f"not issued on {pl.number}")
         pl.status = "issued" if not short else "partially_issued"
         pl.picked_at = pl.picked_at or timezone.now()
         pl.issued_at = timezone.now()
@@ -365,7 +371,7 @@ class PickListService:
         # say so plainly, item by item, instead of naming the one empty batch
         if short and not StockService._negative_allowed(pl.warehouse):
             items = "; ".join(f"{line.variant.name}: {format(there.normalize(), 'f')} in stock, {format(need.normalize(), 'f')} entered" for line, there, need in short)
-            raise DomainError(f"Not enough stock in {pl.warehouse.name}. {items}. Enter what the warehouse can hand over (0 leaves the item for later) and confirm again.",
+            raise DomainError(f"Not enough stock in {pl.warehouse.name}. {items}. Enter what the warehouse can hand over (0 takes the item off the order) and confirm again.",
                               code="insufficient_stock", errors={"lines": [str(line.pk) for line, _t, _n in short]})
 
     @staticmethod

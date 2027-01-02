@@ -91,11 +91,25 @@ def test_mark_delivered_without_trip_and_rep_collection(tenant):
 def test_insufficient_stock_puts_order_on_hold(tenant):
     from apps.sales.services import OrderService
 
-    wh, sup, v, cust = seed_basic(tenant)
+    from apps.inventory.services import StockService
+
+    wh, sup, v, cust = seed_basic(tenant)  # 100 on hand
     with tenant_context(tenant, tenant.owner):
-        order = OrderService.create(customer=cust, lines=[{"variant": v, "qty": Decimal("500"), "unit_price": None}], source="staff", warehouse=wh)
+        order = OrderService.create(customer=cust, lines=[{"variant": v, "qty": Decimal("80"), "unit_price": None}], source="staff", warehouse=wh)
+        StockService.move(warehouse=wh, variant=v, qty=Decimal("-30"), movement_type="adjustment")   # stock went before the office confirmed
         OrderService.confirm(order)
         assert order.status == "on_hold_stock"
+
+
+def test_no_more_than_is_in_stock_goes_on_an_order(api, tenant):
+    """Owner, 2 Jan 2027: "only order what in stock". Two lines of one item count together."""
+    wh, sup, v, cust = seed_basic(tenant)  # 100 on hand
+    r = api.post("/api/v1/sales-orders", {"customer": str(cust.id), "warehouse": str(wh.id), "lines": [{"variant": str(v.id), "qty": "101"}]}, format="json")
+    assert r.status_code == 400 and r.data["type"] == "out_of_stock", r.content
+    assert r.data["detail"] == f"Only 100 of {v.name} in stock. You ordered 101.", r.data
+    r = api.post("/api/v1/sales-orders", {"customer": str(cust.id), "warehouse": str(wh.id), "lines": [{"variant": str(v.id), "qty": "60"}, {"variant": str(v.id), "qty": "41"}]}, format="json")
+    assert r.status_code == 400 and "You ordered 101" in r.data["detail"], r.content
+    assert api.post("/api/v1/sales-orders", {"customer": str(cust.id), "warehouse": str(wh.id), "lines": [{"variant": str(v.id), "qty": "100"}]}, format="json").status_code == 201
 
 
 def test_external_order_api_by_barcode(api, tenant):
@@ -356,8 +370,7 @@ def test_a_confirmed_order_is_not_short_against_its_own_reservation(api, tenant)
     # another order still sees only the 40 unreserved units
     r2 = api.post("/api/v1/sales-orders", {"customer": str(cust.id), "warehouse": str(wh.id), "confirm": True,
                                            "lines": [{"variant": str(v.id), "qty": "45"}]}, format="json")
-    assert r2.status_code == 201 and r2.data["status"] == "on_hold_stock", r2.content
-    assert "short 5" in r2.data["hold_reason"]
+    assert r2.status_code == 400 and "Only 40 of" in r2.data["detail"], r2.content
 
 
 def test_a_salon_buys_at_the_retail_price(api, tenant):

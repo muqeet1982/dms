@@ -51,8 +51,13 @@ def _deliver(api, tenant, order_id):
 
 
 def _partly_delivered(api, tenant, wh, v, shade, cust):
+    """A balance as orders had them before 2 Jan 2027 (what a load form did not issue now comes off the order)."""
+    from apps.sales.models import SalesOrderLine
+
     a = _order(api, wh, cust, [(v, "5"), (shade, "4")])
     _issue(api, a["id"], short=shade)
+    with tenant_context(tenant):
+        SalesOrderLine.objects.filter(order_id=a["id"], variant=shade).update(qty_closed=0)
     _deliver(api, tenant, a["id"])
     assert api.get(f"/api/v1/sales-orders/{a['id']}").data["status"] == "partially_delivered"
     return a

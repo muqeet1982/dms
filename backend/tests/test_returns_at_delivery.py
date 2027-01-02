@@ -142,8 +142,9 @@ def test_a_returned_unit_is_not_offered_again(api, w):
     assert on_hand(w) == 96
 
 
-def test_a_real_balance_still_gets_its_own_load_form(api, w):
-    """Ordered 5, 3 issued, 1 of those back: the 2 never sent are a balance, the 1 that came back is not."""
+def test_what_was_never_issued_comes_off_the_order(api, w):
+    """Ordered 5, 3 issued, 1 of those back. Owner, 2 Jan 2027: "no need for -2 order. only order what in stock": the 2
+    never sent come off the order at the issue, the 1 that came back is a return, and no second load form is made."""
     from apps.delivery.models import PickList
 
     o = api.post("/api/v1/sales-orders", {"customer": str(w.cust.id), "warehouse": str(w.wh.id), "confirm": True, "lines": [{"variant": str(w.v.id), "qty": "5"}]}, format="json").data
@@ -152,17 +153,14 @@ def test_a_real_balance_still_gets_its_own_load_form(api, w):
     notes = api.get("/api/v1/delivery-notes", {"order": o["id"]}).data
     dn = (notes["results"] if isinstance(notes, dict) else notes)[0]
     assert stop(api, dn).status_code == 200
-    assert order_of(api, o)["status"] == "partially_delivered"
+    data = order_of(api, o)
+    assert data["status"] == "delivered" and D(data["lines"][0]["qty_closed"]) == 2, data["status"]
     assert on_hand(w) == 98
     with tenant_context(w.tenant):
-        assert D(next(r for r in _rows("pending_orders")["rows"] if r["number"] == o["number"])["qty_pending"]) == 2
-    offered = api.get("/api/v1/sales-orders", {"status__in": "confirmed,partially_delivered", "no_load_form": 1, "warehouse": str(w.wh.id)}).data["results"]
-    assert o["id"] in [x["id"] for x in offered]
-    second = api.post(f"/api/v1/sales-orders/{o['id']}/load-form", {"send": True}, format="json")
-    assert second.status_code == 201, second.content
-    assert sum(D(l["qty_to_pick"]) for l in second.data["lines"]) == 2, "the balance, not the returned unit"
+        assert o["number"] not in [r["number"] for r in _rows("pending_orders")["rows"]]
+    assert api.post(f"/api/v1/sales-orders/{o['id']}/load-form", {"send": True}, format="json").status_code == 422
     with tenant_context(w.tenant):
-        assert PickList.objects.filter(orders=o["id"]).count() == 2
+        assert PickList.objects.filter(orders=o["id"]).count() == 1
 
 
 def test_a_damaged_unit_is_expensed_once_and_stays_off_the_shelf(api, w):
