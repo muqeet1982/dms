@@ -322,6 +322,13 @@ class ExtReportRunView(ExtBase):
         out["notes"], out["tags"] = beside("notes"), beside("tags")
         show = dict.fromkeys([*cols, *out.get("export_columns", ()), *out["notes"].values(), *out["tags"].values(), "kind", "level", "is_group"])
         out["rows"] = [{k: r[k] for k in show if k in r} for r in result.get("rows", [])]
+        # a note that opens its invoices (Sales by Sale Person's Awaiting Delivery, owner 2 Jan 2027: "need same for keune
+        # reporting"): the list goes too, without the ids that link into the office
+        out["note_lists"] = {c: v for c, v in (result.get("note_lists") or {}).items() if c in out["notes"]}
+        for row, r in zip(out["rows"], result.get("rows", [])):
+            for v in out["note_lists"].values():
+                if r.get(v["rows"]):
+                    row[v["rows"]] = [{k: x for k, x in item.items() if k != "id" and not k.endswith("_id")} for item in r[v["rows"]]]
         out["totals"] = {k: v for k, v in (result.get("totals") or {}).items() if not inside(k)}
         out["column_labels"] = {k: v for k, v in (result.get("column_labels") or {}).items() if not inside(k)}
         out["column_styles"] = {k: v for k, v in (result.get("column_styles") or {}).items() if k in cols}

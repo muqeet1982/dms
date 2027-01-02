@@ -375,3 +375,32 @@ def test_the_portal_gets_the_web_page_its_filters_and_files(world, tenant):
     assert "Anza" not in world["talha"].get("/ext/v1/reports/sales_by_shop", {**dates, "format": "csv"}).content.decode("utf-8-sig")
     assert [o["label"] for o in world["talha"].get("/ext/v1/reports/sales_by_shop/options", {"filter": "customer"}).data["results"]] == [world["cust"].name]
     assert world["talha"].get("/ext/v1/reports/shops_everyone", {**dates, "format": "pdf"}).status_code == 403
+
+
+def test_the_portal_opens_the_invoices_awaiting_delivery(api, world, tenant):
+    """Owner, 2 Jan 2027: Sales by Sale Person's Awaiting Delivery shows how many invoices and opens their list — "need same
+    for keune reporting as well for their users". The list goes without the ids that link into the office."""
+    from apps.accounts.models import TenantMembership
+    from apps.accounts.services import RoleService
+    from apps.inventory.models import Warehouse
+    from apps.partners.models import SupplierRep
+
+    with tenant_context(tenant, tenant.owner):
+        talha = SupplierRep.objects.get(name="Talha")
+        role = RoleService.create_role(tenant, "Company Reporting", ["external.only_chosen_reports", "external.report_sales_by_person"], role_type="external")
+        user = _login(tenant, "boss@probe.pk", role)
+        boss = SupplierRep.objects.create(supplier=talha.supplier, code="R-B", name="Company Boss", user=user, role=role)
+        TenantMembership.objects.filter(user=user, tenant=tenant).update(supplier_rep=boss)
+        wh, v = Warehouse.objects.get(code="MAIN"), talha.supplier.products.first().variants.first()
+    o = api.post("/api/v1/sales-orders", {"customer": str(world["cust"].id), "warehouse": str(wh.id), "confirm": True, "rep": str(talha.id), "payment_mode": "cash",
+                                          "lines": [{"variant": str(v.id), "qty": "1"}]}, format="json").data
+    issue_order(api, o["id"])
+    waiting = api.post(f"/api/v1/sales-orders/{o['id']}/invoice", {"post": True}, format="json").data[0]
+    on = timezone.localdate().isoformat()
+    page = _phone(tenant, "boss@probe.pk").get("/ext/v1/reports/sales_by_person", {"date_from": on, "date_to": on, "delivery": "All Sales", "view": "web"}).data
+    assert page["note_lists"] == {"awaiting_delivery": {"rows": "awaiting_invoices", "title": "Awaiting Delivery"}}
+    row = next(r for r in page["rows"] if r["label"] == "Talha")
+    assert row["awaiting_note"] == "1 invoice"
+    (item,) = row["awaiting_invoices"]
+    assert item["number"] == waiting["number"] and item["customer"] == world["cust"].name and D(item["amount"]) == D("150")
+    assert not [k for k in item if k == "id" or k.endswith("_id")], "nothing that links into the office"

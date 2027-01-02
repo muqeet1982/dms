@@ -23,12 +23,12 @@ export function NoteInvoices({ text, rows, title, who }: { text: string; rows: a
                 </tr></thead>
                 <tbody>
                   {rows.map((r) => (
-                    <tr key={r.id}>
-                      <td className="text-nowrap"><Link to={`/app/sales/invoices/${r.id}`} target="_blank" rel="noopener noreferrer">{r.number}</Link>{r.payment_mode && <div className="fs-11 text-muted">{r.payment_mode}</div>}</td>
+                    <tr key={r.id || r.number}>
+                      <td className="text-nowrap">{r.id ? <Link to={`/app/sales/invoices/${r.id}`} target="_blank" rel="noopener noreferrer">{r.number}</Link> : r.number}{r.payment_mode && <div className="fs-11 text-muted">{r.payment_mode}</div>}</td>
                       <td className="text-nowrap">{date(r.date)}</td>
-                      <td><Link to={`/app/customers/${r.customer_id}`} target="_blank" rel="noopener noreferrer" className="text-dark">{r.customer}</Link></td>
-                      <td className="text-nowrap"><Link to={`/app/delivery/notes/${r.delivery_note_id}`} target="_blank" rel="noopener noreferrer">{r.delivery_note}</Link><div><span className="badge bg-info-light text-info fw-medium">{r.delivery_status}</span></div></td>
-                      <td className="text-nowrap">{r.trip_id ? <><Link to={`/app/delivery/trips/${r.trip_id}`} target="_blank" rel="noopener noreferrer">{r.trip}</Link><div className="fs-11 text-muted">{r.trip_status}</div></> : <span className="badge bg-warning-light text-warning fw-medium">{labelCase("no trip yet")}</span>}</td>
+                      <td>{r.customer_id ? <Link to={`/app/customers/${r.customer_id}`} target="_blank" rel="noopener noreferrer" className="text-dark">{r.customer}</Link> : r.customer}</td>
+                      <td className="text-nowrap">{r.delivery_note_id ? <Link to={`/app/delivery/notes/${r.delivery_note_id}`} target="_blank" rel="noopener noreferrer">{r.delivery_note}</Link> : r.delivery_note}<div><span className="badge bg-info-light text-info fw-medium">{r.delivery_status}</span></div></td>
+                      <td className="text-nowrap">{r.trip ? <>{r.trip_id ? <Link to={`/app/delivery/trips/${r.trip_id}`} target="_blank" rel="noopener noreferrer">{r.trip}</Link> : r.trip}<div className="fs-11 text-muted">{r.trip_status}</div></> : <span className="badge bg-warning-light text-warning fw-medium">{labelCase("no trip yet")}</span>}</td>
                       <td className="num fw-semibold">{money(r.amount)}</td>
                     </tr>
                   ))}
