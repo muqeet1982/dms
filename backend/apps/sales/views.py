@@ -738,7 +738,9 @@ class SalesInvoiceViewSet(ExportableMixin, mixins.UpdateModelMixin, viewsets.Rea
         from apps.accounting.models import PaymentAllocation
         from apps.accounting.serializers import PaymentSerializer
 
-        pays = [a.payment for a in PaymentAllocation.objects.filter(document_type="sales_invoice", document_id=str(pk)).select_related("payment")]
+        # a cancelled receipt pays nothing: listed, it read as the bill paid twice (owner, 2 Jan 2027: TDN-INV-01428 showed
+        # 3,870 from TDN-RCPT-01238, cancelled 24 Dec, beside the 3,870 of TDN-RCPT-01429)
+        pays = [a.payment for a in PaymentAllocation.objects.filter(document_type="sales_invoice", document_id=str(pk)).exclude(payment__status="cancelled").select_related("payment")]
         cols = RepCollection.objects.filter(allocations__contains=[{"invoice": str(pk)}])
         return Response({"payments": PaymentSerializer(pays, many=True).data, "rep_collections": RepCollectionSerializer(cols, many=True).data})
 
