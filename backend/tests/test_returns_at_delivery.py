@@ -519,7 +519,7 @@ def test_refused_outright_is_settled_at_the_stop(api, w):
     o, inv, t, dn = out(api, w)
     r = stop(api, dn, back="5")
     assert r.status_code == 200, r.content
-    assert r.data["status"] == "returned" and r.data["credit_note"] is not None and r.data["can_undo_return"] is False
+    assert r.data["status"] == "returned" and r.data["credit_note"] is not None and r.data["can_undo_return"] is True
     assert on_hand(w) == 100, "back on the shelf now, with no trip close"
     assert order_of(api, o)["status"] == "rejected"
     close(api, t)
@@ -712,3 +712,60 @@ def test_a_damaged_return_adds_no_stock_even_where_a_quarantine_warehouse_exists
     with tenant_context(w.tenant):
         assert StockService.on_hand(w.v, quar)[0] == 0 and not StockMovement.objects.filter(warehouse=quar).exists()
     assert on_hand(w) == 95, "and not back on the shelf"
+
+
+# ---------------------------------------------------------------- a whole refusal saved by mistake (owner, 2 Jan 2027)
+
+def _refusals(w):
+    from apps.sales.refusals import history
+
+    with tenant_context(w.tenant):
+        h = history([w.cust.pk]).get(w.cust.pk)
+        return len(h["full"]) + len(h["part"]) if h else 0
+
+
+def test_a_whole_refusal_typed_by_mistake_is_undone(api, w):
+    o, inv, t, dn = out(api, w)
+    on_shelf = on_hand(w)
+    r = stop(api, dn, back="5")
+    assert r.data["status"] == "returned" and _refusals(w) == 1
+    u = api.post(f"/api/v1/delivery-notes/{dn['id']}/undo-return", {"reason": "the shop kept them"}, format="json")
+    assert u.status_code == 200, u.content
+    assert u.data["status"] == "delivered" and D(u.data["lines"][0]["qty_delivered"]) == 5 and u.data["credit_note"] is None
+    od = order_of(api, o)
+    assert od["status"] == "delivered" and not od.get("rejection_reason")
+    assert on_hand(w) == on_shelf, "the goods left the shelf again"
+    assert D(invoice_of(api, inv)["balance"]) == D(inv["total"])
+    assert _refusals(w) == 0, "no longer a refusal against the shop"
+
+
+def test_a_paid_bill_refused_by_mistake_whose_credit_went_on_the_next_bill(api, w):
+    """TDN-INV-01562: paid in cash, then its stop saved as refused outright; the 5,090 credit went on the next bill,
+    TDN-INV-01662. Deleting the credit note puts all of it back."""
+    o, inv, t, dn = out(api, w)
+    pay = api.post("/api/v1/accounting/payments", {"cash_account": cash_id(api), "direction": "in", "partner_type": "customer", "partner_id": str(w.cust.id), "amount": inv["total"], "method": "cash",
+                                                   "allocations": [{"document_type": "sales_invoice", "document_id": inv["id"], "amount": inv["total"]}]}, format="json")
+    assert pay.status_code == 201, pay.content
+    r = stop(api, dn, back="5")
+    cn = r.data["credit_note"]
+    _o2, inv2, _t2, _dn2 = out(api, w, trip=False)
+    with tenant_context(w.tenant, w.tenant.owner):
+        from apps.sales.models import CreditNote, CreditNoteApplication
+        from apps.sales.services import CreditNoteService
+
+        note = CreditNote.objects.get(pk=cn["id"])
+        if not CreditNoteApplication.objects.filter(credit_note=note, invoice_id=inv2["id"]).exists():
+            CreditNoteService.apply(note, [{"invoice": inv2["id"], "amount": note.total}])
+    assert D(invoice_of(api, inv2)["credited_amount"]) == D(inv["total"])
+    assert api.post(f"/api/v1/delivery-notes/{dn['id']}/undo-return", {}, format="json").data["type"] == "credit_used"
+    shelf = on_hand(w)
+    d = api.delete(f"/api/v1/credit-notes/{cn['id']}?reason=entered by mistake")
+    assert d.status_code in (200, 204), d.content
+    assert api.get(f"/api/v1/delivery-notes/{dn['id']}").data["status"] == "delivered"
+    assert order_of(api, o)["status"] == "delivered"
+    i1, i2 = invoice_of(api, inv), invoice_of(api, inv2)
+    assert i1["status"] == "paid" and D(i1["balance"]) == 0
+    assert D(i2["credited_amount"]) == 0 and D(i2["balance"]) == D(inv2["total"]), "the next bill is owed in full again"
+    assert on_hand(w) == shelf - 5
+    assert ledger_closes_at(w) == D(inv2["total"])
+    assert _refusals(w) == 0

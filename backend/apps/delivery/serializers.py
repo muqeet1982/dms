@@ -160,7 +160,7 @@ class DeliveryNoteSerializer(serializers.ModelSerializer):
         return obj.status in ("pending", "loaded") and (obj.trip_id is None or obj.trip.status == "cancelled")
 
     def get_can_undo_return(self, obj):
-        return obj.status == "partially_delivered" and any(l.return_settled and l.qty_returned > 0 for l in obj.lines.all())
+        return obj.status in ("partially_delivered", "returned") and any(l.return_settled and l.qty_returned > 0 for l in obj.lines.all())
 
     class Meta:
         model = DeliveryNote

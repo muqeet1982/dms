@@ -964,6 +964,9 @@ class DeliveryService:
         A return saved on a stop by mistake: the customer kept those units after all. The stop reads Delivered, the credit
         note is cancelled and what it did comes off the books, the goods leave the shelf again. Refused once the credit
         has been used or refunded. A wrong quantity or condition is put right by undoing, then taking a return.
+
+        A whole refusal saved by mistake is undone the same way (owner, 2 Jan 2027: TDN-DN-01562 was marked refused after
+        Singhar House had paid for it): the order is no longer Rejected and the refusal stops counting against the shop.
         """
         from apps.accounting.services import PostingService
         from apps.inventory.models import StockMovement
@@ -971,10 +974,14 @@ class DeliveryService:
 
         dn = DeliveryNote.objects.select_for_update(of=("self",)).get(pk=dn.pk)
         lines = [l for l in dn.lines.select_related("order_line", "variant", "batch") if l.return_settled and l.qty_returned > 0]
-        if dn.status != "partially_delivered" or not lines:
+        if dn.status not in ("partially_delivered", "returned") or not lines:
             raise DomainError(f"{dn.number} has no return to undo.", code="no_return")
+        refused = dn.status == "returned"
         invoice = getattr(dn, "invoice", None)
         cn = dn.return_credit_notes.filter(status="posted").first()
+        if refused and cn is None:
+            # a refusal cancelled its draft bill: nothing here can bring that bill back
+            raise DomainError(f"{dn.number} was refused and has no credit note to undo — its bill was cancelled. Make a new order for the goods.", code="no_credit")
         if cn is None and invoice is not None and invoice.status not in ("draft", "cancelled"):
             raise DomainError(f"{invoice.number} went to the books without these units — reopen it first, then undo the return.", code="invoice_posted")
         if cn is not None:
@@ -1005,6 +1012,14 @@ class DeliveryService:
         dn.save(update_fields=["status", "return_adjustment", "updated_at"])
         if invoice is not None and invoice.status == "draft":
             InvoiceService.fit_draft_to_stop(invoice, dn)
+        if refused:
+            from apps.sales.models import SalesOrder
+
+            order = SalesOrder.objects.select_for_update(of=("self",)).get(pk=dn.order_id)
+            if order.status == "rejected" and order.rejection_reason.startswith(f"Customer refused {dn.number}"):
+                # no longer Rejected, so no longer a refusal (apps/sales/refusals.py counts Rejected orders)
+                order.rejection_reason, order.refused_at, order.delivered_at = "", None, order.delivered_at or dn.delivered_at
+                order.save(update_fields=["rejection_reason", "refused_at", "delivered_at"])
         OrderService.refresh_delivery_status(dn.order)
         AuditService.log("delivery.return_undone", dn, after={"units": str(units), "credit_note": cn.number if cn is not None else None, "reason": reason})
         return dn
