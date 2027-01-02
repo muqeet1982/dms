@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from rest_framework import serializers
 
 from .models import GoodsReceipt, GoodsReceiptLine, LandedCost, PurchaseBill, PurchaseOrder, PurchaseOrderLine, PurchaseReturn, PurchaseReturnLine
@@ -125,6 +127,16 @@ class GoodsReceiptSerializer(serializers.ModelSerializer):
     journal_number = serializers.CharField(source="journal.number", read_only=True, default="")
     reused = serializers.SerializerMethodField()
     bills = serializers.SerializerMethodField()
+    line_items = serializers.SerializerMethodField()
+    total_qty = serializers.SerializerMethodField()
+
+    def get_line_items(self, obj):
+        """How many items the receipt has (owner, 2 Jan 2027: 3 items of 5 each = 3), one item on two batch lines once."""
+        return len({l.variant_id for l in obj.lines.all()})
+
+    def get_total_qty(self, obj):
+        """Pieces received into stock (3 items of 5 each = 15), as the receipt's own "received N units"."""
+        return str(sum((l.qty_accepted for l in obj.lines.all()), Decimal("0")))
 
     def get_reused(self, obj):
         """True when this receipt was already open against the order and was filled in, rather than a second one being created."""
@@ -165,7 +177,7 @@ class GoodsReceiptSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = GoodsReceipt
-        fields = ["id", "number", "version", "po", "po_number", "supplier", "supplier_name", "warehouse", "warehouse_name", "date", "status", "supplier_challan_no", "received_by", "received_by_name", "posted_at", "journal", "journal_number", "total_value", "billed", "reused", "notes", "lines", "landed_costs", "created_at", "updated_at", "bills"]
+        fields = ["id", "number", "version", "po", "po_number", "supplier", "supplier_name", "warehouse", "warehouse_name", "date", "status", "supplier_challan_no", "supplier_invoice_no", "received_by", "received_by_name", "posted_at", "journal", "journal_number", "total_value", "line_items", "total_qty", "billed", "reused", "notes", "lines", "landed_costs", "created_at", "updated_at", "bills"]
         read_only_fields = ["id", "number", "version", "status", "received_by", "posted_at", "journal", "total_value", "billed", "created_at", "updated_at"]
         # goods are received against a purchase order, which says who they came from
         extra_kwargs = {"supplier": {"required": False}}

@@ -1,6 +1,6 @@
 {% extends "purchasing/_doc_base.html" %}{% load docs %}
 {% block doc_title %}Goods Receipt {{ grn.number }}{% endblock %}
-{% block doc_meta %}Date {{ grn.date }} · PO {{ grn.po.number|default:"—" }} · Challan {{ grn.supplier_challan_no|default:"—" }} · <span class="badge">{{ grn.get_status_display }}</span>{% endblock %}
+{% block doc_meta %}Date {{ grn.date }} · PO {{ grn.po.number|default:"—" }} · Challan {{ grn.supplier_challan_no|default:"—" }} · Supplier Invoice No {{ grn.supplier_invoice_no|default:"—" }} · <span class="badge">{{ grn.get_status_display }}</span>{% endblock %}
 {% block body %}
 <div class="box"><strong>{{ grn.supplier.name }}</strong> → {{ grn.warehouse.name }} · Received by {{ grn.received_by.full_name }}</div>
 <table><thead><tr><th>#</th><th>Item</th><th>Batch</th><th>Expiry</th><th class="r">Accepted</th><th class="r">Damaged</th><th class="r">Short</th><th class="r">Unit cost</th><th class="r">Value</th></tr></thead><tbody>

@@ -90,6 +90,7 @@ def po_receiving(po):
             "id": str(g.pk), "number": g.number, "status": g.status,
             "date": g.date, "created_at": g.created_at,
             "challan": g.supplier_challan_no,
+            "invoice": g.supplier_invoice_no,
             "items": len(rows),
             "units": str(sum((r.qty_accepted for r in rows), Decimal("0"))),
             "rejected": str(sum((r.qty_damaged for r in rows), Decimal("0"))),

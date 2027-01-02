@@ -353,7 +353,7 @@ class GoodsReceiptService:
     @staticmethod
     @transaction.atomic
     def create(*, supplier, warehouse, lines, po=None, date=None, supplier_challan_no="", notes="", landed_costs=None,
-               confirm_duplicate_challan=False):
+               confirm_duplicate_challan=False, supplier_invoice_no=""):
         """
         Record what the supplier delivered.
 
@@ -367,10 +367,11 @@ class GoodsReceiptService:
         if open_draft is not None:
             # the one record for this delivery: everything keyed adds into it until somebody posts it, so the
             # challan is not checked against the receipt it belongs to
-            return GoodsReceiptService._refill(open_draft, warehouse=warehouse, lines=lines, date=date, supplier_challan_no=supplier_challan_no, notes=notes, landed_costs=landed_costs)
+            return GoodsReceiptService._refill(open_draft, warehouse=warehouse, lines=lines, date=date, supplier_challan_no=supplier_challan_no, notes=notes, landed_costs=landed_costs,
+                                              supplier_invoice_no=supplier_invoice_no)
         if not confirm_duplicate_challan:
             GoodsReceiptService.check_challan_unused(supplier, supplier_challan_no)
-        grn = GoodsReceipt.objects.create(number=derived_number(po.number if po else None, "goods_receipt", GoodsReceipt), po=po, supplier=supplier, warehouse=warehouse, date=date or timezone.localdate(), supplier_challan_no=supplier_challan_no, notes=notes, received_by=get_current_user())
+        grn = GoodsReceipt.objects.create(number=derived_number(po.number if po else None, "goods_receipt", GoodsReceipt), po=po, supplier=supplier, warehouse=warehouse, date=date or timezone.localdate(), supplier_challan_no=supplier_challan_no, supplier_invoice_no=supplier_invoice_no, notes=notes, received_by=get_current_user())
         GoodsReceiptService.write_lines(grn, lines)
         GoodsReceiptService.write_landed_costs(grn, landed_costs or [])
         GoodsReceiptService.allocate_landed_costs(grn)
@@ -398,7 +399,7 @@ class GoodsReceiptService:
         return sent == held
 
     @staticmethod
-    def _refill(grn, *, warehouse, lines, date, supplier_challan_no, notes, landed_costs):
+    def _refill(grn, *, warehouse, lines, date, supplier_challan_no, notes, landed_costs, supplier_invoice_no=""):
         """
         Fill the receipt already open against this order with what was just keyed.
 
@@ -416,9 +417,10 @@ class GoodsReceiptService:
         if lines and GoodsReceiptService._is_repeat(grn, lines):
             grn.reused = True
             return grn
-        fields = ["date", "supplier_challan_no", "notes", "updated_at"]
+        fields = ["date", "supplier_challan_no", "supplier_invoice_no", "notes", "updated_at"]
         grn.date = date or grn.date
         grn.supplier_challan_no = supplier_challan_no or grn.supplier_challan_no
+        grn.supplier_invoice_no = supplier_invoice_no or grn.supplier_invoice_no
         grn.notes = notes or grn.notes
         if lines:
             # the bins on the rewritten rows belong to this warehouse, so the two move together
@@ -560,6 +562,8 @@ class PurchaseBillService:
     @transaction.atomic
     def create(*, supplier, grns=(), bill_date=None, due_date=None, supplier_invoice_no="", lines=None, discount=Decimal("0"), freight=Decimal("0"), notes="", tax1_type=None, tax2_type=None, tax1_total=None, tax2_total=None):
         bill_date = bill_date or timezone.localdate()
+        # the supplier's invoice number keyed on the receipt carries onto its bill (owner, 2 Jan 2027)
+        supplier_invoice_no = supplier_invoice_no or ", ".join(dict.fromkeys(g.supplier_invoice_no.strip() for g in grns if g.supplier_invoice_no.strip()))[:60]
         bill = PurchaseBill.objects.create(number=derived_number(grns[0].po.number if grns and grns[0].po_id else None, "purchase_bill", PurchaseBill), supplier=supplier, bill_date=bill_date, due_date=due_date or (bill_date + timezone.timedelta(days=int(supplier.tenant.setting("purchase_due_days") or 45))), supplier_invoice_no=supplier_invoice_no, notes=notes, discount=discount or 0, freight=freight or 0)
         snapshot, subtotal, t1, t2 = [], Decimal("0"), Decimal("0"), Decimal("0")
         if grns:

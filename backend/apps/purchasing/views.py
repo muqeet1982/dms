@@ -207,7 +207,8 @@ class GoodsReceiptViewSet(DocumentViewSet):
         "pdf": "purchasing.view_grn",
     })
     filterset_fields = ["status", "supplier", "warehouse", "po", "billed"]
-    search_fields = ["number", "supplier__name", "supplier_challan_no", "po__number"]
+    search_fields = ["number", "supplier__name", "supplier_challan_no", "supplier_invoice_no", "po__number"]
+    export_labels = {"line_items": "Line Items", "total_qty": "Total Qty", "supplier_invoice_no": "Supplier Invoice No"}
     ordering_fields = ["date", "number", "created_at"]
     http_method_names = ["get", "post", "patch", "delete", "head", "options"]
 
@@ -234,7 +235,7 @@ class GoodsReceiptViewSet(DocumentViewSet):
         supplier = d.get("supplier") or (po.supplier if po is not None else None)
         if supplier is None:
             raise DomainError("Pick the purchase order this delivery is against.", code="po_required", status_code=400)
-        serializer.instance = GoodsReceiptService.create(supplier=supplier, warehouse=d["warehouse"], lines=lines, po=po, date=d.get("date"), supplier_challan_no=d.get("supplier_challan_no", ""), notes=d.get("notes", ""), landed_costs=d.get("landed_costs"), confirm_duplicate_challan=bool(self.request.data.get("confirm_duplicate_challan")))
+        serializer.instance = GoodsReceiptService.create(supplier=supplier, warehouse=d["warehouse"], lines=lines, po=po, date=d.get("date"), supplier_challan_no=d.get("supplier_challan_no", ""), supplier_invoice_no=d.get("supplier_invoice_no", ""), notes=d.get("notes", ""), landed_costs=d.get("landed_costs"), confirm_duplicate_challan=bool(self.request.data.get("confirm_duplicate_challan")))
         if self.request.data.get("post"):
             GoodsReceiptService.post(serializer.instance)
 

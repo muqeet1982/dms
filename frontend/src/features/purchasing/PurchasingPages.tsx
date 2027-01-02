@@ -257,7 +257,7 @@ function ReceivingPanel({ po }: { po: any }) {
 
       <div className="fs-13 fw-semibold mb-1">Deliveries <span className="fw-normal text-muted">— {deliveries.length} against this order, oldest first</span></div>
       <div className={`mb-1 ${deliveries.length > LINES_SCROLL_FROM ? "table-scroll" : "table-responsive"}`}>
-        <table className="table table-sm fs-12 mb-0"><thead className="table-light"><tr><th>Date</th><th>Receipt</th><th>Challan</th><th className="num">Items</th><th className="num">Units</th><th>Received by</th><th>Status</th><th /></tr></thead>
+        <table className="table table-sm fs-12 mb-0"><thead className="table-light"><tr><th>Date</th><th>Receipt</th><th>Challan</th><th>Supplier Invoice No</th><th className="num">Items</th><th className="num">Units</th><th>Received by</th><th>Status</th><th /></tr></thead>
           <tbody>{deliveries.map((d) => {
             // a cancelled delivery reversed its stock, so it is struck through cell by cell — on the row alone the
             // table's own cell colour wins and it reads like goods that arrived
@@ -267,6 +267,7 @@ function ReceivingPanel({ po }: { po: any }) {
                 <td className={dim}>{date(d.date)}</td>
                 <td className={dim}><Link to={`/app/purchasing/grns/${d.id}`} className={dim || "fw-semibold"}>{d.number}</Link></td>
                 <td className={dim}>{d.challan || <span className="text-muted">—</span>}</td>
+                <td className={dim}>{d.invoice || <span className="text-muted">—</span>}</td>
                 <td className={`num ${dim}`}>{qty(d.items)}</td>
                 <td className={`num ${dim}`}>{qty(d.units)}{Number(d.rejected) > 0 && <div className="fs-11 text-danger">{qty(d.rejected)} rejected</div>}</td>
                 <td className={dim}>{d.received_by || "—"}</td>
@@ -275,7 +276,7 @@ function ReceivingPanel({ po }: { po: any }) {
               </tr>
             );
           })}
-          {!deliveries.length && <tr><td colSpan={8} className="text-muted text-center py-3">Nothing has been delivered against this order yet.</td></tr>}</tbody>
+          {!deliveries.length && <tr><td colSpan={9} className="text-muted text-center py-3">Nothing has been delivered against this order yet.</td></tr>}</tbody>
         </table>
       </div>
       <div className="fs-11 text-muted mb-3">{open ? `One order keeps one receipt open: everything keyed into ${open.number} adds up until it is posted, and posting is what moves the stock in. The next delivery then starts a fresh receipt.` : "Each delivery is posted on its own day — posting is what moves the stock in."}</div>
@@ -313,7 +314,7 @@ function ReceivingPanel({ po }: { po: any }) {
 
 export function GrnsPage() {
   const { can } = usePerms();
-  const cols: Column<any>[] = [{ key: "number", header: "GRN #", render: (g) => <span className="fw-semibold text-dark">{g.number}</span> }, { key: "date", header: "Date", render: (g) => date(g.date) }, { key: "supplier_name", header: "Supplier" }, { key: "po_number", header: "PO" }, { key: "warehouse_name", header: "Warehouse" }, { key: "supplier_challan_no", header: "Challan" }, { key: "total_value", header: "Value", num: true, render: (g) => money(g.total_value) }, { key: "billed", header: "Billed", render: (g) => (g.billed ? <span className="text-success">yes</span> : <span className="text-muted">no</span>) }, { key: "status", header: "Status", render: (g) => <StatusBadge status={g.status} /> }];
+  const cols: Column<any>[] = [{ key: "number", header: "GRN #", render: (g) => <span className="fw-semibold text-dark">{g.number}</span> }, { key: "date", header: "Date", render: (g) => date(g.date) }, { key: "supplier_name", header: "Supplier" }, { key: "po_number", header: "PO" }, { key: "warehouse_name", header: "Warehouse" }, { key: "supplier_challan_no", header: "Challan" }, { key: "supplier_invoice_no", header: "Supplier Invoice No" }, { key: "line_items", header: "Line Items", num: true }, { key: "total_qty", header: "Total Qty", num: true, render: (g) => qty(g.total_qty) }, { key: "total_value", header: "Value", num: true, render: (g) => money(g.total_value) }, { key: "billed", header: "Billed", render: (g) => (g.billed ? <span className="text-success">yes</span> : <span className="text-muted">no</span>) }, { key: "status", header: "Status", render: (g) => <StatusBadge status={g.status} /> }];
   return <ListPage page="grns" title="Goods receipts (GRN)" endpoint="/api/v1/goods-receipts" columns={cols} rowLink={(g) => `/app/purchasing/grns/${g.id}`} createTo="/app/purchasing/grns/new" createLabel="New GRN" defaultOrdering="-date" filters={[{ name: "status", label: "Status", type: "select", options: ["draft", "posted", "cancelled"].map((s) => ({ value: s, label: s })) }, supFilter, { name: "billed", label: "Billed", type: "select", options: [{ value: "true", label: "Billed" }, { value: "false", label: "Unbilled" }] }]} />;
 }
 
@@ -328,7 +329,7 @@ export function GrnFormPage() {
   const warehouses = useWarehouses();
   const existing = useDoc("/api/v1/goods-receipts", id);
   const [seeded, setSeeded] = useState(false);
-  const [form, setForm] = useState<any>({ warehouse: "", po: poId, date: new Date().toISOString().slice(0, 10), supplier_challan_no: "", notes: "", freight: "", freight_alloc: "by_qty" });
+  const [form, setForm] = useState<any>({ warehouse: "", po: poId, date: new Date().toISOString().slice(0, 10), supplier_challan_no: "", supplier_invoice_no: "", notes: "", freight: "", freight_alloc: "by_qty" });
   // nothing is listed up front: rows appear as cartons are scanned — in a continuation too, where what the receipt
   // already holds is listed separately above and anything keyed here is *added* to it
   const [rows, setRows] = useState<ReceiveRow[]>([]);
@@ -373,7 +374,7 @@ export function GrnFormPage() {
       return;
     }
     const freight = (g.landed_costs || []).find((lc: any) => lc.type === "freight");
-    setForm({ warehouse: g.warehouse, po: g.po, date: g.date, supplier_challan_no: g.supplier_challan_no || "", notes: g.notes || "", freight: freight ? String(Number(freight.amount)) : "", freight_alloc: freight?.allocation || "by_qty" });
+    setForm({ warehouse: g.warehouse, po: g.po, date: g.date, supplier_challan_no: g.supplier_challan_no || "", supplier_invoice_no: g.supplier_invoice_no || "", notes: g.notes || "", freight: freight ? String(Number(freight.amount)) : "", freight_alloc: freight?.allocation || "by_qty" });
     setSeeded(true);
   }, [existing.data?.id]);
 
@@ -492,9 +493,9 @@ export function GrnFormPage() {
   const g0 = existing.data;
   const freightWas = Number((g0?.landed_costs || []).find((lc: any) => lc.type === "freight")?.amount || 0);
   // the header is saved on its own, so a continuation that changes nothing but the rows sends no header at all
-  const headerChanged = Boolean(editing && g0) && (form.date !== g0.date || (form.supplier_challan_no || "") !== (g0.supplier_challan_no || "") || (form.notes || "") !== (g0.notes || "") || warehouseId !== g0.warehouse || Number(form.freight || 0) !== freightWas);
+  const headerChanged = Boolean(editing && g0) && (form.date !== g0.date || (form.supplier_challan_no || "") !== (g0.supplier_challan_no || "") || (form.supplier_invoice_no || "") !== (g0.supplier_invoice_no || "") || (form.notes || "") !== (g0.notes || "") || warehouseId !== g0.warehouse || Number(form.freight || 0) !== freightWas);
   const anyOff = heldLines.some((l: any) => Number(l.qty_damaged) > 0 || Number(l.qty_short) > 0);
-  const headerBody = () => ({ warehouse: warehouseId, date: form.date, supplier_challan_no: form.supplier_challan_no, notes: form.notes, landed_costs: Number(form.freight) > 0 ? [{ type: "freight", description: "Freight", amount: form.freight, allocation: form.freight_alloc }] : [] });
+  const headerBody = () => ({ warehouse: warehouseId, date: form.date, supplier_challan_no: form.supplier_challan_no, supplier_invoice_no: form.supplier_invoice_no, notes: form.notes, landed_costs: Number(form.freight) > 0 ? [{ type: "freight", description: "Freight", amount: form.freight, allocation: form.freight_alloc }] : [] });
 
   /** Open the receipt's own rows for correction: the whole set goes back, which is what makes a mistyped quantity fixable. */
   const startFix = () => {
@@ -588,7 +589,7 @@ export function GrnFormPage() {
     const needsReason = lines.find((x) => (x.rejected > 0 || x.missing > 0) && !x.r.reject_reason.trim());
     if (needsReason) return toast.error(`Give a reason for the rejected / missing ${needsReason.r.name}.`);
     try {
-      const body: any = { warehouse: warehouseId, po: form.po, date: form.date, supplier_challan_no: form.supplier_challan_no, notes: form.notes, post, lines: lines.map((x) => rowPayload(x.r)) };
+      const body: any = { warehouse: warehouseId, po: form.po, date: form.date, supplier_challan_no: form.supplier_challan_no, supplier_invoice_no: form.supplier_invoice_no, notes: form.notes, post, lines: lines.map((x) => rowPayload(x.r)) };
       if (confirmChallan) body.confirm_duplicate_challan = true;
       if (Number(form.freight) > 0) body.landed_costs = [{ type: "freight", description: "Freight", amount: form.freight, allocation: form.freight_alloc }];
       if (editing) {
@@ -680,6 +681,7 @@ export function GrnFormPage() {
         <Field label="Warehouse" col="col-md-2" hint={warehouseFrom}><select className="form-select" value={warehouseId} onChange={(e) => setForm({ ...form, warehouse: e.target.value })}>{warehouses.rows.map((w: any) => <option key={w.id} value={w.id}>{w.name}</option>)}</select></Field>
         <Field label="Date" col="col-md-2"><DateInput className="form-control" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} /></Field>
         <Field label={<><i className="ti ti-file-text me-1 text-primary" /><strong>Supplier challan #</strong></>} col="col-md-3" hint="The number on the supplier's own delivery note. It is what tells a second delivery apart from the same one keyed twice, so a new receipt reusing it is refused. Leave it blank only if the note carries no number."><input className="form-control" placeholder="e.g. DC-501348" value={form.supplier_challan_no} onChange={(e) => { setForm({ ...form, supplier_challan_no: e.target.value }); setDup(null); }} /></Field>
+        <Field label="Supplier Invoice No" col="col-md-2"><input className="form-control" value={form.supplier_invoice_no} onChange={(e) => setForm({ ...form, supplier_invoice_no: e.target.value })} /></Field>
       </div></div></div>
 
       {/* What is already counted, kept out of the keying area and above it: the storeman reads down the page —
@@ -1027,6 +1029,7 @@ export function GrnDetailPage() {
           <InfoItem label="Warehouse">{g.warehouse_name}</InfoItem>
           <InfoItem label="Received on">{date(g.date)}</InfoItem>
           <InfoItem label="Supplier challan #">{g.supplier_challan_no || <span className="text-muted">none on the delivery note</span>}</InfoItem>
+          <InfoItem label="Supplier Invoice No">{g.supplier_invoice_no || <span className="text-muted">—</span>}</InfoItem>
           <InfoItem label="Received by">{g.received_by_name || <span className="text-muted">—</span>}</InfoItem>
           <InfoItem label="Posted">{g.status === "posted" ? <>{datetime(g.posted_at)}{g.journal_number && <div className="fs-11 text-muted">journal {g.journal_number}</div>}</> : g.status === "cancelled" ? <span className="text-muted">cancelled — the stock was reversed</span> : <span className="text-warning">not posted — this stock is not in yet</span>}</InfoItem>
           <InfoItem label="Bill">{bill.data ? <><Link to={`/app/purchasing/bills/${bill.data.id}`}>{bill.data.number}</Link><div className="fs-11 text-muted">{date(bill.data.bill_date)} · {money(bill.data.total)} · {String(bill.data.status).replace(/_/g, " ")}</div></> : g.billed ? <span className="text-muted">{bill.isLoading ? "looking it up…" : "billed"}</span> : <span className="text-muted">not billed yet</span>}</InfoItem>
@@ -1081,7 +1084,7 @@ export function BillFormPage() {
         <Field label="Supplier invoice #" col="col-md-2"><input className="form-control" value={form.supplier_invoice_no} onChange={(e) => setForm({ ...form, supplier_invoice_no: e.target.value })} /></Field><Field label="Freight on bill" col="col-md-2"><input type="number" step="0.01" className="form-control" value={form.freight} onChange={(e) => setForm({ ...form, freight: e.target.value })} /></Field>
         <Field label="Discount" col="col-md-2"><input type="number" step="0.01" className="form-control" value={form.discount} onChange={(e) => setForm({ ...form, discount: e.target.value })} /></Field><Field label="Notes" col="col-md-10"><input className="form-control" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></Field></div>
         <h6 className="fs-13">Unbilled goods receipts</h6>
-        <table className="table table-sm fs-12"><thead className="table-light"><tr><th /><th>GRN</th><th>Date</th><th>PO</th><th>Challan</th><th className="num">Value</th></tr></thead><tbody>{grns.data?.results.map((g: any) => <tr key={g.id}><td><input type="checkbox" className="form-check-input" checked={form.grns.includes(g.id)} onChange={(e) => setForm({ ...form, grns: e.target.checked ? [...form.grns, g.id] : form.grns.filter((x: string) => x !== g.id) })} /></td><td>{g.number}</td><td>{date(g.date)}</td><td>{g.po_number}</td><td>{g.supplier_challan_no}</td><td className="num">{money(g.total_value)}</td></tr>)}{grns.data && !grns.data.results.length && <tr><td colSpan={6} className="text-muted text-center py-3">No unbilled receipts for this supplier</td></tr>}</tbody></table>
+        <table className="table table-sm fs-12"><thead className="table-light"><tr><th /><th>GRN</th><th>Date</th><th>PO</th><th>Challan</th><th>Supplier Invoice No</th><th className="num">Value</th></tr></thead><tbody>{grns.data?.results.map((g: any) => <tr key={g.id}><td><input type="checkbox" className="form-check-input" checked={form.grns.includes(g.id)} onChange={(e) => setForm({ ...form, grns: e.target.checked ? [...form.grns, g.id] : form.grns.filter((x: string) => x !== g.id), supplier_invoice_no: e.target.checked && !form.supplier_invoice_no ? g.supplier_invoice_no || "" : form.supplier_invoice_no })} /></td><td>{g.number}</td><td>{date(g.date)}</td><td>{g.po_number}</td><td>{g.supplier_challan_no}</td><td>{g.supplier_invoice_no}</td><td className="num">{money(g.total_value)}</td></tr>)}{grns.data && !grns.data.results.length && <tr><td colSpan={7} className="text-muted text-center py-3">No unbilled receipts for this supplier</td></tr>}</tbody></table>
         <div className="form-text">Taxes are computed per line from each product's tax class (or the supplier override). Variance between GRN cost and PO price posts to Purchase Price Variance.</div>
       </div></div>
       <div className="d-flex gap-2 justify-content-end"><button className="btn btn-light" onClick={() => nav(-1)}>Cancel</button><button className="btn btn-outline-primary" disabled={!form.grns.length} onClick={async () => { try { const r = await api.post("/api/v1/purchase-bills", { ...form, due_date: form.due_date || null }, true); nav(`/app/purchasing/bills/${r.id}`); } catch (e: any) { setErr(e.message); toast.error(e.message); } }}>Save draft</button><button className="btn btn-primary" disabled={!form.grns.length} onClick={async () => { try { const r = await api.post("/api/v1/purchase-bills", { ...form, due_date: form.due_date || null, post: true }, true); toast.success("Bill posted"); nav(`/app/purchasing/bills/${r.id}`); } catch (e: any) { setErr(e.message); toast.error(e.message); } }}>Save & post</button></div>

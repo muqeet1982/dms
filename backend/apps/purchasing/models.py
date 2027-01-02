@@ -79,6 +79,7 @@ class GoodsReceipt(DocumentModel):
     date = models.DateField(default=timezone.localdate)
     status = models.CharField(max_length=10, choices=STATUS, default="draft", db_index=True)
     supplier_challan_no = models.CharField(max_length=60, blank=True)
+    supplier_invoice_no = models.CharField(max_length=60, blank=True)
     received_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     posted_at = models.DateTimeField(null=True, blank=True)
     journal = models.ForeignKey("accounting.JournalEntry", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
