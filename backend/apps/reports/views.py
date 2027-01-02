@@ -220,7 +220,8 @@ class TenantDashboardView(APIView):
             # (owner, 26 Dec 2026: "Dashboard Delivered sale count does not match with sales by sale person delivered"; "do 1")
             from apps.reports.operational import _sale_day_q
 
-            came = inv.filter(_sale_day_q(month_start, None, prefix="")).exclude(delivery_note__status__in=AWAITING_DELIVERY)
+            # a bill whose delivery note was cancelled never reached the shop (owner, 2 Jan 2027), as that view reads it
+            came = inv.filter(_sale_day_q(month_start, None, prefix="")).exclude(delivery_note__status__in=(*AWAITING_DELIVERY, "cancelled"))
             earlier = came.filter(date__lt=month_start)
             months = {(d.year, d.month) for d in earlier.values_list("date", flat=True)}
             data["sales"] = {"month": str(this_m), "delivered": str(this_m - waiting), "awaiting_delivery": str(waiting), "last_month": str(last_m),

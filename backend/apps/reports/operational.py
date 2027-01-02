@@ -450,6 +450,13 @@ def _awaiting_delivery(inv):
     return bool(inv is not None and inv.delivery_note_id and inv.delivery_note.status in AWAITING_DELIVERY)
 
 
+def _never_delivered(inv):
+    """A bill whose delivery note was cancelled: its goods came back before they reached the shop (owner, 2 Jan 2027: TDN-DN-00924-2
+    cancelled, TDN-CN-00328 read Talha Aslam's January as -2 pieces returned, and the bill of 7 Dec as December's Delivered Sale).
+    Delivered Sales count it neither as a sale nor as a return; All Sales keep both, by their dates, as every sales report."""
+    return bool(inv is not None and inv.delivery_note_id and inv.delivery_note.status == "cancelled")
+
+
 def _sale_day_q(date_from, date_to, prefix="invoice__"):
     """Invoice lines whose sale falls in the dates: the day the goods reached the shop, or the bill's own date while they have
     not (or where no delivery day is kept). Owner, 16 Dec 2026, a bill of 30 Nov delivered on 2 Dec: "deliver for now".
@@ -510,7 +517,9 @@ def sales_by_rep(date_from=None, date_to=None, delivery=ALL_SALES, **_):
     """
     by_bill = delivery not in (DELIVERED_SALES, AWAITING_SALES)
     every = list((_inv_lines(date_from, date_to) if by_bill else _inv_lines(None, None).filter(_sale_day_q(date_from, date_to))).select_related("invoice__order", "invoice__customer", *SALE_PERSON_RELATED))
-    shows = {DELIVERED_SALES: lambda inv: not _awaiting_delivery(inv), AWAITING_SALES: _awaiting_delivery}.get(delivery, lambda inv: True)
+    if not by_bill:
+        every = [l for l in every if not _never_delivered(l.invoice)]
+    shows = {DELIVERED_SALES: lambda inv: not _awaiting_delivery(inv) and not _never_delivered(inv), AWAITING_SALES: _awaiting_delivery}.get(delivery, lambda inv: True)
     lines = [l for l in every if shows(l.invoice)]
     names = _rep_names()
     person = lambda inv: names.get(str(_sale_person(inv)[0]), _sale_person(inv)[1])
