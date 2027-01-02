@@ -321,6 +321,28 @@ class StockService:
 
     @staticmethod
     @transaction.atomic
+    def take_back(*, warehouse, variant, qty, batch, movement_type, unit_cost=None, reference=None, note="", bin=None):
+        """
+        Goods a return put on the shelf leave it again (the return undone or deleted): from the batch they came back to, and
+        when that batch has been sold since and the item is not batch-tracked, from the other batches holding it, as a
+        delivery does (fit_batches). Owner, 2 Jan 2027: TDN-DN-01562's 6 Developer 20 Vol came back to batch 214109, sold
+        out since, while 1,260 sat in two other batches, so its credit note could not be deleted. Returns the last movement.
+        """
+        qty = Decimal(qty)
+        pieces = [(batch, qty)]
+        if not variant.product.is_batch_tracked:
+            line = type("Line", (), {})()
+            line.variant, line.batch = variant, batch
+            pieces = StockService.fit_batches(warehouse, [line], lambda _l: qty).get(line, pieces)
+        mv = None
+        for b, q in pieces:
+            same = (b.pk if b else None) == (batch.pk if batch else None)
+            mv = StockService.move(warehouse=warehouse, variant=variant, qty=-q, movement_type=movement_type, batch=b, bin=bin if same else None,
+                                   unit_cost=unit_cost, reference=reference, note=note)
+        return mv
+
+    @staticmethod
+    @transaction.atomic
     def reserve(variant, warehouse, qty, batch=None):
         level = StockService._level(warehouse, variant, batch)
         level.qty_reserved = level.qty_reserved + Decimal(qty)

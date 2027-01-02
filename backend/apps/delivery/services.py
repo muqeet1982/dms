@@ -986,9 +986,9 @@ class DeliveryService:
             raise DomainError(f"{invoice.number} went to the books without these units — reopen it first, then undo the return.", code="invoice_posted")
         if cn is not None:
             CreditNoteService.undo_stop_credit(cn, reason)
-        for mv in StockMovement.objects.filter(reference_type="DeliveryNote", reference_id=str(dn.pk), movement_type="delivery_return").select_related("warehouse", "variant", "batch"):
-            StockService.move(warehouse=mv.warehouse, variant=mv.variant, qty=-mv.qty, movement_type="return_cancelled", batch=mv.batch, unit_cost=mv.unit_cost,
-                              reference=dn, note=f"Return undone{': ' + reason if reason else ''}")
+        for mv in StockMovement.objects.filter(reference_type="DeliveryNote", reference_id=str(dn.pk), movement_type="delivery_return").select_related("warehouse", "variant", "variant__product", "batch"):
+            StockService.take_back(warehouse=mv.warehouse, variant=mv.variant, qty=mv.qty, movement_type="return_cancelled", batch=mv.batch, unit_cost=mv.unit_cost,
+                                   reference=dn, note=f"Return undone{': ' + reason if reason else ''}")
         adj = dn.return_adjustment
         if adj is not None:
             if adj.journal_id:

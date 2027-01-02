@@ -769,3 +769,24 @@ def test_a_paid_bill_refused_by_mistake_whose_credit_went_on_the_next_bill(api, 
     assert on_hand(w) == shelf - 5
     assert ledger_closes_at(w) == D(inv2["total"])
     assert _refusals(w) == 0
+
+
+def test_undo_takes_the_goods_from_another_batch_when_theirs_has_been_sold_since(api, w):
+    """TDN-DN-01562: its 6 Developer 20 Vol came back to batch 214109, sold out by the time the mistake was found, while
+    1,260 sat in other batches. An item that is not batch-tracked leaves from whichever batches hold it."""
+    from apps.inventory.models import Batch, StockLevel
+    from apps.inventory.services import StockService
+
+    o, inv, t, dn = out(api, w)
+    stop(api, dn, back="5")
+    with tenant_context(w.tenant, w.tenant.owner):
+        loose = sum((s.qty_on_hand for s in StockLevel.objects.filter(warehouse=w.wh, variant=w.v, batch=None)), D("0"))
+        StockService.move(warehouse=w.wh, variant=w.v, qty=-loose, movement_type="adjustment", note="sold since")
+        other = Batch.objects.create(variant=w.v, batch_no="OTHER")
+        StockService.move(warehouse=w.wh, variant=w.v, qty=D("40"), movement_type="adjustment", batch=other, unit_cost=D("100"), note="another batch")
+    u = api.post(f"/api/v1/delivery-notes/{dn['id']}/undo-return", {"reason": "the shop kept them"}, format="json")
+    assert u.status_code == 200, u.content
+    with tenant_context(w.tenant):
+        assert StockLevel.objects.get(warehouse=w.wh, variant=w.v, batch__batch_no="OTHER").qty_on_hand == 35
+        assert sum((s.qty_on_hand for s in StockLevel.objects.filter(warehouse=w.wh, variant=w.v, batch=None)), D("0")) == 0
+    assert order_of(api, o)["status"] == "delivered"
