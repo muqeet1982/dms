@@ -156,6 +156,8 @@ class Tenant(models.Model):
     DEFAULT_SETTINGS = {
         "allow_negative_stock": False,
         "reserve_stock_on_confirm": True,
+        # reserve on order, out on load (owner, 2 Jan 2027): a saved order holds its stock before the office confirms it
+        "reserve_stock_on_order": True,
         "two_step_dispatch": False,
         # the owner's order of work (11 Nov 2026): the invoice is posted before the order goes on a trip, and a delivery
         # is recorded on a trip (one is made on the spot, with its driver and vehicle, when the note has none)

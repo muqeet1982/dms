@@ -321,11 +321,17 @@ class OrderService:
         # as one raised false "price differences" whenever the list moved after the order was taken (TDN-SO-00055,
         # 27 Oct 2026). Such a line simply takes today's list price; a price somebody typed is still a request.
         echoed = {(ol.variant_id, ol.packaging_id): ol.unit_price for ol in order.lines.all() if ol.requested_price is None}
+        # the old lines' hold goes first: deleting them would drop their reservations without freeing the stock
+        OrderService.release_reservations(order)
         order.lines.all().delete()
         # the order's discount % applies to lines that carry no discount of their own
         default_pct = OrderService.effective_discount_pct(order)
+        from apps.inventory.models import StockLevel
         from apps.inventory.services import StockService
 
+        if order.warehouse_id:
+            # two reps saving the last pieces at the same moment: the second waits here, then sees the first one's hold
+            list(StockLevel.objects.select_for_update().filter(warehouse_id=order.warehouse_id, variant_id__in=[l["variant"].pk for l in lines]).order_by("pk").values_list("pk", flat=True))
         asked = {}
         for i, l in enumerate(lines):
             packaging = l.get("packaging")
@@ -360,6 +366,13 @@ class OrderService:
                     line.discount_pct = default_pct
                     line.save(update_fields=["discount_pct"])
         OrderService.recompute(order, allow_override)
+        # reserve on order, out on load (owner, 2 Jan 2027): a saved order holds its stock at once, so the next rep is
+        # told "out of stock" in the shop instead of the office finding it short at confirm
+        if order.status in OrderService.STOCK_HELD and get_current_tenant().setting("reserve_stock_on_order"):
+            OrderService.reserve(order)
+
+    # an order in one of these keeps its stock reserved; issuing it, cancelling or rejecting it lets go
+    STOCK_HELD = ("draft", "submitted", "under_review", "on_hold", "on_hold_credit", "on_hold_stock", "confirmed")
 
     @staticmethod
     def require_payment_mode(mode):
@@ -672,8 +685,7 @@ class OrderService:
         order.save(update_fields=["notes", "requested_delivery_date", "updated_at"])
         if lines is not None:
             before = {"lines": order.lines.count(), "total": str(order.total)}
-            # nothing is reserved or dispatched in these statuses, so the lines can simply be rewritten
-            order.lines.all().delete()
+            # nothing is dispatched in these statuses, so the lines can simply be rewritten (write_lines frees their hold first)
             OrderService.write_lines(order, lines, allow_override=False)
             if not order.lines.exists():
                 raise DomainError("An order needs at least one line.", code="no_lines", status_code=400)
@@ -1064,6 +1076,10 @@ class OrderService:
             closed.append({"item": line.variant.name, "qty": format(short.normalize(), "f")})
         if not any(l.qty_ordered + l.free_qty - l.qty_closed > 0 for l in order.lines.all()):
             raise DomainError(f"Nothing on {order.number} is in stock. Cancel the order instead.", code="no_stock")
+        # held since it was saved: the hold shrinks with the order, or the cut pieces stay spoken for
+        if StockReservation.objects.filter(order_line__order=order, released=False).exists():
+            OrderService.release_reservations(order)
+            OrderService.reserve(order)
         AuditService.log("cut_to_stock", order, after={"closed": closed})
         return closed
 
@@ -1079,6 +1095,8 @@ class OrderService:
                 line.save(update_fields=["qty_closed"])
                 closed.append({"item": line.variant.name, "qty": format(left.normalize(), "f")})
         if closed:
+            # nothing is left to send, so nothing is left to hold
+            OrderService.release_reservations(order)
             AuditService.log("not_issued_closed", order, after={"why": why, "closed": closed})
         return closed
 
@@ -1113,7 +1131,7 @@ class OrderService:
         unhold it until sale order cancelled"): it ended after 48 hours before, and TDN-SO-00214's stock went to the
         next order while its load form waited. Cancelling, rejecting or editing the order lets go of it."""
         n = 0
-        live = ("confirmed", "on_hold_stock", "on_hold_credit", "draft", "submitted", "under_review", "on_hold")
+        live = OrderService.STOCK_HELD
         for r in StockReservation.objects.filter(released=False).select_related("order_line__variant", "order_line__order"):
             if r.order_line.order.status in live:
                 continue

@@ -124,7 +124,7 @@ REPORTS = {
     # first in Inventory, every item or one, with the movement type to narrow it
     "stock_ledger": {"title": "Stock ledger", "area": "inventory", "params": DATE_RANGE + WAREHOUSE + [{"name": "variant", "type": "variant", "label": "Product"},
                      {"name": "type", "type": "select", "label": "Type", "options": ["", *MOVEMENT_TYPES]}], "query": ops.stock_ledger, "perm": OPS},
-    "stock_inventory": {"title": "Stock Inventory", "area": "inventory", "params": WAREHOUSE + [{"name": "category", "type": "category"}], "query": ops.stock_inventory, "perm": OPS},
+    "stock_inventory": {"title": "Stock Inventory", "area": "inventory", "params": WAREHOUSE + [{"name": "category", "type": "category"}, PRODUCTS], "query": ops.stock_inventory, "perm": OPS},
     # a finished stock count, item by item (owner, 30 Dec 2026)
     "stock_count_result": {"title": "Stock count result", "area": "inventory", "params": [{"name": "count", "type": "stock_count", "label": "Stock Count", "placeholder": "Last Finished"},
                            {"name": "show", "type": "select", "label": "Show", "options": ["", *ops.COUNT_SHOW]}], "query": ops.stock_count_result, "perm": OPS},

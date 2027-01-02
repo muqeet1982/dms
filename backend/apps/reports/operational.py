@@ -1536,7 +1536,7 @@ def _active_tag(v):
     return "" if v.is_active and v.product.status == "active" else "Inactive"
 
 
-def stock_inventory(warehouse=None, category=None, **_):
+def stock_inventory(warehouse=None, category=None, product=None, **_):
     """
     Stock Inventory (owner, 13 Dec 2026, his "Inventory Required" sheet): Category, Item Code, Product Name, Unit, Qty — every
     product, even at 0, in the order the price list put them in (the categories as they first came, each one's products as
@@ -1559,6 +1559,9 @@ def stock_inventory(warehouse=None, category=None, **_):
     qs = ProductVariant.objects.select_related("product__category")
     if category:
         qs = qs.filter(Q(product__category_id=category) | Q(product__category__parent_id=category))
+    if scope.many(product):
+        # one or several products picked from a searchable list (owner, 2 Jan 2027)
+        qs = qs.filter(pk__in=scope.many(product))
     # a category takes its place from its first product: the price list's order, not the alphabet
     first = {r["product__category_id"]: r["at"] for r in qs.values("product__category_id").annotate(at=Min("product__created_at"))}
     far = max(first.values()) if first else None

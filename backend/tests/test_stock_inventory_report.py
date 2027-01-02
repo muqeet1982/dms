@@ -106,3 +106,13 @@ def test_stock_valuation_keeps_its_status_column(api, tenant):
     _seed(tenant)
     csv = api.get("/api/v1/reports/stock_valuation", {"format": "csv"}).content.decode("utf-8-sig")
     assert "Status" in csv.splitlines()[0] and "(Inactive)" not in csv and "Inactive" in csv
+
+
+def test_stock_inventory_product_filter(api, tenant):
+    """Owner, 2 Jan 2027: "Stock Inventory report also give searchable dropdown" — one or several products."""
+    wh, other, zeta, made = _seed(tenant)
+    report = next(r for r in api.get("/api/v1/reports").data if r["key"] == "stock_inventory")
+    assert {"name": "product", "type": "variant", "label": "Product", "multi": True} in report["params"]
+    rows = api.get("/api/v1/reports/stock_inventory", {"product": f"{made['21817'].id},{made['21853'].id}"}).data["rows"]
+    assert sorted(r["item_code"] for r in rows) == ["21817", "21853"]
+    assert D(next(r for r in rows if r["item_code"] == "21817")["qty"]) == 15
