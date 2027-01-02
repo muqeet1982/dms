@@ -1,7 +1,8 @@
 """
-Owner, 22 Dec 2026: a customer's refusals, part or whole, are counted; at 2 the customer takes no new order until the
-owner unblocks; a cancel at the customer's request is counted but never blocks; the website and the phone both show it
-when an order is started and both are refused.
+Owner, 22 Dec 2026: a customer's refusals are shown when an order is started, the customer takes no new order once
+blocked until the owner unblocks, and a cancel at the customer's request is shown but never blocks; the website and the
+phone both show it and both are refused. Owner, 2 Jan 2027: "only block customer when last 2 full return. not on partial
+and should be 2 in row. if 1 reject and next accepted and 3rd reject then no."
 """
 from decimal import Decimal as D
 
@@ -41,25 +42,39 @@ def _clerk(tenant):
     return c
 
 
-def test_a_part_and_a_whole_refusal_block_new_orders_until_the_owner_unblocks(api, w):
+def test_only_two_full_refusals_in_a_row_block_until_the_owner_unblocks(api, w):
     from apps.core.models import Notification
 
     _o, _inv, _t, dn = out(api, w)
-    assert stop(api, dn, back="1").status_code == 200                 # took 4 of 5, refused 1
+    assert stop(api, dn, back="1").status_code == 200                 # took 4 of 5, refused 1: a part refusal never counts
     s = _standing(api, w)
-    assert (s["part"], s["full"], s["blocked"]) == (1, 0, False), s
-    assert "1 more refusal blocks new orders" in s["message"], s["message"]
-    assert _new_order(api, w).status_code == 201, "one refusal warns, it does not block"
+    assert (s["part"], s["full"], s["counting"], s["blocked"]) == (1, 0, 0, False), s
+    assert "blocks new orders" not in s["message"], s["message"]
     with tenant_context(w.tenant):
         assert Notification.all_objects.filter(type="order.customer_rejected", title__contains="refused part of").exists()
 
-    _o2, _inv2, _t2, dn2 = out(api, w)
-    assert _refused_button(api, dn2).status_code == 200              # refused the whole delivery
+    _o, _inv, _t, dn = out(api, w)
+    assert _refused_button(api, dn).status_code == 200               # refused the whole delivery: 1 in a row
     s = _standing(api, w)
-    assert (s["part"], s["full"], s["blocked"]) == (1, 1, True), s
+    assert (s["full"], s["counting"], s["blocked"]) == (1, 1, False), s
+    assert "one more full refusal in a row blocks new orders" in s["message"], s["message"]
+    assert _new_order(api, w).status_code == 201, "one full refusal warns, it does not block"
+
+    _o, _inv, _t, dn = out(api, w)
+    assert stop(api, dn, back="0").status_code == 200                 # the next one taken: the row is broken
+    _o, _inv, _t, dn = out(api, w)
+    assert _refused_button(api, dn).status_code == 200               # reject, accept, reject: not blocked
+    s = _standing(api, w)
+    assert (s["full"], s["counting"], s["blocked"]) == (2, 1, False), s
+    assert _new_order(api, w).status_code == 201
+
+    _o, _inv, _t, dn = out(api, w)
+    assert _refused_button(api, dn).status_code == 200               # a second full refusal in a row
+    s = _standing(api, w)
+    assert (s["full"], s["counting"], s["blocked"]) == (3, 2, True), s
     r = _new_order(api, w)
     assert r.status_code == 422 and r.data["type"] == "customer_blocked", r.content
-    assert "blocked for new orders" in r.data["detail"] and "Only the owner can unblock" in r.data["detail"]
+    assert "refused in full, one after the other" in r.data["detail"] and "Only the owner can unblock" in r.data["detail"]
     with tenant_context(w.tenant):
         assert Notification.all_objects.filter(type="customer.order_blocked", user=w.tenant.owner).count() == 1, "the owner hears it once"
     card = api.get("/api/v1/customers/stats").data
@@ -73,7 +88,7 @@ def test_a_part_and_a_whole_refusal_block_new_orders_until_the_owner_unblocks(ap
     assert _new_order(api, w).status_code == 201, "unblocked: orders again"
     assert api.get("/api/v1/customers/stats").data["blocked"] == 0
     s = _standing(api, w)
-    assert (s["full"], s["part"], s["counting"]) == (1, 1, 0), "the record stays, the count starts again"
+    assert (s["full"], s["part"], s["counting"]) == (3, 1, 0), "the record stays, the count starts again"
 
 
 def test_orders_made_before_the_block_still_go_out(api, w):
@@ -111,13 +126,14 @@ def test_a_cancel_for_the_customer_is_counted_but_never_blocks(api, w):
 def test_the_report_lists_part_whole_and_cancelled(api, w):
     _o, _inv, _t, dn = out(api, w)
     stop(api, dn, back="1")
-    _o2, _inv2, _t2, dn2 = out(api, w)
-    _refused_button(api, dn2)
+    for _ in range(2):
+        _o2, _inv2, _t2, dn2 = out(api, w)
+        _refused_button(api, dn2)
     o = _new_order(api, w)
     assert o.status_code == 422
     r = api.get("/api/v1/reports/customer_rejections").data
     row = next(x for x in r["rows"] if x["customer_id"] == str(w.cust.id))
-    assert (row["rejected"], row["part_refused"], row["cancelled"], row["blocked"]) == (1, 1, 0, "Blocked"), row
+    assert (row["rejected"], row["part_refused"], row["cancelled"], row["blocked"]) == (2, 1, 0, "Blocked"), row
     assert api.get("/api/v1/reports/customer_rejections", {"blocked": "Blocked Only"}).data["rows"], "Blocked Only keeps it"
 
 

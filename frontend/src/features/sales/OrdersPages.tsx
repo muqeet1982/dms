@@ -298,7 +298,7 @@ export function OrderFormPage() {
   // the tax-invoice choice lives on the CUSTOMER (owner, 26 Oct 2026) and the order inherits it — the form
   // fetches the flag so GST previews on each line as items are picked; an existing order keeps its own flag
   const cust = useDoc("/api/v1/customers", form?.customer || undefined);
-  // refused or cancelled orders, said as soon as the customer is picked; 2 refusals block a new order (owner, 22 Dec 2026)
+  // refused or cancelled orders, said as soon as the customer is picked; 2 full refusals in a row block a new order (owner, 2 Jan 2027)
   const refusals = useQuery<any>({ queryKey: ["customer-refusals", form?.customer], queryFn: () => api.get(`/api/v1/customers/${form.customer}/refusals`), enabled: !id && Boolean(form?.customer) });
   const blockedForRefusals = !id && Boolean(refusals.data?.blocked);
   const chargeTax = Boolean(id ? existing.data?.charge_tax : cust.data?.charge_tax);

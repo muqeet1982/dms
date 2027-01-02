@@ -10,10 +10,11 @@ A refusal is always the customer's, never the office's:
 A cancel counts when the order was cancelled at the customer's request ("Customer cancelled ..."). It shows in the
 warning and the report but never blocks.
 
-Owner, 22 Dec 2026: "if 2 or more partial or full refusals then do not let create order ... only owner can unlock the
-customer". Every refusal counts, the old ones too (the owner's choice), until the owner unblocks the customer. From then
-on only refusals after the unblock count, so two more block again. Orders made before the block are billed and delivered
-as normal: only a NEW order is refused.
+Owner, 2 Jan 2027: "only block customer when last 2 full return. not on partial and should be 2 in row. if 1 reject and
+next accepted and 3rd reject then no." A customer is blocked when their last 2 orders were refused in full, one after the
+other: full refusals since the last delivery the shop accepted (in full or in part) and since the owner's last unblock.
+Part refusals and cancels are shown, never counted. Only the owner can unblock (22 Dec 2026); after that two new full
+refusals in a row block again. Orders made before the block are billed and delivered as normal: only a NEW order is refused.
 """
 from collections import defaultdict
 
@@ -36,12 +37,16 @@ def cancel_reason(reason=""):
 
 
 def _empty():
-    return {"full": [], "part": [], "cancelled": []}
+    # accepted: when the shop last took a delivery, whole or part — it breaks a row of full refusals
+    return {"full": [], "part": [], "cancelled": [], "accepted": None}
 
 
 def history(customer_ids=None):
-    """customer id -> {"full": [...], "part": [...], "cancelled": [...]}, each {order_id, number, order_date, when}."""
-    from apps.delivery.models import DeliveryNoteLine
+    """customer id -> {"full": [...], "part": [...], "cancelled": [...], "accepted": datetime | None}, each {order_id, number,
+    order_date, when}; `accepted` is the shop's last delivery taken, whole or part."""
+    from django.db.models import Max
+
+    from apps.delivery.models import DeliveryNote, DeliveryNoteLine
 
     from .models import SalesOrder
     from .services import OrderService
@@ -51,9 +56,13 @@ def history(customer_ids=None):
     part = (DeliveryNoteLine.objects.filter(qty_returned__gt=0, return_reason="rejected", delivery_note__status="partially_delivered")
             .exclude(delivery_note__order__status__in=("rejected", "cancelled")))
     cancelled = SalesOrder.objects.filter(status="cancelled", rejection_reason__startswith=CUSTOMER_CANCELLED)
+    taken = DeliveryNote.objects.filter(status__in=("delivered", "partially_delivered"), delivered_at__isnull=False)
     if customer_ids is not None:
         ids = list(customer_ids)
         full, part, cancelled = full.filter(customer_id__in=ids), part.filter(delivery_note__customer_id__in=ids), cancelled.filter(customer_id__in=ids)
+        taken = taken.filter(customer_id__in=ids)
+    for r in taken.values("customer_id").annotate(last=Max("delivered_at")):
+        out[r["customer_id"]]["accepted"] = r["last"]
     for r in full.values("id", "customer_id", "number", "order_date", "when"):
         out[r["customer_id"]]["full"].append({"order_id": r["id"], "number": r["number"], "order_date": r["order_date"], "when": r["when"]})
     for r in (part.values(order_id=F("delivery_note__order_id"), customer_id=F("delivery_note__customer_id"), number=F("delivery_note__order__number"),
@@ -75,15 +84,15 @@ def standing(customer, h=None):
     """
     h = h if h is not None else history([customer.pk]).get(customer.pk) or _empty()
     cleared = customer.refusals_cleared_at
-    counting = [e for e in h["full"] + h["part"] if cleared is None or (e["when"] is not None and e["when"] > cleared)]
+    # the row of full refusals runs from the last delivery the shop took, or from the owner's unblock, whichever is later
+    start = max((x for x in (cleared, h.get("accepted")) if x is not None), default=None)
+    counting = sorted((e for e in h["full"] if e["when"] is not None and (start is None or e["when"] > start)), key=lambda e: e["when"])
     full, part, cancelled = len(h["full"]), len(h["part"]), len(h["cancelled"])
     blocked = len(counting) >= BLOCK_AT
     last = max(h["full"] + h["part"], key=lambda e: (e["order_date"], e["number"]), default=None)
-    since = f" since the owner unblocked it on {timezone.localtime(cleared):%d/%m/%Y}" if cleared else ""
     if blocked:
-        nf = sum(1 for e in counting if e in h["full"])
-        message = (f"{customer.name} is blocked for new orders: refused {_plural(len(counting), 'order')}{since} "
-                   f"({nf} full, {len(counting) - nf} part). Only the owner can unblock.")
+        message = (f"{customer.name} is blocked for new orders: the last {len(counting)} orders were refused in full, one after the other "
+                   f"({', '.join(e['number'] for e in counting)}). Only the owner can unblock.")
     elif full or part or cancelled:
         bits = []
         if full or part:
@@ -91,9 +100,8 @@ def standing(customer, h=None):
         if cancelled:
             bits.append(f"cancelled {_plural(cancelled, 'order')}")
         message = f"{customer.name} " + " and ".join(bits) + "."
-        left = BLOCK_AT - len(counting)
-        if counting or cleared:
-            message += f" {_plural(left, 'more refusal')} blocks new orders."
+        if counting:
+            message += f" The last order ({counting[-1]['number']}) was refused in full: one more full refusal in a row blocks new orders."
     else:
         message = ""
     return {"blocked": blocked, "full": full, "part": part, "cancelled": cancelled, "counting": len(counting), "block_at": BLOCK_AT,

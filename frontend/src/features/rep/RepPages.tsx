@@ -139,7 +139,7 @@ export function RepNewOrderPage() {
   const [deliveryDate, setDeliveryDate] = useState("");
   const [scan, setScan] = useState("");
   const visit = useVisit();   // where the rep is standing, and the photo of the shop
-  // refused or cancelled orders, said as soon as the customer is picked; 2 refusals block a new order (owner, 22 Dec 2026)
+  // refused or cancelled orders, said as soon as the customer is picked; 2 full refusals in a row block a new order (owner, 2 Jan 2027)
   const refusals = useQuery<any>({ queryKey: ["rep-customer-refusals", customer], queryFn: () => api.get(`/ext/v1/customers/${customer}/refusals`), enabled: !editId && Boolean(customer) });
   const blockedForRefusals = !editId && Boolean(refusals.data?.blocked);
   const products = useQuery({ queryKey: ["rep-products", customer, search], queryFn: () => api.get("/ext/v1/products", { customer: customer || undefined, search: search || undefined }), enabled: Boolean(customer) });
